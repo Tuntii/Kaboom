@@ -1,25 +1,38 @@
 // Her iki yol da aynı f32 işlem sırasını kullanır (çarpım ve toplam ayrı, FMA yok).
 // Derleme -ffp-contract=off ile yapılır; AVX2 gövdeleri yalnızca target("avx2") ile derlenir.
+// tcc <immintrin.h> ve target("avx2") desteklemez: tcc derlemesinde AVX2 girişleri skalere iletilir.
 #include "physics_kernels.h"
-#include <immintrin.h>
 #include <math.h>
+#if !defined(__TINYC__)
+#include <immintrin.h>
+#endif
 
 int pk_has_avx2(void) {
+#if defined(__TINYC__)
+	return 0;
+#else
 	static int cached = -1;
 	if (cached < 0) {
 		__builtin_cpu_init();
 		cached = __builtin_cpu_supports("avx2") ? 1 : 0;
 	}
 	return cached;
+#endif
 }
 
 void pk_integrate_velocity_scalar(float *vx, float *vy, const float *ax, const float *ay, const float *damp, uint32_t n, float dt) {
+	// Bit-eşitlik kanonik NaN girdisi varsayar: iki farklı NaN payload'u çarpışırsa yollar farklı sonuç verebilir.
 	for (uint32_t i = 0; i < n; i++) {
 		vx[i] = (vx[i] + ax[i] * dt) * damp[i];
 		vy[i] = (vy[i] + ay[i] * dt) * damp[i];
 	}
 }
 
+#if defined(__TINYC__)
+void pk_integrate_velocity_avx2(float *vx, float *vy, const float *ax, const float *ay, const float *damp, uint32_t n, float dt) {
+	pk_integrate_velocity_scalar(vx, vy, ax, ay, damp, n, dt);
+}
+#else
 __attribute__((target("avx2")))
 void pk_integrate_velocity_avx2(float *vx, float *vy, const float *ax, const float *ay, const float *damp, uint32_t n, float dt) {
 	const __m256 vdt = _mm256_set1_ps(dt);
@@ -33,6 +46,7 @@ void pk_integrate_velocity_avx2(float *vx, float *vy, const float *ax, const flo
 	}
 	pk_integrate_velocity_scalar(vx + i, vy + i, ax + i, ay + i, damp + i, n - i, dt);
 }
+#endif
 
 void pk_integrate_position_scalar(float *px, float *py, const float *vx, const float *vy, uint32_t n, float dt) {
 	for (uint32_t i = 0; i < n; i++) {
@@ -41,6 +55,11 @@ void pk_integrate_position_scalar(float *px, float *py, const float *vx, const f
 	}
 }
 
+#if defined(__TINYC__)
+void pk_integrate_position_avx2(float *px, float *py, const float *vx, const float *vy, uint32_t n, float dt) {
+	pk_integrate_position_scalar(px, py, vx, vy, n, dt);
+}
+#else
 __attribute__((target("avx2")))
 void pk_integrate_position_avx2(float *px, float *py, const float *vx, const float *vy, uint32_t n, float dt) {
 	const __m256 vdt = _mm256_set1_ps(dt);
@@ -53,6 +72,7 @@ void pk_integrate_position_avx2(float *px, float *py, const float *vx, const flo
 	}
 	pk_integrate_position_scalar(px + i, py + i, vx + i, vy + i, n - i, dt);
 }
+#endif
 
 // floor(p/s) i32'ye; aralık dışı veya NaN -> INT32_MIN (_mm256_cvttps_epi32 ile aynı).
 static int32_t pk_floor_to_i32(float q) {
@@ -70,6 +90,11 @@ void pk_cell_coords_scalar(const float *px, const float *py, uint32_t n, float s
 	}
 }
 
+#if defined(__TINYC__)
+void pk_cell_coords_avx2(const float *px, const float *py, uint32_t n, float s, int32_t *cx, int32_t *cy) {
+	pk_cell_coords_scalar(px, py, n, s, cx, cy);
+}
+#else
 __attribute__((target("avx2")))
 void pk_cell_coords_avx2(const float *px, const float *py, uint32_t n, float s, int32_t *cx, int32_t *cy) {
 	const __m256 vs = _mm256_set1_ps(s);
@@ -82,3 +107,4 @@ void pk_cell_coords_avx2(const float *px, const float *py, uint32_t n, float s, 
 	}
 	pk_cell_coords_scalar(px + i, py + i, n - i, s, cx + i, cy + i);
 }
+#endif

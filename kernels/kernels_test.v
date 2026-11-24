@@ -50,7 +50,6 @@ fn test_integrate_velocity_bit_equal() {
 	vy := gen_values(0x89abcde, n, f32(50.0))
 	ax := gen_values(0x2468ace, n, f32(3e38))
 	ay := gen_values(0x13579bd, n, f32(10.0))
-	damp := gen_values(0xfedcba9, n, f32(0.5))
 	mut dpm := []f32{len: n}
 	for i in 0 .. n {
 		dpm[i] = f32(0.5) + f32(0.5) * f32(i % 2)
@@ -109,9 +108,16 @@ fn test_cell_coords_bit_equal() {
 	assert true
 }
 
+// 16 eleman: bir AVX2 vektör bloğu (8) + iki vektör bloğu daha; her indeks aynı beklenen değere bakar.
 fn test_cell_coords_values() {
-	xs := [f32(1.0), f32(-0.1), f32(-0.0), f32(0.49)]
-	mut want := [i32(2), -1, 0, 0]
+	base := [f32(1.0), f32(-0.1), f32(-0.0), f32(0.49)]
+	want_base := [i32(2), -1, 0, 0]
+	mut xs := []f32{len: 16}
+	mut want := []i32{len: 16}
+	for i in 0 .. 16 {
+		xs[i] = base[i % 4]
+		want[i] = want_base[i % 4]
+	}
 	for mode in [Simd.scalar, Simd.avx2] {
 		mut cx := []i32{len: xs.len}
 		mut cy := []i32{len: xs.len}
@@ -124,7 +130,11 @@ fn test_cell_coords_values() {
 }
 
 fn test_cell_coords_out_of_range() {
-	xs := [f32(1e30), f32(-1e30), math.f32_from_bits(0x7fc00000), math.f32_from_bits(0x7f800000)]
+	base := [f32(1e30), f32(-1e30), math.f32_from_bits(0x7fc00000), math.f32_from_bits(0x7f800000)]
+	mut xs := []f32{len: 16}
+	for i in 0 .. 16 {
+		xs[i] = base[i % 4]
+	}
 	for mode in [Simd.scalar, Simd.avx2] {
 		mut cx := []i32{len: xs.len}
 		mut cy := []i32{len: xs.len}
@@ -137,9 +147,15 @@ fn test_cell_coords_out_of_range() {
 }
 
 fn test_velocity_negative_zero_identity() {
-	inputs := [f32(-0.0), f32(0.0), f32(1.5), math.f32_from_bits(0x7fc00000)]
-	ones := [f32(1.0), 1.0, 1.0, 1.0]
-	zeros := [f32(-0.0), -0.0, -0.0, -0.0]
+	base := [f32(-0.0), f32(0.0), f32(1.5), math.f32_from_bits(0x7fc00000)]
+	mut inputs := []f32{len: 16}
+	mut ones := []f32{len: 16}
+	mut zeros := []f32{len: 16}
+	for i in 0 .. 16 {
+		inputs[i] = base[i % 4]
+		ones[i] = f32(1.0)
+		zeros[i] = f32(-0.0)
+	}
 	for mode in [Simd.scalar, Simd.avx2] {
 		mut vx := inputs.clone()
 		mut vy := inputs.clone()
