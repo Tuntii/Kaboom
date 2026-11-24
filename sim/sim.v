@@ -3,6 +3,8 @@ module sim
 import ecs
 import cmd
 import memory
+import kernels
+import physics
 
 #flag -ffp-contract=off
 
@@ -16,6 +18,15 @@ pub:
 	record_capacity u32 = 1_048_576
 	history_capacity u32 = 65_536
 	history_groups   u32 = 4_096
+	iterations       u32 = 4
+	// 0 ise 8 × capacity.
+	contact_capacity u32
+	static_capacity  u32 = 1024
+	simd             kernels.Simd = .auto
+}
+
+fn (c Config) contact_cap() u32 {
+	return if c.contact_capacity == 0 { 8 * c.capacity } else { c.contact_capacity }
 }
 
 // Üst sınır: her tahsis en fazla 63 bayt hizalama boşluğu yer; tahsis başına 64 bayt bunu karşılar.
@@ -42,6 +53,7 @@ pub fn (c Config) bytes_needed(reg &ecs.Registry) u64 {
 	allocs++
 	// Geçmiş kendi ayırma payını (7 tahsis) içinde hesaplar.
 	total += cmd.History.bytes_needed(reg, c.history_capacity, c.history_groups)
+	total += physics.Physics.bytes_needed(c.capacity, c.contact_cap(), c.static_capacity)
 	return total + allocs * 64
 }
 
@@ -60,20 +72,18 @@ mut:
 	tr_y      u16
 	tr_prev_x u16
 	tr_prev_y u16
-	body_vx   u16
-	body_vy   u16
+	phys      physics.Physics
+	iterations u32
+	simd       kernels.Simd
 }
 
 // Hata olursa parent başladığı konuma geri sarılır. Transform ya da Body alanı registry'de yoksa none.
 pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Sim {
 	tr := reg.component(ecs.transform_id) or { return none }
-	body := reg.component(ecs.body_id) or { return none }
 	tr_x := tr.field_index('x') or { return none }
 	tr_y := tr.field_index('y') or { return none }
 	tr_prev_x := tr.field_index('prev_x') or { return none }
 	tr_prev_y := tr.field_index('prev_y') or { return none }
-	body_vx := body.field_index('vx') or { return none }
-	body_vy := body.field_index('vy') or { return none }
 	m := parent.mark()
 	world := ecs.World.new(mut parent, reg, cfg.capacity) or {
 		parent.rewind(m)
@@ -91,17 +101,22 @@ pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Si
 		parent.rewind(m)
 		return none
 	}
+	phys := physics.Physics.new(mut parent, reg, cfg.capacity, cfg.contact_cap(), cfg.static_capacity) or {
+		parent.rewind(m)
+		return none
+	}
 	return Sim{
-		world:     world
-		queue:     queue
-		recorder:  recorder
-		history:   history
-		tr_x:      tr_x
-		tr_y:      tr_y
-		tr_prev_x: tr_prev_x
-		tr_prev_y: tr_prev_y
-		body_vx:   body_vx
-		body_vy:   body_vy
+		world:      world
+		queue:      queue
+		recorder:   recorder
+		history:    history
+		tr_x:       tr_x
+		tr_y:       tr_y
+		tr_prev_x:  tr_prev_x
+		tr_prev_y:  tr_prev_y
+		phys:       phys
+		iterations: cfg.iterations
+		simd:       cfg.simd
 	}
 }
 
@@ -121,7 +136,7 @@ pub fn (mut s Sim) flush() u32 {
 	return s.queue.flush(mut s.world, s.current_tick, mut s.recorder, mut s.history)
 }
 
-// Sıra: komutlar, prev_* yazımı, hareket, tick++.
+// Sıra: komutlar, prev_* yazımı, fizik adımı, tick++.
 pub fn (mut s Sim) step() {
 	s.flush()
 	tr := s.world.store(ecs.transform_id)
@@ -135,18 +150,13 @@ pub fn (mut s Sim) step() {
 			py[row] = y[row]
 		}
 	}
-	// Body satırlarından Transform satırına: sparse-set üzerinden varlık eşlemesi.
-	body := s.world.store(ecs.body_id)
-	vx := body.column_f32(s.body_vx)
-	vy := body.column_f32(s.body_vy)
-	for row in 0 .. body.len() {
-		tr_row := tr.row_of(body.index_at(row)) or { continue }
-		unsafe {
-			x[tr_row] = x[tr_row] + vx[row] * dt
-			y[tr_row] = y[tr_row] + vy[row] * dt
-		}
-	}
+	s.phys.step(mut s.world, s.simd, s.iterations, dt)
 	s.current_tick++
+}
+
+// Son tick'in fizik sayaçları.
+pub fn (s &Sim) physics_stats() physics.Stats {
+	return s.phys.stats()
 }
 
 pub fn (s &Sim) tick() u64 {
