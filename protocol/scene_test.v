@@ -59,7 +59,7 @@ fn test_scene_text_golden() {
 	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1,"y":2},"Sprite":{"size":1,"r":1,"g":0,"b":0}}}}') or { panic('yanıt yok') }
 	s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":0.5,"y":-3}}}}') or { panic('yanıt yok') }
 	want := '{"format":"vscene","version":1,"capacity":64,"entities":[
-{"components":{"Transform":{"x":1,"y":2},"Sprite":{"size":1,"r":1,"g":0,"b":0}}},
+{"components":{"Transform":{"x":1,"y":2},"Sprite":{"size":1,"r":1,"g":0,"b":0,"h":0,"shape":0}}},
 {"components":{"Transform":{"x":0.5,"y":-3}}}
 ]}
 '
@@ -493,4 +493,21 @@ fn test_load_count_counts_successful_loads() {
 	assert s.load_count() == 1
 	load_reply(mut s, path + '.yok')
 	assert s.load_count() == 1, 'hatalı yükleme sayılmaz'
+}
+
+// Eski biçim (Sprite yalnız size,r,g,b): yeni alanlar eksik sayılır, sıfır olarak okunur.
+fn test_scene_load_without_new_fields() {
+	dir := scene_load_dir()
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut s := new_scene_server()
+	defer {
+		s.close()
+	}
+	path := write_scene_file('old.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Transform":{"x":1,"y":2},"Sprite":{"size":1,"r":0.5,"g":0,"b":1}}}]}')
+	reply := load_reply(mut s, path)
+	assert pick(scene_result(reply), 'entities').len() == 1
+	assert scene_text(s.world(), s.registry()).contains('"Sprite":{"size":1,"r":0.5,"g":0,"b":1,"h":0,"shape":0}')
 }

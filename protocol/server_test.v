@@ -412,7 +412,7 @@ fn test_schema_components_and_commands() {
 	}
 	comps := items(pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"schema.components"}')),
 		'components'))
-	assert comps.len == 3
+	assert comps.len == 6
 	assert str_of(at(comps[0], 'name')) == 'Transform'
 	fields := items(at(comps[0], 'fields'))
 	assert str_of(at(fields[2], 'name')) == 'prev_x'
@@ -421,6 +421,21 @@ fn test_schema_components_and_commands() {
 	cmds := items(pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"schema.commands"}')),
 		'commands'))
 	assert cmds.len >= 13
+}
+
+fn test_schema_components_lists_m5() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	comps := items(pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"schema.components"}')),
+		'components'))
+	assert str_of(at(comps[3], 'name')) == 'Dynamics'
+	assert str_of(at(comps[4], 'name')) == 'Collider'
+	assert str_of(at(comps[5], 'name')) == 'Wall'
+	sprite := items(at(comps[2], 'fields'))
+	assert str_of(at(sprite[4], 'name')) == 'h'
+	assert str_of(at(sprite[5], 'name')) == 'shape'
 }
 
 fn test_sim_reset_clears_world() {
@@ -920,7 +935,7 @@ fn test_replay_rejects_snapshot_with_different_schema_as_1010() {
 	// Kayıt: başlık 32, start_tick 32, snapshot_len 40, görüntü 48. Boş dünyada görüntü: başlık 36, store 0 alan sayısı 36, ilk alan boyutu 40.
 	snap := 48
 	snap_len := int(t_get_u64(data, 40))
-	assert t_get_u32(data, snap + 12) == 3
+	assert t_get_u32(data, snap + 12) == 6
 	assert t_get_u32(data, snap + 40) == 4
 	data[snap + 40] = 9
 	t_put_u32(mut data, snap + 32, t_fnv32(data[snap + 36..snap + snap_len]))

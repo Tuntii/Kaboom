@@ -94,8 +94,8 @@ fn test_remove_inverse_restores_fields() {
 	assert !w.has(e, ecs.sprite_id)
 	g := h.pop_undo() or { panic('pop') }
 	b := g.block(0)
-	// add + Sprite'ın 4 alanı için set.
-	assert b.len == 5
+	// add + Sprite'ın 6 alanı için set.
+	assert b.len == 7
 	for c in b {
 		apply(mut w, c)
 	}
@@ -140,7 +140,7 @@ fn test_despawn_inverse_block_restores_all_components() {
 	assert r.status == .ok
 	g := h.pop_undo() or { panic('pop') }
 	b := g.block(0)
-	assert b.len == 11
+	assert b.len == 13
 	assert b[0].kind == .spawn
 	assert b[0].entity == e
 	assert b[1].kind == .add_component
@@ -274,7 +274,7 @@ fn test_block_contents_after_wrap() {
 	assert w.add_component(e, ecs.transform_id) == .ok
 	assert w.add_component(e, ecs.sprite_id) == .ok
 	assert w.set_field(e, ecs.sprite_id, 0, hist_bits(2.0)) == .ok
-	// Transform kaldırma: 5 komut (add + 4 set), Sprite kaldırma: 5 komut. İkincisi sarar.
+	// Transform kaldırma: 5 komut (add + 4 set), Sprite kaldırma: 7 komut (add + 6 set). İkincisi sarar.
 	assert hist_step(mut h, mut w, Command{
 		kind:   .remove_component
 		source: .agent
@@ -291,7 +291,7 @@ fn test_block_contents_after_wrap() {
 	assert h.dropped_groups() == 1
 	g := h.pop_undo() or { panic('pop') }
 	b := g.block(0)
-	assert b.len == 5
+	assert b.len == 7
 	assert b[0].kind == .add_component
 	assert b[0].comp == ecs.sprite_id
 	assert b[1].kind == .set_field
