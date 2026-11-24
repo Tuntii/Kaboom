@@ -19,6 +19,7 @@ pub mut:
 	radius  &f32
 	rest    &f32
 	collide &u8
+	ent     &u32
 }
 
 // Statik daireler ve duvarlar (kutu: merkez wx,wy; yarı kenar whx,why). Dizi uzunlukları n_circles / n_walls.
@@ -47,6 +48,12 @@ pub mut:
 	ny   f32
 	qx   f32
 	qy   f32
+	// Tick içi birikmiş normal dürtü (acc ≥ 0) ve sekme hedefi (vbias); solve_velocity doldurur (R8).
+	acc   f32
+	vbias f32
+	// Varlık indeksleri (R9): ea A; eb B (kind 0) ya da statik dizin (kind 1/2). Isıtmalı başlangıç eşleşmesi için.
+	ea u32
+	eb u32
 }
 
 // Ayrık yön; sıfır uzaklıkta (1, 0) (P5).
@@ -117,6 +124,8 @@ pub fn generate(b &Bodies, st &Statics, g &Grid, out &Contact, cap u32) (u32, u3
 							a:    i
 							b:    j
 							kind: 0
+							ea:   unsafe { b.ent[i] }
+							eb:   unsafe { b.ent[j] }
 							nx:   nx
 							ny:   ny
 						})
@@ -137,6 +146,8 @@ pub fn generate(b &Bodies, st &Statics, g &Grid, out &Contact, cap u32) (u32, u3
 					a:    i
 					b:    s
 					kind: 1
+					ea:   unsafe { b.ent[i] }
+					eb:   s
 					nx:   nx
 					ny:   ny
 					qx:   sx
@@ -183,6 +194,8 @@ pub fn generate(b &Bodies, st &Statics, g &Grid, out &Contact, cap u32) (u32, u3
 					a:    i
 					b:    w
 					kind: 2
+					ea:   unsafe { b.ent[i] }
+					eb:   w
 					nx:   nx
 					ny:   ny
 					qx:   qx
@@ -200,6 +213,8 @@ pub fn generate(b &Bodies, st &Statics, g &Grid, out &Contact, cap u32) (u32, u3
 						a:    i
 						b:    w
 						kind: 2
+						ea:   unsafe { b.ent[i] }
+						eb:   w
 						nx:   nx
 						ny:   ny
 						qx:   qx

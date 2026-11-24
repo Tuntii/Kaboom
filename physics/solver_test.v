@@ -16,6 +16,7 @@ mut:
 	radius  []f32
 	rest    []f32
 	collide []u8
+	ent     []u32
 }
 
 // Varsayılan: kütle 1 (inv_m 1), yarıçap 0.1, collide 1; konum/hız/e testte ayarlanır.
@@ -32,6 +33,7 @@ fn new_body_arrays(n int) BodyArrays {
 		radius:  []f32{len: n, init: 0.1}
 		rest:    []f32{len: n}
 		collide: []u8{len: n, init: 1}
+		ent:     []u32{len: n, init: index}
 	}
 }
 
@@ -50,6 +52,7 @@ fn (a &BodyArrays) bodies() Bodies {
 			radius:  &f32(a.radius.data)
 			rest:    &f32(a.rest.data)
 			collide: &u8(a.collide.data)
+			ent:     &u32(a.ent.data)
 		}
 	}
 }
@@ -131,7 +134,7 @@ fn test_head_on_elastic_swap() {
 	st := StaticArrays{}.statics()
 	cs, _, _ := gen_contacts(b, st, 8)
 	assert cs.len == 1
-	solve_velocity(&b, &st, contact_ptr(cs), u32(cs.len), 1)
+	solve_velocity(&b, &st, contact_ptr(cs), u32(cs.len), unsafe { nil }, 0, 1)
 	assert near(a.vx[0], -1)
 	assert near(a.vx[1], 1)
 	assert near(a.vx[0] + a.vx[1], 0)
@@ -148,7 +151,7 @@ fn test_resting_contact_no_bounce() {
 	st := StaticArrays{}.statics()
 	cs, _, _ := gen_contacts(b, st, 8)
 	assert cs.len == 1
-	solve_velocity(&b, &st, contact_ptr(cs), u32(cs.len), 1)
+	solve_velocity(&b, &st, contact_ptr(cs), u32(cs.len), unsafe { nil }, 0, 1)
 	// vn = -0.5 > -1: e = 0, dürtü vn'i sıfırlar, zıplama yok.
 	assert near(a.vx[0], 0)
 	assert near(a.vx[1], 0)
@@ -170,7 +173,7 @@ fn test_wall_bounce() {
 	cs, _, _ := gen_contacts(b, st, 8)
 	assert cs.len == 1
 	assert cs[0].kind == 2
-	solve_velocity(&b, &st, contact_ptr(cs), u32(cs.len), 1)
+	solve_velocity(&b, &st, contact_ptr(cs), u32(cs.len), unsafe { nil }, 0, 1)
 	assert a.vy[0] == 1.0
 }
 
@@ -191,7 +194,7 @@ fn test_inside_box_exit_axis() {
 	assert cs[0].nx == 0
 	assert cs[0].ny == -1
 	assert cs[0].qy == 0
-	correct_positions(&b, &st, contact_ptr(cs), u32(cs.len))
+	correct_positions(&b, &st, contact_ptr(cs), u32(cs.len), 1)
 	// δ = 0.1 + 0.1 = 0.2; p_corr = 0.19 · 0.8 · n = 0.152 · n; A +y'ye itilir.
 	assert near(a.py[0], 0.052)
 }
@@ -223,7 +226,7 @@ fn test_coincident_centers_normal() {
 	assert cs.len == 1
 	assert cs[0].nx == 1
 	assert cs[0].ny == 0
-	correct_positions(&b, &st, contact_ptr(cs), u32(cs.len))
+	correct_positions(&b, &st, contact_ptr(cs), u32(cs.len), 1)
 	// δ = R = 0.2; her biri (0.2 − 0.01)/2 · 0.8 = 0.076 ayrılır.
 	assert near(a.px[0], -0.076)
 	assert near(a.px[1], 0.076)
@@ -237,7 +240,7 @@ fn test_baumgarte_values() {
 	cs, _, _ := gen_contacts(b, st, 8)
 	assert cs.len == 1
 	// δ = 0.2 − 0.15 = 0.05; (0.05 − 0.01)/2 · 0.8 = 0.016.
-	correct_positions(&b, &st, contact_ptr(cs), u32(cs.len))
+	correct_positions(&b, &st, contact_ptr(cs), u32(cs.len), 1)
 	assert near(a.px[0], -0.016)
 	assert near(a.px[1], 0.15 + 0.016)
 }
@@ -323,4 +326,37 @@ fn test_contact_cap_drops_tail() {
 		assert cs[k].kind == 1
 		assert cs[k].b == u32(k)
 	}
+}
+
+// Zemine oturan daire: önceki tick'in birikmiş dürtüsü yeni tick'in ön adımında yeniden uygulanır (R9).
+fn test_warm_start_carries_acc() {
+	mut a := new_body_arrays(1)
+	a.py[0] = 0.09
+	a.vy[0] = -2
+	w := StaticArrays{
+		wx:  []f32{len: 1}
+		wy:  []f32{len: 1, init: -0.5}
+		whx: []f32{len: 1, init: 1}
+		why: []f32{len: 1, init: 0.5}
+	}
+	b := a.bodies()
+	st := w.statics()
+	mut cs1, _, _ := gen_contacts(b, st, 8)
+	solve_velocity(&b, &st, contact_ptr(cs1), u32(cs1.len), unsafe { nil }, 0, 4)
+	acc1 := cs1[0].acc
+	assert acc1 > 0
+	// İkinci tick: aynı geometri, hız yeniden -2; iterations 0 ile yalnız ön adım ölçülür.
+	a.vy[0] = -2
+	mut cs2, _, _ := gen_contacts(b, st, 8)
+	solve_velocity(&b, &st, contact_ptr(cs2), u32(cs2.len), contact_ptr(cs1), u32(cs1.len), 0)
+	assert near(cs2[0].acc, acc1)
+	assert near(a.vy[0], -2 + acc1)
+	// Eşleşmeyen önceki temas (farklı ea): ısıtma yok, acc 0.
+	mut pv := cs1.clone()
+	pv[0].ea = 77
+	a.vy[0] = -2
+	mut cs3, _, _ := gen_contacts(b, st, 8)
+	solve_velocity(&b, &st, contact_ptr(cs3), u32(cs3.len), contact_ptr(pv), u32(pv.len), 0)
+	assert cs3[0].acc == 0
+	assert near(a.vy[0], -2)
 }
