@@ -206,8 +206,8 @@ fn main() {
 	if skipped0 != 0 || n0 != entity_count {
 		panic('kurulum: ${n0} yazildi, ${skipped0} atlandi, beklenen ${entity_count}')
 	}
-	if out[0].size <= 0 {
-		panic('kurulum: payload[0].size ${out[0].size} (sifir ornek)')
+	if out[0].w <= 0 {
+		panic('kurulum: payload[0].size ${out[0].w} (sifir ornek)')
 	}
 	b.n = n0
 

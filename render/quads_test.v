@@ -28,8 +28,30 @@ fn spawn_quad(mut w ecs.World, f QuadFields, x f32, prev_x f32, size f32, r f32,
 	w.set_field(e, ecs.sprite_id, f.b, u64(math.f32_bits(b)))
 }
 
-fn test_payload_is_16_bytes() {
-	assert sizeof(InstancePayload) == 16
+fn test_payload_is_24_bytes() {
+	assert sizeof(InstancePayload) == 24
+}
+
+// h ve shape alanlarını son eklenen varlığın Sprite satırına yazar.
+fn set_sprite_hs(mut w ecs.World, f QuadFields, e ecs.EntityID, h f32, shape f32) {
+	w.set_field(e, ecs.sprite_id, f.h, u64(math.f32_bits(h)))
+	w.set_field(e, ecs.sprite_id, f.shape, u64(math.f32_bits(shape)))
+}
+
+fn test_prepare_rect_and_circle_fields() {
+	mut w, f := open_test_world(4)
+	spawn_quad(mut w, f, 0, 0, 2, 1, 1, 1)
+	spawn_quad(mut w, f, 0, 0, 2, 1, 1, 1)
+	spawn_quad(mut w, f, 0, 0, 2, 1, 1, 1)
+	set_sprite_hs(mut w, f, ecs.make_entity(0, 0), 0, 0) // kare dikdörtgen
+	set_sprite_hs(mut w, f, ecs.make_entity(1, 0), 5, 0) // 2 x 5 dikdörtgen
+	set_sprite_hs(mut w, f, ecs.make_entity(2, 0), 0, 1) // daire
+	mut out := []InstancePayload{len: 4}
+	n, _ := prepare(&w, f, 1.0, mut out)
+	assert n == 3
+	assert out[0].w == 2 && out[0].h == 2 && out[0].flags == 0
+	assert out[1].w == 2 && out[1].h == 5 && out[1].flags == 0
+	assert out[2].w == 2 && out[2].h == 2 && out[2].flags == 1
 }
 
 fn test_prepare_interpolates_position() {
@@ -117,4 +139,45 @@ fn test_draw_center_pixel_is_red() {
 	// Köşe: temizleme rengi (mavi).
 	read_pixels(0, 0, 1, 1, gl_rgba, gl_unsigned_byte, px.data)
 	assert px[0] <= 1 && px[1] <= 1 && px[2] >= 254
+}
+
+// Daire: köşe pikseli temizleme rengi (şeffaf), merkez sprite rengi. Gizli pencere gerektirir.
+fn test_circle_corners_transparent() {
+	mut w := platform.Window.new(platform.WindowConfig{ visible: false, width: 200, height: 150 }) or {
+		eprintln('atlandi: GL yok: ${err}')
+		return
+	}
+	defer { w.close() }
+	load_gl() or {
+		assert false, 'load_gl: ${err}'
+		return
+	}
+	mut r := Renderer.new(16) or {
+		assert false, 'Renderer.new: ${err}'
+		return
+	}
+	defer { r.close() }
+	cw, ch := w.size()
+	mut world, f := open_test_world(4)
+	spawn_quad(mut world, f, 0, 0, 80, 1, 0, 0)
+	set_sprite_hs(mut world, f, ecs.make_entity(0, 0), 0, 1)
+	mut buf := r.payload()
+	n, _ := prepare(&world, f, 1.0, mut buf)
+	clear_color(0, 0, 1, 1)
+	r.draw(Camera{ view_h: 100 }, cw, ch, n)
+	finish()
+	// Kamera view_h 100 m: 1 m = ch/100 piksel; daire yarıçapı 40 m, kutu köşesi daire dışında.
+	k := f32(ch) / 100
+	half := int(40 * k) - 2
+	cx := cw / 2
+	cy := ch / 2
+	mut px := []u8{len: 4}
+	read_pixels(cx, cy, 1, 1, gl_rgba, gl_unsigned_byte, px.data)
+	assert px[0] >= 254 && px[1] <= 1 && px[2] <= 1
+	// Kutunun köşesine yakın piksel (daire dışı): temizleme rengi (mavi).
+	read_pixels(cx + half, cy + half, 1, 1, gl_rgba, gl_unsigned_byte, px.data)
+	assert px[0] <= 1 && px[1] <= 1 && px[2] >= 254
+	// Daire içinde kenara yakın piksel dolu.
+	read_pixels(cx + int(35 * k), cy, 1, 1, gl_rgba, gl_unsigned_byte, px.data)
+	assert px[0] >= 254 && px[2] <= 1
 }

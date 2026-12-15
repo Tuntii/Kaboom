@@ -3,13 +3,15 @@ module render
 import ecs
 import ui
 
-// GPU'ya giden instance kaydı: 16 bayt. Konum metre, rgba bellekte R, G, B, A sırasında.
+// GPU'ya giden instance kaydı: 24 bayt. Konum ve boyut metre, rgba bellekte R, G, B, A sırasında; flags bit0 = daire.
 pub struct InstancePayload {
 pub:
-	x    f32
-	y    f32
-	size f32
-	rgba u32
+	x     f32
+	y     f32
+	w     f32
+	h     f32
+	rgba  u32
+	flags u32
 }
 
 // Kayıttan çözülmüş alan indisleri. Çağıran ecs.core_registry üzerinden resolve_quad_fields ile bir kez alır.
@@ -23,6 +25,8 @@ pub:
 	r      u16
 	g      u16
 	b      u16
+	h      u16
+	shape  u16
 }
 
 // Transform ve Sprite alan indislerini kayıttan çözer. Tick dışında, kurulumda çağrılır.
@@ -38,6 +42,8 @@ pub fn resolve_quad_fields(reg &ecs.Registry) !QuadFields {
 		r:      s.field_index('r') or { return error('Sprite.r yok') }
 		g:      s.field_index('g') or { return error('Sprite.g yok') }
 		b:      s.field_index('b') or { return error('Sprite.b yok') }
+		h:      s.field_index('h') or { return error('Sprite.h yok') }
+		shape:  s.field_index('shape') or { return error('Sprite.shape yok') }
 	}
 }
 
@@ -61,6 +67,8 @@ pub fn prepare(w &ecs.World, f QuadFields, alpha f32, mut out []InstancePayload)
 	sr := sp.column_f32(f.r)
 	sg := sp.column_f32(f.g)
 	sb := sp.column_f32(f.b)
+	sh := sp.column_f32(f.h)
+	ss := sp.column_f32(f.shape)
 	cap := u32(out.len)
 	mut drawn := u32(0)
 	mut skipped := u32(0)
@@ -72,37 +80,59 @@ pub fn prepare(w &ecs.World, f QuadFields, alpha f32, mut out []InstancePayload)
 		}
 		px := unsafe { tpx[trow] }
 		py := unsafe { tpy[trow] }
+		qw := unsafe { sz[row] }
+		qh := unsafe { sh[row] }
+		rgba := channel_byte(unsafe { sr[row] }) | channel_byte(unsafe { sg[row] }) << 8 | channel_byte(unsafe { sb[row] }) << 16 | u32(0xFF) << 24
 		out[drawn] = InstancePayload{
-			x:    px + (unsafe { tx[trow] } - px) * alpha
-			y:    py + (unsafe { ty[trow] } - py) * alpha
-			size: unsafe { sz[row] }
-			rgba: channel_byte(unsafe { sr[row] }) | channel_byte(unsafe { sg[row] }) << 8 | channel_byte(unsafe { sb[row] }) << 16 | u32(0xFF) << 24
+			x:     px + (unsafe { tx[trow] } - px) * alpha
+			y:     py + (unsafe { ty[trow] } - py) * alpha
+			w:     qw
+			h:     if qh > 0 { qh } else { qw }
+			rgba:  rgba
+			flags: if unsafe { ss[row] } >= 0.5 { u32(1) } else { u32(0) }
 		}
 		drawn++
 	}
 	return drawn, skipped
 }
 
-// Birim quad köşeleri vertex ID'den üretilir; köşe tamponu yok. Instance: konum, boyut, renk.
+// Birim quad köşeleri vertex ID'den üretilir; köşe tamponu yok. Instance: konum, genişlik/yükseklik, renk, bayrak.
 const quad_vs = '#version 330 core
 layout(location = 0) in vec2 pos;
-layout(location = 1) in float size;
+layout(location = 1) in vec2 wh;
 layout(location = 2) in vec4 color;
+layout(location = 3) in uint flags;
 uniform vec4 u_view; // (cx, cy, sx, sy)
 out vec4 v_color;
+out vec2 v_local; // metre, quad merkezine göre
+flat out vec3 v_shape; // (yarıçap, daire mi, 0)
 const vec2 corners[6] = vec2[6](vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(0.5, 0.5),
                                 vec2(-0.5, -0.5), vec2(0.5, 0.5), vec2(-0.5, 0.5));
 void main() {
-    vec2 p = (pos + corners[gl_VertexID] * size - u_view.xy) * u_view.zw;
+    vec2 local = corners[gl_VertexID] * wh;
+    vec2 p = (pos + local - u_view.xy) * u_view.zw;
     gl_Position = vec4(p, 0.0, 1.0);
     v_color = color;
+    v_local = local;
+    v_shape = vec3(0.5 * min(wh.x, wh.y), float(flags & 1u), 0.0);
 }
 '
 
+// Daire: merkeze uzaklık - yarıçap (metre); fwidth ile 1 piksellik yumuşatma. Dikdörtgen: düz renk.
 const quad_fs = '#version 330 core
 in vec4 v_color;
+in vec2 v_local;
+flat in vec3 v_shape;
 out vec4 frag;
-void main() { frag = v_color; }
+void main() {
+    frag = v_color;
+    if (v_shape.y > 0.5) {
+        float d = length(v_local) - v_shape.x;
+        float a = clamp(0.5 - d / max(fwidth(d), 1e-6), 0.0, 1.0);
+        if (a <= 0.0) discard;
+        frag.a *= a;
+    }
+}
 '
 
 // Instance tamponu ve VAO: tek çizim çağrısıyla tüm görünür varlıklar.
@@ -142,11 +172,14 @@ pub fn Renderer.new(capacity u32) !Renderer {
 	vertex_attrib_pointer(0, 2, gl_float, 0, stride, offset_ptr(0))
 	vertex_attrib_divisor(0, 1)
 	enable_vertex_attrib_array(1)
-	vertex_attrib_pointer(1, 1, gl_float, 0, stride, offset_ptr(8))
+	vertex_attrib_pointer(1, 2, gl_float, 0, stride, offset_ptr(8))
 	vertex_attrib_divisor(1, 1)
 	enable_vertex_attrib_array(2)
-	vertex_attrib_pointer(2, 4, gl_unsigned_byte, 1, stride, offset_ptr(12))
+	vertex_attrib_pointer(2, 4, gl_unsigned_byte, 1, stride, offset_ptr(16))
 	vertex_attrib_divisor(2, 1)
+	enable_vertex_attrib_array(3)
+	vertex_attrib_i_pointer(3, 1, gl_unsigned_int, stride, offset_ptr(20))
+	vertex_attrib_divisor(3, 1)
 	bind_vertex_array(0)
 	bind_buffer(gl_array_buffer, 0)
 	view_loc := get_uniform_location(program, c'u_view')
@@ -204,7 +237,10 @@ fn (mut r Renderer) draw_instances(cam Camera, sx f32, sy f32, n u32) {
 	bind_buffer(gl_array_buffer, r.vbo)
 	buffer_sub_data(gl_array_buffer, 0, isize(count) * isize(sizeof(InstancePayload)), r.data.data)
 	bind_vertex_array(r.vao)
+	enable(gl_blend)
+	blend_func(gl_src_alpha, gl_one_minus_src_alpha)
 	draw_arrays_instanced(gl_triangles, 0, 6, int(count))
+	disable(gl_blend)
 	r.draws++
 }
 

@@ -1,5 +1,6 @@
 module physics
 
+import time
 import ecs
 import kernels
 import memory
@@ -56,7 +57,23 @@ fn Fields.new(reg &ecs.Registry) ?Fields {
 	}
 }
 
+// Aşama süreleri (ns), son tick için; Physics.timing açıkken doldurulur.
+pub struct Timings {
+pub mut:
+	gather     u64
+	velocity   u64
+	grid       u64
+	contacts   u64
+	solve      u64
+	position   u64
+	baumgarte  u64
+	scatter    u64
+}
+
 pub struct Physics {
+pub mut:
+	timing  bool
+	timings Timings
 mut:
 	f        Fields
 	grid     Grid
@@ -159,6 +176,7 @@ pub fn (p &Physics) stats() Stats {
 
 // Bir tick: toplama, ivme, ızgara, temas, çözücü, konum, Baumgarte, geri yazma. Tahsis yapmaz.
 pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, dt f32) {
+	mut t0 := if p.timing { time.sys_mono_now() } else { u64(0) }
 	tr := w.store(ecs.transform_id)
 	bd := w.store(ecs.body_id)
 	dy := w.store(ecs.dynamics_id)
@@ -278,8 +296,18 @@ pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, 
 	p.statics.n_circles = ns
 	p.statics.n_walls = nw
 
+	if p.timing {
+		t1 := time.sys_mono_now()
+		p.timings.gather = t1 - t0
+		t0 = t1
+	}
 	kernels.integrate_velocity(mode, p.bodies.vx, p.bodies.vy, p.bodies.ax, p.bodies.ay, p.bodies.damp,
 		n, dt)
+	if p.timing {
+		t1 := time.sys_mono_now()
+		p.timings.velocity = t1 - t0
+		t0 = t1
+	}
 
 	// Yarıçap 0 ise ızgara 1.0 ile kurulur ve cell_size 0 raporlanır (R6). Izgara n == Body sayısıyla kurulur.
 	mut s := f32(1)
@@ -289,11 +317,36 @@ pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, 
 		cell = s
 	}
 	p.grid.build(mode, p.bodies.px, p.bodies.py, n, s)
+	if p.timing {
+		t1 := time.sys_mono_now()
+		p.timings.grid = t1 - t0
+		t0 = t1
+	}
 	nc, dc := generate(&p.bodies, &p.statics, &p.grid, p.contacts, p.ccap)
+	if p.timing {
+		t1 := time.sys_mono_now()
+		p.timings.contacts = t1 - t0
+		t0 = t1
+	}
 	solve_velocity(&p.bodies, &p.statics, p.contacts, nc, p.prev, p.prev_n, iterations)
+	if p.timing {
+		t1 := time.sys_mono_now()
+		p.timings.solve = t1 - t0
+		t0 = t1
+	}
 
 	kernels.integrate_position(mode, p.bodies.px, p.bodies.py, p.bodies.vx, p.bodies.vy, n, dt)
+	if p.timing {
+		t1 := time.sys_mono_now()
+		p.timings.position = t1 - t0
+		t0 = t1
+	}
 	correct_positions(&p.bodies, &p.statics, p.contacts, nc, iterations)
+	if p.timing {
+		t1 := time.sys_mono_now()
+		p.timings.baumgarte = t1 - t0
+		t0 = t1
+	}
 
 	for k in 0 .. n {
 		unsafe {
@@ -302,6 +355,9 @@ pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, 
 			bvx[p.body_row[k]] = p.bodies.vx[k]
 			bvy[p.body_row[k]] = p.bodies.vy[k]
 		}
+	}
+	if p.timing {
+		p.timings.scatter = time.sys_mono_now() - t0
 	}
 	p.contacts, p.prev = p.prev, p.contacts
 	p.prev_n = nc

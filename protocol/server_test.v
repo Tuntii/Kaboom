@@ -1083,3 +1083,31 @@ fn test_world_generation_and_last_load_path() {
 	assert resp.contains('"error"'), 'uzun yol reddedilmeli: ${resp}'
 	assert s.last_load_path() == path, 'reddedilen yol son yolu değiştirmemeli'
 }
+
+fn test_physics_stats_method() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	for x in ['0', '0.15'] {
+		r := call(mut s,
+			'{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":${x}},"Body":{},"Collider":{"radius":0.1},"Dynamics":{}}}}')
+		assert error_code(r) == -1
+	}
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.step","params":{"n":1}}')) == -1
+	st := result_of(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"sim.physics_stats"}'))
+	assert pick(st, 'contacts').f64() == 1
+	assert pick(st, 'dynamic').f64() == 2
+	assert pick(st, 'dropped_contacts').f64() == 0
+	assert pick(st, 'walls').f64() == 0
+	assert pick(st, 'cell_size').f64() > 0
+	cmds := items(pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":4,"method":"schema.commands"}')),
+		'commands'))
+	mut found := false
+	for c in cmds {
+		if str_of(at(c, 'method')) == 'sim.physics_stats' {
+			found = true
+		}
+	}
+	assert found
+}

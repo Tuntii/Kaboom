@@ -92,6 +92,11 @@ const command_docs = [
 		result: '{"tick": n, "hash": "0x<16 hex>"}'
 	},
 	CommandDoc{
+		method: 'sim.physics_stats'
+		params: 'none'
+		result: '{"contacts", "dropped_contacts", "dynamic", "static_circles", "walls", "dropped_statics", "cell_size"}; son sim.step tick için sayaçlar'
+	},
+	CommandDoc{
 		method: 'sim.pause'
 		params: 'none'
 		result: '{"paused": true}; ilerleme durur, sim.step çalışmaya devam eder'
@@ -525,6 +530,19 @@ fn (s &Server) sim_state_hash() Val {
 	res := obj()
 	res.set('tick', num(f64(u64(s.engine.tick()))))
 	res.set('hash', hash_val(s.engine.state_hash()))
+	return res
+}
+
+fn (s &Server) sim_physics_stats() Val {
+	st := s.engine.physics_stats()
+	res := obj()
+	res.set('contacts', num(f64(st.contacts)))
+	res.set('dropped_contacts', num(f64(st.dropped_contacts)))
+	res.set('dynamic', num(f64(st.dynamic)))
+	res.set('static_circles', num(f64(st.static_circles)))
+	res.set('walls', num(f64(st.walls)))
+	res.set('dropped_statics', num(f64(st.dropped_statics)))
+	res.set('cell_size', num(f64(st.cell_size)))
 	return res
 }
 

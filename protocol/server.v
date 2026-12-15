@@ -293,6 +293,7 @@ fn (mut s Server) dispatch(method string, p Val) !Val {
 		'sim.step' { return s.sim_step(p) }
 		'sim.reset' { return s.sim_reset() }
 		'sim.state_hash' { return s.sim_state_hash() }
+		'sim.physics_stats' { return s.sim_physics_stats() }
 		'sim.pause' { return s.sim_pause() }
 		'sim.resume' { return s.sim_resume() }
 		'capture.screenshot' { return s.capture_screenshot(p) }

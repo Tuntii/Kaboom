@@ -34,6 +34,7 @@ struct SceneFields {
 	tx u16
 	ty u16
 	sz u16
+	sh u16
 }
 
 // Sahne görünümünün durumu: seçim ve sürükleme (basış konumu, başlangıç değeri, pan başlangıç kamerası).
@@ -65,6 +66,7 @@ fn resolve_scene_fields(reg &ecs.Registry) !SceneFields {
 		tx: t.field_index('x') or { return error('Transform.x yok') }
 		ty: t.field_index('y') or { return error('Transform.y yok') }
 		sz: s.field_index('size') or { return error('Sprite.size yok') }
+		sh: s.field_index('h') or { return error('Sprite.h yok') }
 	}
 }
 
@@ -121,20 +123,27 @@ fn read_pos(w &ecs.World, e ecs.EntityID, f SceneFields) (bool, f32, f32) {
 
 // Sprite'lı varlıklardan dünya noktasını içereni; sprite satır sırasında en sonuncusu (en üstte çizilen).
 // Kapsam render'daki quad ile aynıdır: merkez ± boyut/2 (Transform x/y, interpolasyonsuz).
+// Sprite yüksekliği: h 0 ise kare (size).
+fn sprite_h(size f32, h f32) f32 {
+	return if h > 0 { h } else { size }
+}
+
 fn pick_sprite(w &ecs.World, f SceneFields, wx f32, wy f32) ?ecs.EntityID {
 	sp := w.store(ecs.sprite_id)
 	tf := w.store(ecs.transform_id)
 	xs := tf.column_f32(f.tx)
 	ys := tf.column_f32(f.ty)
 	zs := sp.column_f32(f.sz)
+	hs := sp.column_f32(f.sh)
 	mut hit := ?ecs.EntityID(none)
 	for row in 0 .. sp.len() {
 		idx := sp.index_at(row)
 		trow := tf.row_of(idx) or { continue }
 		half := unsafe { zs[row] } / 2
+		halfh := sprite_h(unsafe { zs[row] }, unsafe { hs[row] }) / 2
 		x := unsafe { xs[trow] }
 		y := unsafe { ys[trow] }
-		if wx >= x - half && wx < x + half && wy >= y - half && wy < y + half {
+		if wx >= x - half && wx < x + half && wy >= y - halfh && wy < y + halfh {
 			if id := w.entities().handle_at(idx) {
 				hit = id
 			}
@@ -270,7 +279,8 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 	// Çizim: seçim çerçevesi, sonra gizmo (üstte). Her kenar sahne dikdörtgenine kırpılır.
 	if has_tf {
 		if sz := read_f32(w, sel_id, ecs.sprite_id, e.sv.fields.sz) {
-			e.outline_overlays(mut c, r, ox, oy, sz)
+			h := read_f32(w, sel_id, ecs.sprite_id, e.sv.fields.sh) or { f32(0) }
+			e.outline_overlays(mut c, r, ox, oy, sz, sprite_h(sz, h))
 		}
 		e.gizmo_overlays(mut c, r, ox, oy, it_x.hovered, it_y.hovered, it_c.hovered)
 	}
@@ -283,6 +293,7 @@ fn sprite_box(w &ecs.World, f SceneFields) (bool, f32, f32, f32, f32) {
 	xs := tf.column_f32(f.tx)
 	ys := tf.column_f32(f.ty)
 	zs := sp.column_f32(f.sz)
+	hs := sp.column_f32(f.sh)
 	mut ok := false
 	mut x0 := f32(0)
 	mut y0 := f32(0)
@@ -292,19 +303,20 @@ fn sprite_box(w &ecs.World, f SceneFields) (bool, f32, f32, f32, f32) {
 		idx := sp.index_at(row)
 		trow := tf.row_of(idx) or { continue }
 		half := unsafe { zs[row] } / 2
+		halfh := sprite_h(unsafe { zs[row] }, unsafe { hs[row] }) / 2
 		x := unsafe { xs[trow] }
 		y := unsafe { ys[trow] }
 		if !ok {
 			x0 = x - half
 			x1 = x + half
-			y0 = y - half
-			y1 = y + half
+			y0 = y - halfh
+			y1 = y + halfh
 			ok = true
 		} else {
 			x0 = if x - half < x0 { x - half } else { x0 }
 			x1 = if x + half > x1 { x + half } else { x1 }
-			y0 = if y - half < y0 { y - half } else { y0 }
-			y1 = if y + half > y1 { y + half } else { y1 }
+			y0 = if y - halfh < y0 { y - halfh } else { y0 }
+			y1 = if y + halfh > y1 { y + halfh } else { y1 }
 		}
 	}
 	return ok, x0, y0, x1, y1
@@ -334,8 +346,11 @@ fn (mut e Editor) frame_selected(w &ecs.World, r ui.Rect) bool {
 	if !ok {
 		return false
 	}
-	half := (read_f32(w, id, ecs.sprite_id, e.sv.fields.sz) or { f32(0) }) / 2
-	e.cam.frame_box(r, x - half, y - half, x + half, y + half)
+	sz := read_f32(w, id, ecs.sprite_id, e.sv.fields.sz) or { f32(0) }
+	sh := read_f32(w, id, ecs.sprite_id, e.sv.fields.sh) or { f32(0) }
+	half := sz / 2
+	halfh := sprite_h(sz, sh) / 2
+	e.cam.frame_box(r, x - half, y - halfh, x + half, y + halfh)
 	return true
 }
 
@@ -395,24 +410,26 @@ fn (mut e Editor) leave_drag(mut srv protocol.Server) {
 
 // Seçim çerçevesi: sprite'ın hemen dışında 1 px koyu (surface_0) hale, onun dışında 1 px accent halkası. Hale accent'i
 // aynı renkli sprite'tan ayırır; accent halkası koyu zeminde her sprite renginin çevresinde görünür. Kırpılan kısım sahneye taşmaz.
-fn (e &Editor) outline_overlays(mut c ui.Context, r ui.Rect, ox f32, oy f32, sz f32) {
+fn (e &Editor) outline_overlays(mut c ui.Context, r ui.Rect, ox f32, oy f32, sz f32, sh f32) {
 	k := e.cam.px_per_unit(r)
 	side := sz * k
+	sideh := sh * k
 	left := ox - side / 2
-	top := oy - side / 2
+	top := oy - sideh / 2
 	// Hale: sprite kutusunun 1 px dışı.
 	rect_overlay(mut c, 'sel_h_t', ui.Rect{ x: left - outline_w, y: top - outline_w, w: side + 2 * outline_w, h: outline_w }, r, ui.surface_0)
-	rect_overlay(mut c, 'sel_h_b', ui.Rect{ x: left - outline_w, y: top + side, w: side + 2 * outline_w, h: outline_w }, r, ui.surface_0)
-	rect_overlay(mut c, 'sel_h_l', ui.Rect{ x: left - outline_w, y: top, w: outline_w, h: side }, r, ui.surface_0)
-	rect_overlay(mut c, 'sel_h_r', ui.Rect{ x: left + side, y: top, w: outline_w, h: side }, r, ui.surface_0)
+	rect_overlay(mut c, 'sel_h_b', ui.Rect{ x: left - outline_w, y: top + sideh, w: side + 2 * outline_w, h: outline_w }, r, ui.surface_0)
+	rect_overlay(mut c, 'sel_h_l', ui.Rect{ x: left - outline_w, y: top, w: outline_w, h: sideh }, r, ui.surface_0)
+	rect_overlay(mut c, 'sel_h_r', ui.Rect{ x: left + side, y: top, w: outline_w, h: sideh }, r, ui.surface_0)
 	// Accent halkası: halenin 1 px dışı.
 	ax := left - 2 * outline_w
 	ay := top - 2 * outline_w
 	aw := side + 4 * outline_w
+	ah := sideh + 4 * outline_w
 	rect_overlay(mut c, 'sel_t', ui.Rect{ x: ax, y: ay, w: aw, h: outline_w }, r, ui.accent)
-	rect_overlay(mut c, 'sel_b', ui.Rect{ x: ax, y: ay + aw - outline_w, w: aw, h: outline_w }, r, ui.accent)
-	rect_overlay(mut c, 'sel_l', ui.Rect{ x: ax, y: ay, w: outline_w, h: aw }, r, ui.accent)
-	rect_overlay(mut c, 'sel_r', ui.Rect{ x: ax + aw - outline_w, y: ay, w: outline_w, h: aw }, r, ui.accent)
+	rect_overlay(mut c, 'sel_b', ui.Rect{ x: ax, y: ay + ah - outline_w, w: aw, h: outline_w }, r, ui.accent)
+	rect_overlay(mut c, 'sel_l', ui.Rect{ x: ax, y: ay, w: outline_w, h: ah }, r, ui.accent)
+	rect_overlay(mut c, 'sel_r', ui.Rect{ x: ax + aw - outline_w, y: ay, w: outline_w, h: ah }, r, ui.accent)
 }
 
 // Gizmo: X kolu sağa, Y kolu yukarı (ekran y aşağı). Eksen çizgisi 2 px, ucunda 8 px dolu kare (eksen rengi, hover'da

@@ -390,3 +390,85 @@ fn test_free_drops_open_recording() {
 	s.free()
 	assert !s.recorder.is_active()
 }
+
+fn push_set(mut s Sim, e ecs.EntityID, comp u16, field u16, v f32) {
+	s.push(cmd.Command{
+		kind:   .set_field
+		source: .agent
+		comp:   comp
+		field:  field
+		entity: e
+		value:  u64(math.f32_bits(v))
+	})
+}
+
+fn push_add(mut s Sim, e ecs.EntityID, comp u16) {
+	s.push(cmd.Command{
+		kind:   .add_component
+		source: .agent
+		comp:   comp
+		entity: e
+	})
+}
+
+// Fizikli sahne: 20 disk + zemin, 200 adım, sonra ajan set_field (hız, ivme, kütle), 200 adım; replay hash'i canlıyla aynı.
+fn test_replay_with_physics() {
+	reg := ecs.core_registry() or { panic(err) }
+	path := replay_test_path('physics')
+	defer {
+		os.rm(path) or {}
+	}
+	cfg := Config{
+		capacity:        64
+		queue_capacity:  512
+		record_capacity: 4096
+	}
+	need := cfg.bytes_needed(&reg)
+	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	defer { memory.release(region) }
+	mut a := memory.LinearArena.new(region, need)
+	mut s := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
+	s.start_recording()
+	for _ in 0 .. 21 {
+		s.push(cmd.Command{
+			kind:   .spawn
+			source: .agent
+		})
+	}
+	_ = s.flush()
+	// 0..19 diskler (3 sütun, üst üste), 20 zemin.
+	for i in 0 .. 20 {
+		e := ecs.make_entity(u32(i), 0)
+		for c in [ecs.transform_id, ecs.body_id, ecs.collider_id, ecs.dynamics_id] {
+			push_add(mut s, e, c)
+		}
+		push_set(mut s, e, ecs.transform_id, 0, f32(i % 3) * f32(0.25) - f32(0.25))
+		push_set(mut s, e, ecs.transform_id, 1, f32(0.3) + f32(i) * f32(0.2))
+		push_set(mut s, e, ecs.collider_id, 0, 0.12)
+		push_set(mut s, e, ecs.collider_id, 1, 0.3)
+		push_set(mut s, e, ecs.dynamics_id, 1, -9.81)
+	}
+	floor := ecs.make_entity(20, 0)
+	push_add(mut s, floor, ecs.transform_id)
+	push_add(mut s, floor, ecs.wall_id)
+	push_set(mut s, floor, ecs.transform_id, 1, -0.5)
+	push_set(mut s, floor, ecs.wall_id, 0, 5)
+	push_set(mut s, floor, ecs.wall_id, 1, 0.5)
+	_ = s.flush()
+	for _ in 0 .. 200 {
+		s.step()
+	}
+	push_set(mut s, ecs.make_entity(3, 0), ecs.body_id, 0, 3)
+	push_set(mut s, ecs.make_entity(5, 0), ecs.dynamics_id, 1, 4)
+	push_set(mut s, ecs.make_entity(7, 0), ecs.dynamics_id, 2, 5)
+	for _ in 0 .. 200 {
+		s.step()
+	}
+	assert s.physics_stats().contacts > 0
+	s.recorder.stop()
+	s.recorder.save(path, cfg.capacity, s.tick()) or { panic(err) }
+	live := s.state_hash()
+	rec := cmd.load_recording(path) or { panic(err) }
+	r := replay(rec, &reg) or { panic(err) }
+	assert r.hash == live && r.end_tick == 400
+}
