@@ -324,3 +324,87 @@ fn test_spawn_event_not_repeated_after_idle_tick() {
 	s.step()
 	assert logged(&s, 'sp', 0).len == 0
 }
+
+// Betikli adımdan sonra kuyrukta o tick'in script komutları bekler; dış çağıran sonuçları mark() tabanından okur.
+fn test_result_index_after_scripted_step() {
+	mut s, region := open_sim(small_cfg())
+	defer { memory.release(region) }
+	e := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e, ecs.sprite_id)
+	load(mut s, 'r', '@event on_tick(e) with Sprite {\n\te.Sprite.r = e.Sprite.r + 1\n}\n')
+	s.step()
+	base := s.queue.mark()
+	assert base == 1
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.flush()
+	assert s.queue.len() == 2
+	r := s.queue.result(base)
+	assert r.status == .ok
+	assert r.entity.index() == 1
+	// Bekleyen script yazımı da bu flush'ta uygulandı.
+	assert read_f32(&s, e, ecs.sprite_id, 1) == 1
+}
+
+// (a) Betik yokken uygulanan spawn, sonradan yüklenen on_spawn'a sızmaz.
+fn test_spawn_event_no_stale_pickup() {
+	mut s, region := open_sim(small_cfg())
+	defer { memory.release(region) }
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.step()
+	load(mut s, 'sp', '@event on_spawn(e) {\n\tlog(e)\n}\n')
+	s.step()
+	assert logged(&s, 'sp', 0).len == 0
+}
+
+// (b) Tick'ler arası birden çok flush: spawn'dan sonraki push sonuçları silse de on_spawn bir kez gelir.
+fn test_spawn_event_survives_later_flush() {
+	mut s, region := open_sim(small_cfg())
+	defer { memory.release(region) }
+	load(mut s, 'sp', '@event on_spawn(e) with Sprite {\n\tlog(e)\n}\n')
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.flush()
+	e := s.queue.result(0).entity
+	s.push(cmd.Command{ kind: .add_component, source: .agent, comp: ecs.sprite_id, entity: e })
+	s.flush()
+	s.step()
+	assert logged(&s, 'sp', 0) == [u32(0)]
+	s.step()
+	assert logged(&s, 'sp', 0).len == 1
+}
+
+// Tick'ler arası dış flush bekleyen script komutlarını o tick'le uygular ve kaydeder; replay yine canlı hash'i verir.
+fn test_replay_matches_with_flush_between_ticks() {
+	reg := ecs.core_registry() or { panic(err) }
+	path := os.join_path(os.temp_dir(), 'vcore_sim_scripts_replay_flush.vcrc')
+	defer { os.rm(path) or {} }
+	cfg := Config{
+		capacity:        128
+		queue_capacity:  4096
+		record_capacity: 1_048_576
+	}
+	mut s, region := open_sim(cfg)
+	defer { memory.release(region) }
+	build_scene(mut s, 60)
+	load(mut s, 'det', det_src)
+	load(mut s, 'sp', '@event on_spawn(e) {\n\tadd(e, Sprite)\n}\n')
+	s.start_recording()
+	mut pending := u32(0)
+	for t in 0 .. 200 {
+		s.step()
+		if t % 25 == 0 {
+			base := s.queue.mark()
+			pending += base
+			s.push(cmd.Command{ kind: .spawn, source: .agent })
+			s.flush()
+			assert s.queue.result(base).status == .ok
+		}
+	}
+	// Dış flush gerçekten bekleyen script komutlarını uygulamış olmalı.
+	assert pending > 0
+	s.recorder.save(path, cfg.capacity, s.tick()) or { panic(err) }
+	s.recorder.stop()
+	rec := cmd.load_recording(path) or { panic(err) }
+	r := replay(rec, &reg) or { panic(err) }
+	assert r.hash == s.state_hash()
+	assert error_count(&s) == 0
+}

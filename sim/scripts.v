@@ -33,22 +33,24 @@ struct LoadedScript {
 // Betik çalışma zamanı. scripts V heap'tedir (yükleme tick dışında); diğer tamponlar Sim arenasından.
 struct ScriptRt {
 mut:
-	scripts   []LoadedScript
-	has_spawn bool
-	has_coll  bool
-	vm        vscript.Vm
-	fuel      u32
-	args      []vscript.Value // 2 eleman, arena belleği; her çağrıda yerinde doldurulur
-	events    &u64
-	ev_cap    u32
-	spawns    &u64
-	sp_cap    u32
-	scratch   &u64
-	ring      &ScriptError
-	ring_cap  u32
-	ring_head u32 // en eski kayıt
-	ring_len  u32
-	dropped   u64
+	scripts    []LoadedScript
+	has_spawn  bool
+	has_coll   bool
+	vm         vscript.Vm
+	fuel       u32
+	args       []vscript.Value // 2 eleman, arena belleği; her çağrıda yerinde doldurulur
+	events     &u64
+	ev_cap     u32
+	spawns     &u64
+	sp_cap     u32
+	sp_n       u32 // önceki adımın betik aşamasından beri uygulanan spawn'lar
+	sp_dropped u64
+	scratch    &u64
+	ring       &ScriptError
+	ring_cap   u32
+	ring_head  u32 // en eski kayıt
+	ring_len   u32
+	dropped    u64
 }
 
 fn scratch_cap(c Config) u32 {
@@ -201,26 +203,36 @@ fn (mut rt ScriptRt) push_error(r ScriptError) {
 	rt.dropped++
 }
 
-// Bariyerde (flush'tan hemen sonra, hiçbir run'dan önce) uygulanan spawn'ları toplar, indeks sırasıyla (P8).
-// Anahtar index << 16 | nesil; mark() sonuçları sıfırladığı için betikler çalışmadan alınmalı.
-fn (mut s Sim) collect_spawns() u32 {
-	mut n := u32(0)
+// Son flush'ın uygulanan spawn'larını biriktirir; anahtar index << 16 | nesil. Tampon doluysa düşer ve sayılır.
+fn (mut s Sim) note_spawns() {
 	for i in 0 .. s.queue.len() {
-		if s.queue.command(i).kind != .spawn || n >= s.rt.sp_cap {
+		if s.queue.command(i).kind != .spawn {
 			continue
 		}
 		r := s.queue.result(i)
-		if r.status == .ok {
-			unsafe {
-				s.rt.spawns[n] = (u64(r.entity.index()) << 16) | u64(r.entity.generation())
-			}
-			n++
+		if r.status != .ok {
+			continue
 		}
+		if s.rt.sp_n >= s.rt.sp_cap {
+			s.rt.sp_dropped++
+			continue
+		}
+		unsafe {
+			s.rt.spawns[s.rt.sp_n] = (u64(r.entity.index()) << 16) | u64(r.entity.generation())
+		}
+		s.rt.sp_n++
 	}
-	physics.radix_sort_u64(s.rt.spawns, s.rt.scratch, n)
-	// Sonuçlar tüketildi: hiçbir handler çalışmasa da sonraki tick aynı spawn'ları yeniden toplamasın.
-	_ = s.queue.mark()
-	return n
+}
+
+// Birikmiş spawn'lar indeks sırasıyla (P8); step sonunda sp_n sıfırlanır.
+fn (mut s Sim) sorted_spawns() u32 {
+	physics.radix_sort_u64(s.rt.spawns, s.rt.scratch, s.rt.sp_n)
+	return s.rt.sp_n
+}
+
+// Tampon (queue_capacity) dolduğu için on_spawn'ı kaçıran spawn sayısı (toplam).
+pub fn (s &Sim) spawn_events_dropped() u64 {
+	return s.rt.sp_dropped
 }
 
 fn passes(w &ecs.World, e ecs.EntityID, with []u16) bool {

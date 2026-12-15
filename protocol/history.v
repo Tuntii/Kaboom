@@ -100,12 +100,14 @@ fn (mut s Server) apply_blocks(mut blocks [][]cmd.Command) (u32, u32, []IdPair) 
 		s.engine.history.begin_block()
 		for ci in 0 .. blocks[bi].len {
 			c := blocks[bi][ci]
+			// Bekleyen script komutları kuyruğun başında olabilir: sonuç mark() tabanında.
+			base := s.engine.queue.mark()
 			if s.engine.push(c) != .ok {
 				failed++
 				continue
 			}
 			_ = s.engine.flush()
-			r := s.engine.queue.result(0)
+			r := s.engine.queue.result(base)
 			if r.status != .ok {
 				failed++
 				continue

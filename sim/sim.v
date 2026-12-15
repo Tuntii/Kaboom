@@ -143,15 +143,20 @@ pub fn (mut s Sim) push(c cmd.Command) cmd.PushResult {
 }
 
 // Kuyruğu o anki tick numarasıyla uygular.
+// Uygulanan spawn'lar on_spawn için biriktirilir (P8: önceki adımın betik aşamasından beri).
 pub fn (mut s Sim) flush() u32 {
-	return s.queue.flush(mut s.world, s.current_tick, mut s.recorder, mut s.history)
+	ok := s.queue.flush(mut s.world, s.current_tick, mut s.recorder, mut s.history)
+	if ok > 0 {
+		s.note_spawns()
+	}
+	return ok
 }
 
 // Sıra (spec §7): komutlar, prev_* yazımı, fizik (+ çarpışma olayları), betikler, tick++.
 pub fn (mut s Sim) step() {
 	s.flush()
 	scripted := s.rt.scripts.len > 0
-	nsp := if scripted && s.rt.has_spawn { s.collect_spawns() } else { u32(0) }
+	nsp := if scripted && s.rt.has_spawn { s.sorted_spawns() } else { u32(0) }
 	tr := s.world.store(ecs.transform_id)
 	x := tr.column_f32(s.tr_x)
 	y := tr.column_f32(s.tr_y)
@@ -173,6 +178,8 @@ pub fn (mut s Sim) step() {
 		}
 		s.run_scripts(nsp, nev)
 	}
+	// Betik olsun olmasın her adımda sıfırlanır: sonradan yüklenen on_spawn eski spawn'ları görmez.
+	s.rt.sp_n = 0
 	s.current_tick++
 }
 

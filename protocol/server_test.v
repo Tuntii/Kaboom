@@ -5,6 +5,7 @@ import sim
 import cmd
 import ecs
 import memory
+import vscript
 
 fn new_server() Server {
 	return Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
@@ -1110,4 +1111,25 @@ fn test_physics_stats_method() {
 		}
 	}
 	assert found
+}
+
+// Betik yüklüyken adım kuyrukta script komutu bırakır; entity.spawn yine de yeni varlığın id'sini dönmeli.
+fn test_spawn_returns_new_id_with_script_pending() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	_ = call(mut s,
+		'{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Sprite":{}}}}')
+	res := vscript.compile('r', '@event on_tick(e) with Sprite {\n\te.Sprite.r = e.Sprite.r + 1\n}\n',
+		&s.reg)
+	ch := res.chunk or { panic('derleme hatasi') }
+	s.engine.load_script('r', ch) or { panic(err) }
+	_ = call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.step","params":{"n":1}}')
+	r := call(mut s,
+		'{"jsonrpc":"2.0","id":3,"method":"entity.spawn","params":{"components":{"Body":{"vx":2}}}}')
+	assert pick(result_of(r), 'entity').f64() == 1
+	g := result_of(call(mut s,
+		'{"jsonrpc":"2.0","id":4,"method":"entity.get","params":{"entity":1}}'))
+	assert pick(pick(pick(g, 'components'), 'Body'), 'vx').f64() == 2
 }

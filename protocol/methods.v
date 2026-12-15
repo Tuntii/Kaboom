@@ -208,11 +208,10 @@ fn (mut s Server) spawn_planned(plans []Plan) !ecs.EntityID {
 		s.engine.history.end_block()
 	}
 	// Tek komut: dizi literali (heap) ayrılmadan commit_one.
-	s.commit_one(cmd.Command{
+	e := s.commit_one(cmd.Command{
 		kind:   .spawn
 		source: s.source
-	})!
-	e := s.engine.queue.result(0).entity
+	})!.entity
 	// Kapasite önceden: büyüyen dizi yeniden ayırır (tahsis sayacı bunu sızıntı sayar).
 	mut slots := 0
 	for pl in plans {
@@ -903,9 +902,11 @@ fn scene_nonfinite(v Val) ?f64 {
 
 // Komutları kuyruğa koyar ve tek flush ile uygular. Sonuçların ilk ok olmayanı hata olur.
 // Kapasite komutlardan önce denetlenir: yarım kalmış bir kuyruk sonraki isteğe sızmaz.
+// Kuyrukta önceki adımın script komutları bekleyebilir: sonuçlar mark() tabanından okunur, yer o tabana göre denetlenir.
 fn (mut s Server) commit(cmds []cmd.Command) ! {
-	if cmds.len > int(s.cfg.queue_capacity) {
-		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs ${cmds.len} queue slots but queue_capacity is ${s.cfg.queue_capacity}'))
+	base := s.engine.queue.mark()
+	if i64(cmds.len) > i64(s.cfg.queue_capacity) - i64(base) {
+		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs ${cmds.len} queue slots but queue_capacity is ${s.cfg.queue_capacity} (${base} pending script commands)'))
 	}
 	for c in cmds {
 		match s.engine.push(c) {
@@ -922,22 +923,23 @@ fn (mut s Server) commit(cmds []cmd.Command) ! {
 	// Kuyruk her komutu uygular: her başarılı sonuç sayılır, hata ilk hatalı komuttan döner.
 	mut first := -1
 	for i in 0 .. cmds.len {
-		if s.engine.queue.result(u32(i)).status == .ok {
+		if s.engine.queue.result(base + u32(i)).status == .ok {
 			s.changes++
 		} else if first < 0 {
 			first = i
 		}
 	}
 	if first >= 0 {
-		return s.cmd_error(s.engine.queue.result(u32(first)).status, cmds[first])
+		return s.cmd_error(s.engine.queue.result(base + u32(first)).status, cmds[first])
 	}
 }
 
-// commit'in tek komutluk hali: dizi tahsisi yapmaz, denetimler commit ile aynıdır.
-fn (mut s Server) commit_one(c cmd.Command) ! {
+// commit'in tek komutluk hali: dizi tahsisi yapmaz, denetimler commit ile aynıdır. Komutun sonucunu döner.
+fn (mut s Server) commit_one(c cmd.Command) !cmd.ApplyResult {
 	if 1 > int(s.cfg.queue_capacity) {
 		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs 1 queue slots but queue_capacity is ${s.cfg.queue_capacity}'))
 	}
+	base := s.engine.queue.mark()
 	match s.engine.push(c) {
 		.ok {}
 		.full {
@@ -948,11 +950,12 @@ fn (mut s Server) commit_one(c cmd.Command) ! {
 		}
 	}
 	_ = s.engine.flush()
-	r := s.engine.queue.result(0)
+	r := s.engine.queue.result(base)
 	if r.status != .ok {
 		return s.cmd_error(r.status, c)
 	}
 	s.changes++
+	return r
 }
 
 // Komut hatasını entity, component ve field bağlamıyla kodlar.
