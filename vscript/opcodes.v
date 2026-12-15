@@ -5,7 +5,7 @@ module vscript
 pub enum Opcode as u8 {
 	move         = 0x01 // R[A] = R[B]
 	loadk        = 0x02 // R[A] = K[Bx]
-	loadnil      = 0x03 // R[A ..= A+B] = nil
+	loadnil      = 0x03 // R[A .. A+B) = nil (B = kayıtçı sayısı)
 	loadbool     = 0x04 // R[A] = (B != 0)
 	add          = 0x05 // R[A] = R[B] + R[C]
 	sub          = 0x06

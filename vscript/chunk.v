@@ -21,7 +21,7 @@ pub:
 	event Event
 	with  []u16 // yalnız bu bileşenlerin hepsini taşıyan varlıklar için çalışır
 	entry u32   // code içindeki ilk buyruk
-	nregs u8
+	nregs u16   // 256 kayıtçının hepsi kullanılabilir; u8 taşardı
 	line  u32
 }
 
@@ -32,4 +32,7 @@ pub mut:
 	consts   []Value
 	fields   []FieldRef
 	handlers []Handler
+	// code ile paralel: buyruğun kaynak konumu (çalışma zamanı hataları için)
+	lines []u32
+	cols  []u32
 }

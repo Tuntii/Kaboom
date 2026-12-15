@@ -1,0 +1,17 @@
+handler on_tick with=[] entry=0 nregs=3 line=1
+0000 LOADK        R1 K0 ; 1.0
+0001 LOADK        R2 K1 ; 2.0
+0002 LT           R2 R1 R2
+0003 TEST         R2 +3 -> 0007
+0004 LOADK        R2 K1 ; 2.0
+0005 MOVE         R1 R2
+0006 JMP          +8 -> 0015
+0007 LOADK        R2 K2 ; 3.0
+0008 EQ           R2 R1 R2
+0009 TEST         R2 +3 -> 0013
+0010 LOADK        R2 K3 ; 4.0
+0011 MOVE         R1 R2
+0012 JMP          +2 -> 0015
+0013 LOADK        R2 K4 ; 5.0
+0014 MOVE         R1 R2
+0015 RET

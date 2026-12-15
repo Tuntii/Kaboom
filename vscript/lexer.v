@@ -75,6 +75,9 @@ pub fn (l &Lexer) text(t Token) string {
 
 // Hata tokenının nedeni; mesaj tokenın ilk baytından türetilir (Token'a alan eklemeden).
 pub fn (l &Lexer) error_message(t Token) string {
+	if t.len == 0 || t.start >= u32(l.src.len) {
+		return 'geçersiz token'
+	}
 	c := l.src[t.start]
 	return match true {
 		c == `"` { 'string desteklenmiyor' }
