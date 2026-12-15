@@ -4,6 +4,7 @@ import ecs
 import cmd
 import math
 import memory
+import vscript
 
 // Test için bellek ayırır ve Sim kurar; bölge çağıran tarafından serbest bırakılır.
 fn open_sim(cfg Config) (Sim, &u8) {
@@ -118,4 +119,53 @@ fn test_physics_step_zero_heap_allocs() {
 		s.step()
 	}
 	assert memory.heap_alloc_count() == before
+}
+
+// Üç olayı da taşıyan betik yüklüyken fizik + spawn + kayıt tick yolu tahsissiz olmalı.
+fn test_scripted_step_zero_heap_allocs() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap ile calistir')
+		return
+	}
+	cfg := Config{
+		capacity:        512
+		queue_capacity:  4096
+		record_capacity: 1_048_576
+		error_ring:      16
+	}
+	mut s, region := open_sim(cfg)
+	defer { memory.release(region) }
+	for i in 0 .. 100 {
+		e := s.world.spawn() or { panic('spawn none') }
+		for c in [ecs.transform_id, ecs.body_id, ecs.collider_id, ecs.dynamics_id, ecs.sprite_id] {
+			s.world.add_component(e, c)
+		}
+		s.world.set_field(e, ecs.transform_id, 0, u64(math.f32_bits(f32(i % 10) * 0.15 - 0.75)))
+		s.world.set_field(e, ecs.transform_id, 1, u64(math.f32_bits(f32(i / 10) * 0.15 + 0.1)))
+		s.world.set_field(e, ecs.collider_id, 0, u64(math.f32_bits(f32(0.1))))
+		s.world.set_field(e, ecs.dynamics_id, 1, u64(math.f32_bits(f32(-9.81))))
+	}
+	fl := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(fl, ecs.transform_id)
+	s.world.add_component(fl, ecs.wall_id)
+	s.world.set_field(fl, ecs.transform_id, 1, u64(math.f32_bits(f32(-0.5))))
+	s.world.set_field(fl, ecs.wall_id, 0, u64(math.f32_bits(f32(5))))
+	s.world.set_field(fl, ecs.wall_id, 1, u64(math.f32_bits(f32(0.5))))
+	reg := ecs.core_registry() or { panic(err) }
+	src := '@event on_spawn(e) {\n\tlog(e)\n\tadd(e, Sprite)\n}\n' +
+		'@event on_collision(a, b) with Sprite {\n\ta.Sprite.r = a.Sprite.r + 1\n}\n' +
+		'@event on_tick(e) with Sprite, Body {\n\te.Sprite.g = 1 / (e.Sprite.b - e.Sprite.b + 1)\n\tif e.Sprite.r > 50 {\n\t\tx := e.Sprite.r + true\n\t}\n}\n'
+	res := vscript.compile('all', src, &reg)
+	ch := res.chunk or { panic('derleme hatasi: ${res.errors}') }
+	s.load_script('all', ch) or { panic(err) }
+	s.start_recording()
+	before := memory.heap_alloc_count()
+	for _ in 0 .. 200 {
+		s.push(cmd.Command{ kind: .spawn, source: .agent })
+		s.step()
+	}
+	assert memory.heap_alloc_count() == before
+	assert s.physics_stats().contacts > 0
+	assert s.recorder.len() > 0
+	assert s.runtime_errors(0).len > 0
 }

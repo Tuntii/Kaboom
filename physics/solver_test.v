@@ -82,6 +82,8 @@ fn (a &StaticArrays) statics() Statics {
 			wy:        &f32(a.wy.data)
 			whx:       &f32(a.whx.data)
 			why:       &f32(a.why.data)
+			sent:      nil // olay üretimi bu testlerde kullanılmaz
+			went:      nil
 		}
 	}
 }

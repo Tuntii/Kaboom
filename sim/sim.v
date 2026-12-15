@@ -23,6 +23,10 @@ pub:
 	contact_capacity u32
 	static_capacity  u32 = 1024
 	simd             kernels.Simd = .auto
+	// Betikler (M6a): tick başına çarpışma olayı tamponu, handler çağrısı başına buyruk bütçesi, hata halkası.
+	event_capacity u32 = 65_536
+	script_fuel    u32 = 10_000
+	error_ring     u32 = 256
 }
 
 fn (c Config) contact_cap() u32 {
@@ -54,6 +58,7 @@ pub fn (c Config) bytes_needed(reg &ecs.Registry) u64 {
 	// Geçmiş kendi ayırma payını (7 tahsis) içinde hesaplar.
 	total += cmd.History.bytes_needed(reg, c.history_capacity, c.history_groups)
 	total += physics.Physics.bytes_needed(c.capacity, c.contact_cap(), c.static_capacity)
+	total += scripts_bytes_needed(c)
 	return total + allocs * 64
 }
 
@@ -75,6 +80,7 @@ mut:
 	phys      physics.Physics
 	iterations u32
 	simd       kernels.Simd
+	rt         ScriptRt
 }
 
 // Hata olursa parent başladığı konuma geri sarılır. Transform ya da Body alanı registry'de yoksa none.
@@ -105,6 +111,10 @@ pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Si
 		parent.rewind(m)
 		return none
 	}
+	rt := ScriptRt.new(mut parent, cfg) or {
+		parent.rewind(m)
+		return none
+	}
 	return Sim{
 		world:      world
 		queue:      queue
@@ -117,6 +127,7 @@ pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Si
 		phys:       phys
 		iterations: cfg.iterations
 		simd:       cfg.simd
+		rt:         rt
 	}
 }
 
@@ -136,9 +147,11 @@ pub fn (mut s Sim) flush() u32 {
 	return s.queue.flush(mut s.world, s.current_tick, mut s.recorder, mut s.history)
 }
 
-// Sıra: komutlar, prev_* yazımı, fizik adımı, tick++.
+// Sıra (spec §7): komutlar, prev_* yazımı, fizik (+ çarpışma olayları), betikler, tick++.
 pub fn (mut s Sim) step() {
 	s.flush()
+	scripted := s.rt.scripts.len > 0
+	nsp := if scripted && s.rt.has_spawn { s.collect_spawns() } else { u32(0) }
 	tr := s.world.store(ecs.transform_id)
 	x := tr.column_f32(s.tr_x)
 	y := tr.column_f32(s.tr_y)
@@ -151,6 +164,15 @@ pub fn (mut s Sim) step() {
 		}
 	}
 	s.phys.step(mut s.world, s.simd, s.iterations, dt)
+	if scripted {
+		// Hiçbir betikte on_collision yoksa olay üretimi atlanır (M5 benchmark değişmez).
+		nev := if s.rt.has_coll {
+			s.phys.collision_events(s.rt.events, s.rt.scratch, s.rt.ev_cap)
+		} else {
+			u32(0)
+		}
+		s.run_scripts(nsp, nev)
+	}
 	s.current_tick++
 }
 

@@ -12,6 +12,8 @@ mut:
 	capacity u32
 	count    u32
 	applied  bool
+	// Bariyerde reddedilen script komutları (ör. despawn'dan sonra yazma), toplam.
+	script_rejected u64
 }
 
 pub fn CommandQueue.new(mut parent memory.LinearArena, capacity u32) ?CommandQueue {
@@ -95,19 +97,23 @@ pub fn (mut q CommandQueue) flush(mut w ecs.World, tick u64, mut rec Recorder, m
 			}
 			if r.status == .ok {
 				ok++
-				// Script komutları replay'de simülasyon tarafından yeniden üretilir; kaydedilirse iki kez uygulanır.
-				if c.source != .script {
-					mut rc := c
-					if c.kind == .spawn {
-						rc.entity = r.entity
-					}
-					rec.append(tick, rc)
+				// Script komutları da kaydedilir (spec §9): replay betik çalıştırmaz, bu yüzden bir kez uygulanır.
+				mut rc := c
+				if c.kind == .spawn {
+					rc.entity = r.entity
 				}
+				rec.append(tick, rc)
+			} else if c.source == .script {
+				q.script_rejected++
 			}
 		}
 	}
 	q.applied = true
 	return ok
+}
+
+pub fn (q &CommandQueue) script_rejected() u64 {
+	return q.script_rejected
 }
 
 pub fn (q &CommandQueue) len() u32 {

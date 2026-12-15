@@ -1,0 +1,333 @@
+module sim
+
+import ecs
+import memory
+import physics
+import vscript
+
+pub enum ScriptErrorKind as u8 {
+	error
+	info // log(değer) kaydı
+}
+
+// Çalışma zamanı hatası ya da log kaydı. message sabit şablondur, script yüklü betiğin adıdır:
+// halkaya yazmak tahsis yapmaz. value yalnız .info için anlamlıdır.
+pub struct ScriptError {
+pub:
+	tick    u64
+	script  string
+	kind    ScriptErrorKind
+	line    u32
+	col     u32
+	entity  ecs.EntityID
+	code    vscript.ErrCode
+	message string
+	value   vscript.Value
+}
+
+struct LoadedScript {
+	name  string
+	chunk vscript.Chunk
+}
+
+// Betik çalışma zamanı. scripts V heap'tedir (yükleme tick dışında); diğer tamponlar Sim arenasından.
+struct ScriptRt {
+mut:
+	scripts   []LoadedScript
+	has_spawn bool
+	has_coll  bool
+	vm        vscript.Vm
+	fuel      u32
+	args      []vscript.Value // 2 eleman, arena belleği; her çağrıda yerinde doldurulur
+	events    &u64
+	ev_cap    u32
+	spawns    &u64
+	sp_cap    u32
+	scratch   &u64
+	ring      &ScriptError
+	ring_cap  u32
+	ring_head u32 // en eski kayıt
+	ring_len  u32
+	dropped   u64
+}
+
+fn scratch_cap(c Config) u32 {
+	return if c.event_capacity > c.queue_capacity { c.event_capacity } else { c.queue_capacity }
+}
+
+// Olay tamponu, spawn listesi, sıralama karalaması, args, hata halkası ve VM; her tahsis 64 bayt payı.
+fn scripts_bytes_needed(c Config) u64 {
+	words := u64(c.event_capacity) + u64(c.queue_capacity) + u64(scratch_cap(c)) + 2
+	return words * 8 + u64(c.error_ring) * u64(sizeof(ScriptError)) +
+		vscript.Vm.bytes_needed(c.error_ring) + 5 * 64
+}
+
+fn take_u64(mut a memory.LinearArena, n u32) ?&u64 {
+	p := a.alloc_aligned(u64(n) * 8, 8)?
+	return unsafe { &u64(p) }
+}
+
+// Çağıran hata durumunda arenayı geri sarar.
+fn ScriptRt.new(mut a memory.LinearArena, c Config) ?ScriptRt {
+	events := take_u64(mut a, c.event_capacity)?
+	spawns := take_u64(mut a, c.queue_capacity)?
+	scratch := take_u64(mut a, scratch_cap(c))?
+	args_p := take_u64(mut a, 2)?
+	ring := a.alloc_aligned(u64(c.error_ring) * u64(sizeof(ScriptError)), 8)?
+	vm := vscript.Vm.new(mut a, c.error_ring)?
+	mut args := []vscript.Value{}
+	unsafe {
+		args.data = args_p
+		args.len = 2
+		args.cap = 2
+		args.flags = .nogrow | .nofree
+	}
+	return ScriptRt{
+		vm:       vm
+		fuel:     c.script_fuel
+		args:     args
+		events:   events
+		ev_cap:   c.event_capacity
+		spawns:   spawns
+		sp_cap:   c.queue_capacity
+		scratch:  scratch
+		ring:     unsafe { &ScriptError(ring) }
+		ring_cap: c.error_ring
+	}
+}
+
+fn (mut rt ScriptRt) refresh_flags() {
+	rt.has_spawn = false
+	rt.has_coll = false
+	for s in rt.scripts {
+		for h in s.chunk.handlers {
+			rt.has_spawn = rt.has_spawn || h.event == .on_spawn
+			rt.has_coll = rt.has_coll || h.event == .on_collision
+		}
+	}
+}
+
+// Betiği yükler; aynı ad varsa yerinde değiştirir (yükleme sırası korunur). Tick dışında çağrılır.
+// Chunk başka bir registry'ye göre derlenmişse (bileşen id'si dünyada yok) reddedilir.
+pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
+	if name == '' {
+		return error('betik adı boş olamaz')
+	}
+	n := s.world.store_count()
+	for h in chunk.handlers {
+		for c in h.with {
+			if c >= n {
+				return error('betik ${name}: bileşen id ${c} dünyada yok')
+			}
+		}
+	}
+	for f in chunk.fields {
+		if f.comp >= n {
+			return error('betik ${name}: bileşen id ${f.comp} dünyada yok')
+		}
+	}
+	ls := LoadedScript{
+		name:  name
+		chunk: chunk
+	}
+	for i, sc in s.rt.scripts {
+		if sc.name == name {
+			s.rt.scripts[i] = ls
+			s.rt.refresh_flags()
+			return
+		}
+	}
+	s.rt.scripts << ls
+	s.rt.refresh_flags()
+}
+
+// Betiği kaldırır; yoksa false. Tick dışında çağrılır.
+// shortcut: -gc none altında chunk dizileri serbest bırakılmaz (halka betik adını tutar); yükleme sıklaşırsa açıkça free edilmeli.
+pub fn (mut s Sim) unload_script(name string) bool {
+	for i, sc in s.rt.scripts {
+		if sc.name == name {
+			s.rt.scripts.delete(i)
+			s.rt.refresh_flags()
+			return true
+		}
+	}
+	return false
+}
+
+// Yüklü betik adları, yükleme sırasıyla.
+pub fn (s &Sim) scripts() []string {
+	return s.rt.scripts.map(it.name)
+}
+
+// tick >= since_tick olan halka kayıtları, eskiden yeniye. Kopyalar; tick dışında çağrılır.
+pub fn (s &Sim) runtime_errors(since_tick u64) []ScriptError {
+	mut out := []ScriptError{}
+	for i in 0 .. s.rt.ring_len {
+		r := unsafe { s.rt.ring[(s.rt.ring_head + i) % s.rt.ring_cap] }
+		if r.tick >= since_tick {
+			out << r
+		}
+	}
+	return out
+}
+
+// Halka taşması ve VM log taşmasıyla düşen kayıt sayısı (toplam).
+pub fn (s &Sim) runtime_errors_dropped() u64 {
+	return s.rt.dropped
+}
+
+// Bariyerde reddedilen script komutu sayısı (ör. despawn'dan sonra aynı varlığa yazma).
+pub fn (s &Sim) script_rejected() u64 {
+	return s.queue.script_rejected()
+}
+
+// Halka doluysa en eskinin üstüne yazar ve düşeni sayar.
+fn (mut rt ScriptRt) push_error(r ScriptError) {
+	if rt.ring_cap == 0 {
+		rt.dropped++
+		return
+	}
+	if rt.ring_len < rt.ring_cap {
+		unsafe {
+			rt.ring[(rt.ring_head + rt.ring_len) % rt.ring_cap] = r
+		}
+		rt.ring_len++
+		return
+	}
+	unsafe {
+		rt.ring[rt.ring_head] = r
+	}
+	rt.ring_head = (rt.ring_head + 1) % rt.ring_cap
+	rt.dropped++
+}
+
+// Bariyerde (flush'tan hemen sonra, hiçbir run'dan önce) uygulanan spawn'ları toplar, indeks sırasıyla (P8).
+// Anahtar index << 16 | nesil; mark() sonuçları sıfırladığı için betikler çalışmadan alınmalı.
+fn (mut s Sim) collect_spawns() u32 {
+	mut n := u32(0)
+	for i in 0 .. s.queue.len() {
+		if s.queue.command(i).kind != .spawn || n >= s.rt.sp_cap {
+			continue
+		}
+		r := s.queue.result(i)
+		if r.status == .ok {
+			unsafe {
+				s.rt.spawns[n] = (u64(r.entity.index()) << 16) | u64(r.entity.generation())
+			}
+			n++
+		}
+	}
+	physics.radix_sort_u64(s.rt.spawns, s.rt.scratch, n)
+	// Sonuçlar tüketildi: hiçbir handler çalışmasa da sonraki tick aynı spawn'ları yeniden toplamasın.
+	_ = s.queue.mark()
+	return n
+}
+
+fn passes(w &ecs.World, e ecs.EntityID, with []u16) bool {
+	for c in with {
+		if !w.has(e, c) {
+			return false
+		}
+	}
+	return true
+}
+
+// Tek handler çağrısı; hata ve log kayıtları halkaya yazılır.
+fn (mut s Sim) call(si int, h &vscript.Handler) {
+	sc := &s.rt.scripts[si]
+	r := s.rt.vm.run(&sc.chunk, h, s.rt.args, &s.world, mut s.queue, s.rt.fuel)
+	if err := r.err {
+		s.rt.push_error(ScriptError{
+			tick:    s.current_tick
+			script:  sc.name
+			kind:    .error
+			line:    err.line
+			col:     err.col
+			entity:  err.entity
+			code:    err.code
+			message: err.message
+			value:   vscript.val_nil
+		})
+	}
+	if s.rt.vm.log_len > 0 || s.rt.vm.log_dropped > 0 {
+		for i in 0 .. s.rt.vm.log_len {
+			l := s.rt.vm.log_at(i)
+			s.rt.push_error(ScriptError{
+				tick:    s.current_tick
+				script:  sc.name
+				kind:    .info
+				line:    l.line
+				entity:  vscript.as_entity(s.rt.args[0])
+				message: 'log'
+				value:   l.value
+			})
+		}
+		s.rt.dropped += s.rt.vm.log_dropped
+		s.rt.vm.clear_log()
+	}
+}
+
+// Betik aşaması (spec §7 adım 4): yükleme sırasıyla betikler, betik içinde dosya sırasıyla handler'lar.
+// Okumalar tick başı durumu görür; yazmalar kuyruğa gider (sonraki tick'in bariyeri).
+fn (mut s Sim) run_scripts(nsp u32, nev u32) {
+	s.rt.vm.dt = f64(dt)
+	s.rt.vm.tick = s.current_tick
+	alloc := s.world.entities()
+	for si in 0 .. s.rt.scripts.len {
+		for hi in 0 .. s.rt.scripts[si].chunk.handlers.len {
+			h := &s.rt.scripts[si].chunk.handlers[hi]
+			match h.event {
+				.on_spawn {
+					for k in 0 .. nsp {
+						key := unsafe { s.rt.spawns[k] }
+						e := ecs.make_entity(u32(key >> 16), u16(key & 0xFFFF))
+						// Aynı flush'ta doğup ölen (indeksi yeniden kullanılan) varlık atlanır.
+						if !s.world.is_alive(e) || !passes(&s.world, e, h.with) {
+							continue
+						}
+						s.rt.args[0] = vscript.val_entity(e)
+						s.call(si, h)
+					}
+				}
+				.on_collision {
+					for k in 0 .. nev {
+						key := unsafe { s.rt.events[k] }
+						a := alloc.handle_at(u32(key >> 32)) or { continue }
+						b := alloc.handle_at(u32(key & 0xFFFFFFFF)) or { continue }
+						// P3: (a, b) sonra (b, a); filtre her yönde ilk parametreye.
+						if passes(&s.world, a, h.with) {
+							s.rt.args[0] = vscript.val_entity(a)
+							s.rt.args[1] = vscript.val_entity(b)
+							s.call(si, h)
+						}
+						if passes(&s.world, b, h.with) {
+							s.rt.args[0] = vscript.val_entity(b)
+							s.rt.args[1] = vscript.val_entity(a)
+							s.call(si, h)
+						}
+					}
+				}
+				.on_tick {
+					if h.with.len == 0 {
+						// Boş with: bütün canlı varlıklar, indeks sırasıyla.
+						for idx in 0 .. alloc.high_water() {
+							e := alloc.handle_at(idx) or { continue }
+							s.rt.args[0] = vscript.val_entity(e)
+							s.call(si, h)
+						}
+						continue
+					}
+					st := s.world.store(h.with[0])
+					for row in 0 .. st.len() {
+						e := alloc.handle_at(st.index_at(row)) or { continue }
+						if !passes(&s.world, e, h.with) {
+							continue
+						}
+						s.rt.args[0] = vscript.val_entity(e)
+						s.call(si, h)
+					}
+				}
+			}
+		}
+	}
+}

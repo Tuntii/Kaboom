@@ -153,8 +153,8 @@ fn test_mark_and_truncate() {
 	assert q.len() == 0
 }
 
-// Kayıt yalnızca dış komutları tutar; script komutları kayda girmez, kalanlar uygulama sırasıyla yazılır.
-fn test_flush_records_only_external_sources_in_applied_order() {
+// Kayıt script dahil uygulanan bütün komutları uygulama sırasıyla tutar (spec §9; replay betik çalıştırmaz).
+fn test_flush_records_all_sources_in_applied_order() {
 	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
 	defer {
 		memory.release(region)
@@ -166,18 +166,34 @@ fn test_flush_records_only_external_sources_in_applied_order() {
 	q.push(Command{ kind: .set_field, source: .script, entity: e, comp: 0, field: 0, value: bits(2.0) })
 	q.push(Command{ kind: .set_field, source: .editor, entity: e, comp: 0, field: 0, value: bits(3.0) })
 	assert q.flush(mut w, 4, mut rec, mut hist) == 3
-	assert rec.len() == 2
-	path := os.join_path(os.temp_dir(), 'vcore_cmd_script_excluded.vcrc')
+	assert rec.len() == 3
+	path := os.join_path(os.temp_dir(), 'vcore_cmd_script_recorded.vcrc')
 	defer {
 		os.rm(path) or {}
 	}
 	rec.save(path, 8, 4) or { panic(err) }
 	got := load_recording(path) or { panic(err) }
-	assert got.entries.len == 2
-	assert got.entries[0].cmd.source == .editor
-	assert got.entries[0].cmd.value == bits(3.0)
-	assert got.entries[1].cmd.source == .agent
-	assert got.entries[1].cmd.value == bits(1.0)
+	assert got.entries.len == 3
+	assert got.entries[0].cmd.source == .script
+	assert got.entries[0].cmd.value == bits(2.0)
+	assert got.entries[1].cmd.source == .editor
+	assert got.entries[1].cmd.value == bits(3.0)
+	assert got.entries[2].cmd.source == .agent
+	assert got.entries[2].cmd.value == bits(1.0)
+}
+
+// Bariyerde reddedilen script komutu sayılır; reddedilen dış komut sayılmaz.
+fn test_flush_counts_rejected_script_commands() {
+	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
+	defer {
+		memory.release(region)
+	}
+	e := w.spawn() or { panic('spawn') }
+	q.push(Command{ kind: .despawn, source: .script, entity: e })
+	q.push(Command{ kind: .set_field, source: .script, entity: e, comp: 0, field: 0, value: bits(2.0) })
+	q.push(Command{ kind: .despawn, source: .agent, entity: e })
+	assert q.flush(mut w, 0, mut rec, mut hist) == 1
+	assert q.script_rejected() == 1
 }
 
 // Flush'tan sonraki ilk push kuyruğu ve sonuçları temizler.

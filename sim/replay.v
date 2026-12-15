@@ -26,11 +26,14 @@ pub fn replay(rec cmd.Recording, reg &ecs.Registry) !ReplayResult {
 	}
 
 	// Replay kuyruk ve flush kullanmaz; geçmiş yalnızca Sim kurulumu için küçük ayrılır.
+	// Betik yüklenmez (P6): kayıttaki script komutları durumu üretir, betikler iki kez uygulanmaz.
 	cfg := Config{
 		capacity:         rec.capacity
 		record_capacity:  1
 		history_capacity: 1
 		history_groups:   1
+		event_capacity:   0
+		error_ring:       0
 	}
 	need := cfg.bytes_needed(reg)
 	region := memory.reserve(need) or { return error('replay setup failed: region reservation failed (${need} bytes)') }
