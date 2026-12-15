@@ -2,6 +2,7 @@ module sim
 
 import ecs
 import cmd
+import math
 import memory
 
 // Test için bellek ayırır ve Sim kurar; bölge çağıran tarafından serbest bırakılır.
@@ -76,4 +77,45 @@ fn test_tick_has_zero_heap_allocs() {
 		e1 = s.queue.result(4).entity
 	}
 	assert memory.heap_alloc_count() == before2
+}
+
+// Fizik adımı (100 daire + duvarlar) tahsissiz çalışmalı.
+fn test_physics_step_zero_heap_allocs() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap ile calistir')
+		return
+	}
+	cfg := Config{
+		capacity:        256
+		queue_capacity:  64
+		record_capacity: 64
+	}
+	mut s, region := open_sim(cfg)
+	defer { memory.release(region) }
+	// Kendi sahnesi: 100 daire (Transform+Body+Collider+Dynamics) ve dört duvar.
+	for i in 0 .. 100 {
+		e := s.world.spawn() or { panic('spawn none') }
+		s.world.add_component(e, ecs.transform_id)
+		s.world.add_component(e, ecs.body_id)
+		s.world.add_component(e, ecs.collider_id)
+		s.world.add_component(e, ecs.dynamics_id)
+		s.world.set_field(e, ecs.transform_id, 0, u64(math.f32_bits(f32(i % 10) * 0.3 - 1.5)))
+		s.world.set_field(e, ecs.transform_id, 1, u64(math.f32_bits(f32(i / 10) * 0.3 + 0.2)))
+		s.world.set_field(e, ecs.collider_id, 0, u64(math.f32_bits(f32(0.1))))
+		s.world.set_field(e, ecs.dynamics_id, 1, u64(math.f32_bits(f32(-9.81))))
+	}
+	for w in 0 .. 4 {
+		e := s.world.spawn() or { panic('spawn none') }
+		s.world.add_component(e, ecs.transform_id)
+		s.world.add_component(e, ecs.wall_id)
+		s.world.set_field(e, ecs.transform_id, 0, u64(math.f32_bits(f32(w) * 2 - 3)))
+		s.world.set_field(e, ecs.transform_id, 1, u64(math.f32_bits(f32(w % 2) * 6 - 1)))
+		s.world.set_field(e, ecs.wall_id, 0, u64(math.f32_bits(f32(0.5))))
+		s.world.set_field(e, ecs.wall_id, 1, u64(math.f32_bits(f32(4))))
+	}
+	before := memory.heap_alloc_count()
+	for _ in 0 .. 120 {
+		s.step()
+	}
+	assert memory.heap_alloc_count() == before
 }

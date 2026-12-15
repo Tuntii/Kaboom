@@ -2,7 +2,7 @@ module ecs
 
 fn test_core_registry_layout() {
 	r := core_registry()!
-	assert r.count() == 3
+	assert r.count() == 6
 	t := r.component(transform_id)?
 	assert t.name == 'Transform'
 	assert t.fields.map(it.name) == ['x', 'y', 'prev_x', 'prev_y']
@@ -16,7 +16,7 @@ fn test_core_registry_layout() {
 	assert t.field_index('prev_y')? == 3
 	sp := r.component(sprite_id)?
 	assert sp.name == 'Sprite'
-	assert sp.fields.map(it.name) == ['size', 'r', 'g', 'b']
+	assert sp.fields.map(it.name) == ['size', 'r', 'g', 'b', 'h', 'shape']
 	assert sp.fields[0].min == 0 && sp.fields[0].max == 1000 && sp.fields[0].unit == 'm'
 	assert sp.fields[1].max == 1
 }

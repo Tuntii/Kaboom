@@ -39,6 +39,7 @@ pub fn replay(rec cmd.Recording, reg &ecs.Registry) !ReplayResult {
 	mut s := Sim.new(mut a, reg, cfg) or { return error('replay setup failed: Sim could not be created') }
 	if rec.snapshot.len > 0 {
 		s.world.restore(rec.snapshot) or { return error('replay snapshot rejected: ${err.msg()}') }
+		s.phys.clear_warm()
 	}
 	s.set_tick(rec.start_tick)
 

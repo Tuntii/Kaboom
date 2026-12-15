@@ -50,6 +50,23 @@ fn test_hierarchy_lists_live_entities() {
 	assert e.hier.badge(1) == 'T B S'
 }
 
+// M5 bileşenleri rozet harfini kendi adının ilk harfiyle alır: D, C, W.
+fn test_hierarchy_badges_m5_components() {
+	mut srv := hier_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	id := hier_spawn(mut srv, 0, 0, 1)
+	for comp in ['Dynamics', 'Collider', 'Wall'] {
+		hier_handle(mut srv, '{"jsonrpc":"2.0","id":1,"method":"component.add","params":{"entity":${id},"component":"${comp}"}}')
+	}
+	hier_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	assert e.hier.badge(0) == 'T S D C W'
+}
+
 fn test_plus_spawns_at_camera_and_selects() {
 	mut srv := hier_server()
 	defer {
