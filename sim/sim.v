@@ -154,6 +154,16 @@ pub fn (mut s Sim) step() {
 	s.current_tick++
 }
 
+// Aşama zamanlayıcısını açar/kapatır (benchmark); kapalıyken maliyeti yoktur.
+pub fn (mut s Sim) set_physics_timing(on bool) {
+	s.phys.timing = on
+}
+
+// Son tick'in aşama süreleri (set_physics_timing açıkken).
+pub fn (s &Sim) physics_timings() physics.Timings {
+	return s.phys.timings
+}
+
 // Son tick'in fizik sayaçları.
 pub fn (s &Sim) physics_stats() physics.Stats {
 	return s.phys.stats()
