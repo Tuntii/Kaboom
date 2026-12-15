@@ -38,7 +38,7 @@ pub const event_docs = [
 	EventDoc{
 		name:   'on_tick'
 		params: 'e'
-		desc:   'Her tick, `with` listesinin ilk bileşenini taşıyan varlıklar için, yoğun satır sırasıyla.'
+		desc:   '`with` listesindeki bileşenlerin hepsini taşıyan varlıklar için, ilk bileşenin yoğun satır sırasıyla.'
 	},
 	EventDoc{
 		name:   'on_spawn'
@@ -48,7 +48,7 @@ pub const event_docs = [
 	EventDoc{
 		name:   'on_collision'
 		params: 'a, b'
-		desc:   'Temas listesinden gelen çarpışma; her iki yönde (a, b) ve (b, a) teslim edilir, filtre her yönde ayrı denetlenir.'
+		desc:   'Temas listesinden gelen çarpışma; her iki yönde (a, b) ve (b, a) teslim edilir. `with` filtresi ilk parametreye uygulanır ve her yönde ayrı denetlenir.'
 	},
 ]
 
@@ -178,7 +178,7 @@ pub const error_docs = [
 	ErrDoc{
 		code:     .e_shadow
 		template: "'{ad}' zaten tanımlı"
-		desc:     'Aynı kapsamda yeniden `:=` tanımı. `=` ile atayın ya da başka ad seçin.'
+		desc:     'Görünür bir yerel ya da parametreyle aynı adda `:=` tanımı (iç bloklarda da gölgeleme yasak). `=` ile atayın ya da başka ad seçin.'
 	},
 	ErrDoc{
 		code:     .e_bad_event
@@ -300,17 +300,63 @@ pub const opcode_docs = [
 	},
 ]
 
+pub struct StmtDoc {
+pub:
+	syntax string
+	desc   string
+}
+
+pub struct ExprDoc {
+pub:
+	prec   string // büyük değer = daha sıkı bağlar; '-' = atom
+	syntax string
+	desc   string
+}
+
+pub struct TypeDoc {
+pub:
+	name string
+	desc string
+}
+
 // Deyim sözdizimi tablosu (spec §5).
-const stmt_rows = [
-	['x := ifade', 'Yeni yerel tanımlar.'],
-	['x = ifade', 'Yerele atar.'],
-	['e.Bileşen.alan = ifade', 'Alana yazma komutu; değer alan tipine dönüştürülür.'],
-	['if koşul { } else if koşul { } else { }', 'Koşullu dal.'],
-	['for koşul { }', 'Koşul doğru olduğu sürece tekrarlar.'],
-	['for i in a .. b { }', 'a dahil, b hariç aralık döngüsü.'],
-	['break / continue', 'En içteki döngüden çıkar / sonraki turu başlatır.'],
-	['return', 'Handler\'dan döner.'],
-	['yerleşik(...)', 'Yerleşik çağrısı; yalnız ifade olarak anlamlıdır (atama ya da çağrı).'],
+pub const stmt_docs = [
+	StmtDoc{'x := ifade', 'Yeni yerel tanımlar.'},
+	StmtDoc{'x = ifade', 'Yerele atar.'},
+	StmtDoc{'e.Bileşen.alan = ifade', 'Alana yazma komutu; değer alan tipine dönüştürülür.'},
+	StmtDoc{'if koşul { } else if koşul { } else { }', 'Koşullu dal.'},
+	StmtDoc{'for koşul { }', 'Koşul doğru olduğu sürece tekrarlar.'},
+	StmtDoc{'for i in a .. b { }', 'a dahil, b hariç aralık döngüsü.'},
+	StmtDoc{'break / continue', 'En içteki döngüden çıkar / sonraki turu başlatır.'},
+	StmtDoc{'return', 'Handler\'dan döner.'},
+	StmtDoc{'yerleşik(...)', 'Yerleşik çağrısı; yalnız ifade olarak anlamlıdır (atama ya da çağrı).'},
+]
+
+// Öncelik sırası expr.v'deki infix_bp ve unary_bp ile aynıdır (düşük → yüksek).
+pub const expr_docs = [
+	ExprDoc{'1', 'a || b', 'Mantıksal veya; kısa devre.'},
+	ExprDoc{'2', 'a && b', 'Mantıksal ve; kısa devre.'},
+	ExprDoc{'3', 'a == b, a != b', 'Eşitlik.'},
+	ExprDoc{'4', 'a < b, a <= b, a > b, a >= b', 'Karşılaştırma; sonuç bool.'},
+	ExprDoc{'5', 'a + b, a - b', 'Toplama, çıkarma.'},
+	ExprDoc{'6', 'a * b, a / b, a % b', 'Çarpma, bölme (f64), kalan.'},
+	ExprDoc{'7', '-a, !a', 'Tekli eksi ve değil; işleneni `*` ve `/`ten sıkı bağlanır.'},
+	ExprDoc{'8', 'e.Bileşen.alan', 'Alan erişimi; en sıkı bağlanır.'},
+	ExprDoc{'-', 'sayı', 'Sayı literali (f64).'},
+	ExprDoc{'-', 'true, false', 'Bool literali.'},
+	ExprDoc{'-', 'nil', 'Nil literali.'},
+	ExprDoc{'-', '(a + b)', 'Parantez; öncelik sınırı değiştirir.'},
+	ExprDoc{'-', 'yerleşik(...)', 'Yerleşik çağrısı; değer döner.'},
+]
+
+pub const type_docs = [
+	TypeDoc{'sayı (f64)', 'Sayı literallerinin ve aritmetik sonuçların tipi. Her f64 sonucu NaN kanonikleştirilir.'},
+	TypeDoc{'bool', 'Karşılaştırma ve mantık sonuçları; `true` ve `false` literalleri.'},
+	TypeDoc{'i32', 'Tam sayı tipi; bileşen alanı tipi olarak kullanılır.'},
+	TypeDoc{'entity', 'Varlık değeri: `e`, `a`, `b` parametreleri ve `despawn`, `add`, `remove`, `has` argümanları.'},
+	TypeDoc{'symbol', 'Çalışma zamanı etiketi. M6a betik sözdizimi sembol literali içermez.'},
+	TypeDoc{'nil', 'Değer yok; `nil` literali ve komut yerleşiklerinin dönüşü.'},
+	TypeDoc{'bileşen alanı', 'Okurken alanın tipine göre kutulanır. Yazarken değer alan tipine dönüştürülür; dönüşemeyen değer (ör. `f32` alana `bool`) çalışma zamanı hatasıdır ve handler atomik olarak geri alınır.'},
 ]
 
 fn builtin_doc(name string) ?BuiltinDoc {
@@ -337,8 +383,17 @@ pub fn render_reference_md() string {
 		sb.write_string('| `${e.name}(${e.params})` | ${e.desc} |\n')
 	}
 	sb.write_string('\n### Deyimler\n\n| Sözdizimi | Açıklama |\n|---|---|\n')
-	for s in stmt_rows {
-		sb.write_string('| `${s[0]}` | ${s[1]} |\n')
+	for s in stmt_docs {
+		sb.write_string('| `${s.syntax}` | ${s.desc} |\n')
+	}
+	sb.write_string('\n### İfadeler ve öncelik\n\n| Öncelik | Sözdizimi | Açıklama |\n|---|---|---|\n')
+	for e in expr_docs {
+		// Tablo hücresinde '|' ayırıcıdır; işleci kaçırarak yazarız.
+		sb.write_string('| ${e.prec} | `${e.syntax.replace('|', '\\|')}` | ${e.desc} |\n')
+	}
+	sb.write_string('\n### Tipler\n\n| Tip | Açıklama |\n|---|---|\n')
+	for t in type_docs {
+		sb.write_string('| ${t.name} | ${t.desc} |\n')
 	}
 	sb.write_string('\n### Yerleşikler\n\n| Id | Ad | Argümanlar | Dönüş | Açıklama |\n|---|---|---|---|---|\n')
 	for i, b in builtins {

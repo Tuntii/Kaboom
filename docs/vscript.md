@@ -45,7 +45,7 @@ Tick içinde betikler yüklenme sırasıyla çalışır. Her betikte olaylar şu
 
 1. `on_spawn`: bu tick bariyerinde doğan varlıklar, kimlik sırasıyla.
 2. `on_collision`: çarpışma olay tamponu sırasıyla.
-3. `on_tick`: `with` listesindeki ilk bileşenin yoğun satır sırasıyla.
+3. `on_tick`: `with` listesindeki bileşenlerin hepsini taşıyan varlıklar, ilk bileşenin yoğun satır sırasıyla.
 
 Tick sırasının tamamı için tasarım belgesinin §7 bölümüne bakın (`docs/superpowers/specs/2026-12-16-m6-vscript-design.md`).
 
@@ -79,9 +79,9 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 
 | Olay | Açıklama |
 |---|---|
-| `on_tick(e)` | Her tick, `with` listesinin ilk bileşenini taşıyan varlıklar için, yoğun satır sırasıyla. |
+| `on_tick(e)` | `with` listesindeki bileşenlerin hepsini taşıyan varlıklar için, ilk bileşenin yoğun satır sırasıyla. |
 | `on_spawn(e)` | Bu tick bariyerinde doğan varlıklar için, kimlik sırasıyla. |
-| `on_collision(a, b)` | Temas listesinden gelen çarpışma; her iki yönde (a, b) ve (b, a) teslim edilir, filtre her yönde ayrı denetlenir. |
+| `on_collision(a, b)` | Temas listesinden gelen çarpışma; her iki yönde (a, b) ve (b, a) teslim edilir. `with` filtresi ilk parametreye uygulanır ve her yönde ayrı denetlenir. |
 
 ### Deyimler
 
@@ -96,6 +96,36 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `break / continue` | En içteki döngüden çıkar / sonraki turu başlatır. |
 | `return` | Handler'dan döner. |
 | `yerleşik(...)` | Yerleşik çağrısı; yalnız ifade olarak anlamlıdır (atama ya da çağrı). |
+
+### İfadeler ve öncelik
+
+| Öncelik | Sözdizimi | Açıklama |
+|---|---|---|
+| 1 | `a \|\| b` | Mantıksal veya; kısa devre. |
+| 2 | `a && b` | Mantıksal ve; kısa devre. |
+| 3 | `a == b, a != b` | Eşitlik. |
+| 4 | `a < b, a <= b, a > b, a >= b` | Karşılaştırma; sonuç bool. |
+| 5 | `a + b, a - b` | Toplama, çıkarma. |
+| 6 | `a * b, a / b, a % b` | Çarpma, bölme (f64), kalan. |
+| 7 | `-a, !a` | Tekli eksi ve değil; işleneni `*` ve `/`ten sıkı bağlanır. |
+| 8 | `e.Bileşen.alan` | Alan erişimi; en sıkı bağlanır. |
+| - | `sayı` | Sayı literali (f64). |
+| - | `true, false` | Bool literali. |
+| - | `nil` | Nil literali. |
+| - | `(a + b)` | Parantez; öncelik sınırı değiştirir. |
+| - | `yerleşik(...)` | Yerleşik çağrısı; değer döner. |
+
+### Tipler
+
+| Tip | Açıklama |
+|---|---|
+| sayı (f64) | Sayı literallerinin ve aritmetik sonuçların tipi. Her f64 sonucu NaN kanonikleştirilir. |
+| bool | Karşılaştırma ve mantık sonuçları; `true` ve `false` literalleri. |
+| i32 | Tam sayı tipi; bileşen alanı tipi olarak kullanılır. |
+| entity | Varlık değeri: `e`, `a`, `b` parametreleri ve `despawn`, `add`, `remove`, `has` argümanları. |
+| symbol | Çalışma zamanı etiketi. M6a betik sözdizimi sembol literali içermez. |
+| nil | Değer yok; `nil` literali ve komut yerleşiklerinin dönüşü. |
+| bileşen alanı | Okurken alanın tipine göre kutulanır. Yazarken değer alan tipine dönüştürülür; dönüşemeyen değer (ör. `f32` alana `bool`) çalışma zamanı hatasıdır ve handler atomik olarak geri alınır. |
 
 ### Yerleşikler
 
@@ -127,7 +157,7 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `E_UNKNOWN_BUILTIN` | `bilinmeyen yerleşik '{ad}'` | Yerleşik listesinde olmayan çağrı. `hint` en yakın adı önerir. |
 | `E_ARITY` | `{ad} {beklenen} argüman alır, {verilen} verildi` | Yerleşik çağrısının argüman sayısı yanlış. |
 | `E_UNDECLARED` | `'{ad}' tanımlı değil` | Tanımlanmamış yerel. İlk atama `:=` ile yapılır; yazım hatası da olabilir. |
-| `E_SHADOW` | `'{ad}' zaten tanımlı` | Aynı kapsamda yeniden `:=` tanımı. `=` ile atayın ya da başka ad seçin. |
+| `E_SHADOW` | `'{ad}' zaten tanımlı` | Görünür bir yerel ya da parametreyle aynı adda `:=` tanımı (iç bloklarda da gölgeleme yasak). `=` ile atayın ya da başka ad seçin. |
 | `E_BAD_EVENT` | `bilinmeyen olay '{ad}' ya da '{olay} {beklenen} parametre alır, {verilen} verildi'` | Olay adı yanlış ya da parametre sayısı olaya uymuyor. |
 | `E_OUTSIDE_LOOP` | `{anahtar} döngü dışında` | `break` ve `continue` yalnız `for` içinde geçerlidir. |
 | `E_TOO_MANY_LOCALS` | `kayıtçı sınırı aşıldı (256)` | Bir handler içinde yerel ve geçici sayısı 256'yı aştı. Yerelleri ya da iç içe ifadeleri azaltın. |
