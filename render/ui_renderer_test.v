@@ -234,7 +234,8 @@ fn test_draw_viewport_draws_instance_inside_region() {
 	buf[0] = InstancePayload{
 		x:    0
 		y:    0
-		size: 60
+		w:    60
+		h:    60
 		rgba: 0xFF0000FF
 	}
 	r.draw_viewport(Camera{ view_h: 100 }, 0, 0, 32, 32, ch, 1)

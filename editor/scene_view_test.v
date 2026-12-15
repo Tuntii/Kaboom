@@ -301,3 +301,22 @@ fn test_gizmo_handles_drawn() {
 	sel := c.last_rect('sel_t') or { panic('seçim çerçevesi yok') }
 	assert halo.y == sel.y + 1, 'hale accent halkasinin 1 px icinde: ${halo} ${sel}'
 }
+
+// Uzun dikdörtgen (size 1, h 4): kutunun üst kısmındaki tıklama (y + 1.5) seçer, h olmadan kare sayılıp kaçardı.
+fn test_pick_uses_rect_height() {
+	mut srv := sv_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	resp := srv.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":0,"y":0},"Sprite":{"size":1,"h":4}}}}') or {
+		panic('yanit yok')
+	}
+	id := u64(protocol.response_entity(resp) or { panic('varlik kimligi yok') })
+	r := sv_warm(mut c, mut e, mut srv)
+	sx, sy := sv_at(&e, r, 0, 1.5)
+	sv_click(mut c, mut e, mut srv, sx, sy)
+	assert sv_sel(&e) == id, 'h=4 dikdörtgen y=1.5 noktasında seçilmeli: ${sv_sel(&e)}'
+}

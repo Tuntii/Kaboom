@@ -98,7 +98,8 @@ fn fill_scene_quads(mut out []render.InstancePayload) {
 		out[k] = render.InstancePayload{
 			x:    f32(k % 4) * 40 - 60
 			y:    f32(k / 4) * 40 - 40
-			size: f32(14 + (k % 3) * 4)
+			w:    f32(14 + (k % 3) * 4)
+			h:    f32(14 + (k % 3) * 4)
 			rgba: r | (g << 8) | (b << 16) | u32(0xFF) << 24
 		}
 	}
