@@ -170,6 +170,7 @@ pub fn (mut s Sim) set_tick(t u64) {
 
 // Kaydı o anki dünyanın görüntüsü ve tick'iyle başlatır (D2: her dünyada çalışır). Tahsis yapar; tick yolunda değildir.
 pub fn (mut s Sim) start_recording() {
+	s.phys.clear_warm()
 	s.recorder.start(s.world.snapshot(), s.current_tick)
 }
 

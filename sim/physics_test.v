@@ -1,9 +1,11 @@
 module sim
 
+import cmd
 import ecs
 import kernels
 import math
 import memory
+import os
 
 
 // Test için bellek ayırır ve Sim kurar; bölge çağıran tarafından serbest bırakılır.
@@ -263,4 +265,64 @@ fn test_despawn_mid_run() {
 		s.step()
 	}
 	assert s.physics_stats().dynamic == 5
+}
+
+// Pre-M5 (83b2a61) M2 senaryosunun tick 1000 hash'i: tests/scenarios/m2_agent.jsonl, id 12.
+fn test_m2_hash_unchanged() {
+	cfg := Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+	}
+	mut s, region := open_sim(cfg)
+	defer { memory.release(region) }
+	e0 := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e0, ecs.transform_id)
+	s.world.add_component(e0, ecs.body_id)
+	set_f32(mut s, e0, ecs.body_id, 0, 1)
+	set_f32(mut s, e0, ecs.body_id, 1, 0.5)
+	e1 := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e1, ecs.transform_id)
+	set_f32(mut s, e1, ecs.transform_id, 0, 10)
+	set_f32(mut s, e1, ecs.transform_id, 1, 10)
+	e2 := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e2, ecs.transform_id)
+	s.world.add_component(e2, ecs.body_id)
+	set_f32(mut s, e2, ecs.body_id, 0, -2)
+	for _ in 0 .. 1000 {
+		s.step()
+	}
+	s.world.despawn(e2)
+	assert s.state_hash() == u64(0x295ef060ea709c48)
+}
+
+// Kayıt ortasında başlatılan kayıt taze Sim'de replay edilince canlı hash'i vermeli (R12).
+fn test_recording_started_mid_run_replays_to_live_hash() {
+	reg := ecs.core_registry() or { panic(err) }
+	path := os.join_path(os.temp_dir(), 'vcore_sim_warm_mid_run.vcrc')
+	defer { os.rm(path) or {} }
+	cfg := Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+	}
+	mut s, region := open_sim(cfg)
+	defer { memory.release(region) }
+	add_wall(mut s, 0, -0.5, 2, 0.5)
+	for i in 0 .. 6 {
+		add_disc(mut s, 0, 0.1 + f32(i) * 0.2, 0.1, 0.2)
+	}
+	for _ in 0 .. 60 {
+		s.step()
+	}
+	s.start_recording()
+	for _ in 0 .. 10 {
+		s.step()
+	}
+	s.recorder.save(path, cfg.capacity, s.tick()) or { panic(err) }
+	s.recorder.stop()
+	rec := cmd.load_recording(path) or { panic(err) }
+	r := replay(rec, &reg) or { panic(err) }
+	assert r.end_tick == s.tick()
+	assert r.hash == s.state_hash()
 }

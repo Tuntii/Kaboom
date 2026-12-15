@@ -148,6 +148,11 @@ fn alloc_physics(mut a memory.LinearArena, f Fields, cap u32, contact_cap u32, s
 	}
 }
 
+// Isıtmalı başlangıcı unutur (R12): kayıt ve geri yükleme başlangıç noktalarında çağrılır.
+pub fn (mut p Physics) clear_warm() {
+	p.prev_n = 0
+}
+
 pub fn (p &Physics) stats() Stats {
 	return p.last
 }
