@@ -100,7 +100,7 @@ fn (mut s Server) apply_blocks(mut blocks [][]cmd.Command) (u32, u32, []IdPair) 
 		s.engine.history.begin_block()
 		for ci in 0 .. blocks[bi].len {
 			c := blocks[bi][ci]
-			if !s.engine.push(c) {
+			if s.engine.push(c) != .ok {
 				failed++
 				continue
 			}

@@ -31,20 +31,45 @@ pub fn CommandQueue.new(mut parent memory.LinearArena, capacity u32) ?CommandQue
 	}
 }
 
-// Flush'tan sonraki ilk push kuyruğu ve sonuçları temizler. Kapasite doluysa ya da kaynak geçersizse false.
-pub fn (mut q CommandQueue) push(c Command) bool {
+pub enum PushResult as u8 {
+	ok
+	full
+	bad_source
+}
+
+// Flush'tan sonraki ilk push kuyruğu ve sonuçları temizler. Geçersiz kaynak .bad_source, dolu kuyruk .full döner.
+pub fn (mut q CommandQueue) push(c Command) PushResult {
 	if q.applied {
 		q.count = 0
 		q.applied = false
 	}
-	if q.count >= q.capacity || u8(c.source) > u8(Source.agent) {
-		return false
+	if u8(c.source) > u8(Source.agent) {
+		return .bad_source
+	}
+	if q.count >= q.capacity {
+		return .full
 	}
 	unsafe {
 		q.cmds[q.count] = c
 	}
 	q.count++
-	return true
+	return .ok
+}
+
+// Atomik handler için: o anki uzunluk. Flush'tan sonra kuyruk sıfırlanmış sayılır.
+pub fn (mut q CommandQueue) mark() u32 {
+	if q.applied {
+		q.count = 0
+		q.applied = false
+	}
+	return q.count
+}
+
+// Kuyruğu mark anındaki uzunluğa geri alır; mark'tan büyükse hiçbir şey yapmaz.
+pub fn (mut q CommandQueue) truncate(mark u32) {
+	if mark < q.count {
+		q.count = mark
+	}
 }
 
 // Tüm kuyruğu kaynak sınıfı sırasıyla uygular; ok olanları kayda yazar. Bu kuyruk için ikinci çağrı 0 döner.
@@ -87,6 +112,14 @@ pub fn (mut q CommandQueue) flush(mut w ecs.World, tick u64, mut rec Recorder, m
 
 pub fn (q &CommandQueue) len() u32 {
 	return q.count
+}
+
+// i'inci push edilen komut; aralık dışında sıfır değerli Command.
+pub fn (q &CommandQueue) command(i u32) Command {
+	if i >= q.count {
+		return Command{}
+	}
+	return unsafe { q.cmds[i] }
 }
 
 // i'inci push edilen komutun sonucu; flush'tan önce ya da aralık dışında invalid_command döner.

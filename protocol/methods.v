@@ -908,8 +908,14 @@ fn (mut s Server) commit(cmds []cmd.Command) ! {
 		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs ${cmds.len} queue slots but queue_capacity is ${s.cfg.queue_capacity}'))
 	}
 	for c in cmds {
-		if !s.engine.push(c) {
-			return rpc_error(code_queue_full, 'command queue is full', hint_data('command queue rejected a command; retry the request'))
+		match s.engine.push(c) {
+			.ok {}
+			.full {
+				return rpc_error(code_queue_full, 'command queue is full', hint_data('command queue rejected a command; retry the request'))
+			}
+			.bad_source {
+				return rpc_error(code_invalid_command, 'invalid command', hint_data('command source is not valid'))
+			}
 		}
 	}
 	_ = s.engine.flush()
@@ -932,8 +938,14 @@ fn (mut s Server) commit_one(c cmd.Command) ! {
 	if 1 > int(s.cfg.queue_capacity) {
 		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs 1 queue slots but queue_capacity is ${s.cfg.queue_capacity}'))
 	}
-	if !s.engine.push(c) {
-		return rpc_error(code_queue_full, 'command queue is full', hint_data('command queue rejected a command; retry the request'))
+	match s.engine.push(c) {
+		.ok {}
+		.full {
+			return rpc_error(code_queue_full, 'command queue is full', hint_data('command queue rejected a command; retry the request'))
+		}
+		.bad_source {
+			return rpc_error(code_invalid_command, 'invalid command', hint_data('command source is not valid'))
+		}
 	}
 	_ = s.engine.flush()
 	r := s.engine.queue.result(0)

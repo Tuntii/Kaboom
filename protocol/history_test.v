@@ -161,7 +161,7 @@ fn test_undo_after_script_despawn_reports_failure() {
 	}
 	e := spawn_at(mut s, 0)
 	// Script kaynaklı yıkım geçmişe girmez; spawn'ın ters işlemi artık ölü bir varlığa işaret eder.
-	assert s.engine.push(cmd.Command{ kind: .despawn, source: .script, entity: ecs.EntityID(e) })
+	assert s.engine.push(cmd.Command{ kind: .despawn, source: .script, entity: ecs.EntityID(e) }) == .ok
 	_ = s.engine.flush()
 	u := history_op(mut s, 'history.undo')
 	assert hpick(u, 'applied').as_bool()

@@ -58,7 +58,7 @@ pub const builtin_docs = [
 		name: 'abs'
 		args: ['sayı']
 		ret:  'sayı'
-		desc: 'Mutlak değer.'
+		desc: 'Mutlak değer; sonuç f64. (min, max, clamp, floor, sqrt de f64 döner; i32 argüman f64\'e çevrilir.)'
 	},
 	BuiltinDoc{
 		name: 'min'
@@ -82,7 +82,7 @@ pub const builtin_docs = [
 		name: 'floor'
 		args: ['sayı']
 		ret:  'sayı'
-		desc: 'Aşağı yuvarlama.'
+		desc: 'Aşağı yuvarlama; sonuç f64.'
 	},
 	BuiltinDoc{
 		name: 'sqrt'
@@ -94,7 +94,7 @@ pub const builtin_docs = [
 		name: 'dt'
 		args: []
 		ret:  'sayı'
-		desc: 'Tick süresi.'
+		desc: 'Tick süresi (saniye).'
 	},
 	BuiltinDoc{
 		name: 'tick'
@@ -130,7 +130,7 @@ pub const builtin_docs = [
 		name: 'log'
 		args: ['değer']
 		ret:  'nil'
-		desc: 'Hata tamponuna "info" kaydı yazar (ajan için).'
+		desc: 'Değeri (ve satırı) VM log tamponuna yazar; ajan için. Tampon doluysa kayıt atılır ve sayılır, hata değildir.'
 	},
 ]
 
@@ -214,6 +214,36 @@ pub const error_docs = [
 		code:     .e_too_deep
 		template: 'iç içe derinlik sınırı aşıldı (256)'
 		desc:     'İfade ya da blok iç içeliği 256\'yı aştı.'
+	},
+	ErrDoc{
+		code:     .e_type
+		template: 'işlenen tipi uygun değil'
+		desc:     'Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`, `&&`, `||`), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı).'
+	},
+	ErrDoc{
+		code:     .e_div_zero
+		template: 'sıfıra bölme'
+		desc:     'Çalışma zamanı. Yalnız iki i32 işlenenle `/` ve `%`; f64 bölme IEEE kurallarıyla çalışır.'
+	},
+	ErrDoc{
+		code:     .e_missing_component
+		template: 'varlıkta bileşen yok'
+		desc:     'Çalışma zamanı. Okunan ya da yazılan alanın bileşeni varlıkta yok.'
+	},
+	ErrDoc{
+		code:     .e_dead_entity
+		template: 'varlık canlı değil'
+		desc:     'Çalışma zamanı. Alan erişimi ya da `despawn`, `add`, `remove` canlı olmayan varlığa yapıldı.'
+	},
+	ErrDoc{
+		code:     .e_fuel
+		template: 'buyruk bütçesi bitti'
+		desc:     'Çalışma zamanı. Handler çağrısı bütçesindeki buyruk sayısını aştı (her buyruk 1). Sonsuz döngü bu hatayı verir.'
+	},
+	ErrDoc{
+		code:     .e_queue_full
+		template: 'komut kuyruğu dolu'
+		desc:     'Çalışma zamanı. Komut kuyruğu kapasitesi doldu; handler geri alınır.'
 	},
 ]
 
@@ -334,12 +364,12 @@ pub const stmt_docs = [
 
 // Öncelik sırası expr.v'deki infix_bp ve unary_bp ile aynıdır (düşük → yüksek).
 pub const expr_docs = [
-	ExprDoc{'1', 'a || b', 'Mantıksal veya; kısa devre.'},
-	ExprDoc{'2', 'a && b', 'Mantıksal ve; kısa devre.'},
-	ExprDoc{'3', 'a == b, a != b', 'Eşitlik.'},
-	ExprDoc{'4', 'a < b, a <= b, a > b, a >= b', 'Karşılaştırma; sonuç bool.'},
+	ExprDoc{'1', 'a || b', 'Mantıksal veya; kısa devre. İşlenenler bool olmalıdır.'},
+	ExprDoc{'2', 'a && b', 'Mantıksal ve; kısa devre. İşlenenler bool olmalıdır.'},
+	ExprDoc{'3', 'a == b, a != b', 'Eşitlik. f64 ile i32 sayısal karşılaştırılır; farklı tipli diğer değerler eşit değildir (hata yok).'},
+	ExprDoc{'4', 'a < b, a <= b, a > b, a >= b', 'Karşılaştırma; sonuç bool. Yalnız sayılar (f64 ile i32 sayısal karşılaştırılır).'},
 	ExprDoc{'5', 'a + b, a - b', 'Toplama, çıkarma.'},
-	ExprDoc{'6', 'a * b, a / b, a % b', 'Çarpma, bölme (f64), kalan.'},
+	ExprDoc{'6', 'a * b, a / b, a % b', 'Çarpma, bölme, kalan. İki i32 i32 kalır (32 bit sarar; sıfıra bölme hatadır); herhangi bir f64 işlenen sonucu f64 yapar.'},
 	ExprDoc{'7', '-a, !a', 'Tekli eksi ve değil; işleneni `*` ve `/`ten sıkı bağlanır.'},
 	ExprDoc{'8', 'e.Bileşen.alan', 'Alan erişimi; en sıkı bağlanır.'},
 	ExprDoc{'-', 'sayı', 'Sayı literali (f64).'},

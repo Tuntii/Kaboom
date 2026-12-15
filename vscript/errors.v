@@ -18,6 +18,13 @@ pub enum ErrCode as u8 {
 	e_too_many_fields
 	e_jump_too_far
 	e_too_deep
+	// Çalışma zamanı (M6a Görev 6)
+	e_type
+	e_div_zero
+	e_missing_component
+	e_dead_entity
+	e_fuel
+	e_queue_full
 }
 
 // Ajana giden ad: E_SYNTAX gibi.

@@ -101,12 +101,12 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 
 | Öncelik | Sözdizimi | Açıklama |
 |---|---|---|
-| 1 | `a \|\| b` | Mantıksal veya; kısa devre. |
-| 2 | `a && b` | Mantıksal ve; kısa devre. |
-| 3 | `a == b, a != b` | Eşitlik. |
-| 4 | `a < b, a <= b, a > b, a >= b` | Karşılaştırma; sonuç bool. |
+| 1 | `a \|\| b` | Mantıksal veya; kısa devre. İşlenenler bool olmalıdır. |
+| 2 | `a && b` | Mantıksal ve; kısa devre. İşlenenler bool olmalıdır. |
+| 3 | `a == b, a != b` | Eşitlik. f64 ile i32 sayısal karşılaştırılır; farklı tipli diğer değerler eşit değildir (hata yok). |
+| 4 | `a < b, a <= b, a > b, a >= b` | Karşılaştırma; sonuç bool. Yalnız sayılar (f64 ile i32 sayısal karşılaştırılır). |
 | 5 | `a + b, a - b` | Toplama, çıkarma. |
-| 6 | `a * b, a / b, a % b` | Çarpma, bölme (f64), kalan. |
+| 6 | `a * b, a / b, a % b` | Çarpma, bölme, kalan. İki i32 i32 kalır (32 bit sarar; sıfıra bölme hatadır); herhangi bir f64 işlenen sonucu f64 yapar. |
 | 7 | `-a, !a` | Tekli eksi ve değil; işleneni `*` ve `/`ten sıkı bağlanır. |
 | 8 | `e.Bileşen.alan` | Alan erişimi; en sıkı bağlanır. |
 | - | `sayı` | Sayı literali (f64). |
@@ -131,19 +131,19 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 
 | Id | Ad | Argümanlar | Dönüş | Açıklama |
 |---|---|---|---|---|
-| 0 | `abs` | sayı | sayı | Mutlak değer. |
+| 0 | `abs` | sayı | sayı | Mutlak değer; sonuç f64. (min, max, clamp, floor, sqrt de f64 döner; i32 argüman f64'e çevrilir.) |
 | 1 | `min` | sayı, sayı | sayı | Küçük olan. |
 | 2 | `max` | sayı, sayı | sayı | Büyük olan. |
 | 3 | `clamp` | sayı, sayı, sayı | sayı | clamp(x, alt, üst): x değeri alt ile üst arasına sıkıştırılır. |
-| 4 | `floor` | sayı | sayı | Aşağı yuvarlama. |
+| 4 | `floor` | sayı | sayı | Aşağı yuvarlama; sonuç f64. |
 | 5 | `sqrt` | sayı | sayı | Karekök (IEEE kesin işlem). |
-| 6 | `dt` | - | sayı | Tick süresi. |
+| 6 | `dt` | - | sayı | Tick süresi (saniye). |
 | 7 | `tick` | - | sayı | Geçerli tick numarası. |
 | 8 | `despawn` | varlık | nil | Varlığı siler (komut; bir sonraki bariyerde uygulanır). |
 | 9 | `add` | varlık, bileşen | nil | Varlığa bileşen ekler (komut). |
 | 10 | `remove` | varlık, bileşen | nil | Varlıktan bileşeni çıkarır (komut). |
 | 11 | `has` | varlık, bileşen | bool | Varlığın bileşeni var mı; tick başındaki duruma göre. |
-| 12 | `log` | değer | nil | Hata tamponuna "info" kaydı yazar (ajan için). |
+| 12 | `log` | değer | nil | Değeri (ve satırı) VM log tamponuna yazar; ajan için. Tampon doluysa kayıt atılır ve sayılır, hata değildir. |
 
 ### Hata kodları
 
@@ -165,6 +165,12 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `E_TOO_MANY_FIELDS` | `alan tablosu sınırı aşıldı (256 farklı alan)` | Bir chunk 256 farklı (bileşen, alan) çiftinden fazla kullanamaz. |
 | `E_JUMP_TOO_FAR` | `atlama çok uzun; bloğu küçültün` | Atlama ofseti 16 bit sBx'e sığmadı (ileri en çok 32768, geri en çok 32767 buyruk). |
 | `E_TOO_DEEP` | `iç içe derinlik sınırı aşıldı (256)` | İfade ya da blok iç içeliği 256'yı aştı. |
+| `E_TYPE` | `işlenen tipi uygun değil` | Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`, `&&`, `||`), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı). |
+| `E_DIV_ZERO` | `sıfıra bölme` | Çalışma zamanı. Yalnız iki i32 işlenenle `/` ve `%`; f64 bölme IEEE kurallarıyla çalışır. |
+| `E_MISSING_COMPONENT` | `varlıkta bileşen yok` | Çalışma zamanı. Okunan ya da yazılan alanın bileşeni varlıkta yok. |
+| `E_DEAD_ENTITY` | `varlık canlı değil` | Çalışma zamanı. Alan erişimi ya da `despawn`, `add`, `remove` canlı olmayan varlığa yapıldı. |
+| `E_FUEL` | `buyruk bütçesi bitti` | Çalışma zamanı. Handler çağrısı bütçesindeki buyruk sayısını aştı (her buyruk 1). Sonsuz döngü bu hatayı verir. |
+| `E_QUEUE_FULL` | `komut kuyruğu dolu` | Çalışma zamanı. Komut kuyruğu kapasitesi doldu; handler geri alınır. |
 
 ### Bayt kodu
 

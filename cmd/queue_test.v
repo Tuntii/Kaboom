@@ -112,10 +112,45 @@ fn test_push_full_returns_false() {
 	defer {
 		memory.release(region)
 	}
-	assert q.push(Command{ kind: .spawn, source: .agent })
-	assert q.push(Command{ kind: .spawn, source: .agent })
-	assert !q.push(Command{ kind: .spawn, source: .agent })
+	assert q.push(Command{ kind: .spawn, source: .agent }) == .ok
+	assert q.push(Command{ kind: .spawn, source: .agent }) == .ok
+	assert q.push(Command{ kind: .spawn, source: .agent }) == .full
 	assert q.len() == 2
+}
+
+fn test_push_bad_source_is_distinct_from_full() {
+	region, _, mut q, _, _ := queue_env(1, 8)
+	defer {
+		memory.release(region)
+	}
+	bad := unsafe { Source(7) }
+	assert q.push(Command{ kind: .spawn, source: bad }) == .bad_source
+	assert q.len() == 0
+	assert q.push(Command{ kind: .spawn, source: .agent }) == .ok
+	// Dolu kuyrukta da geçersiz kaynak bad_source kalır.
+	assert q.push(Command{ kind: .spawn, source: bad }) == .bad_source
+	assert q.push(Command{ kind: .spawn, source: .agent }) == .full
+}
+
+fn test_mark_and_truncate() {
+	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
+	defer {
+		memory.release(region)
+	}
+	q.push(Command{ kind: .spawn, source: .script })
+	m := q.mark()
+	assert m == 1
+	q.push(Command{ kind: .spawn, source: .script })
+	q.push(Command{ kind: .spawn, source: .script })
+	assert q.len() == 3
+	q.truncate(m)
+	assert q.len() == 1
+	q.truncate(5) // mark'tan büyük: değişmez
+	assert q.len() == 1
+	assert q.flush(mut w, 0, mut rec, mut hist) == 1
+	// Flush'tan sonra mark yeni turun başıdır.
+	assert q.mark() == 0
+	assert q.len() == 0
 }
 
 // Kayıt yalnızca dış komutları tutar; script komutları kayda girmez, kalanlar uygulama sırasıyla yazılır.
@@ -154,7 +189,7 @@ fn test_push_after_flush_resets_queue() {
 	q.push(Command{ kind: .spawn, source: .agent })
 	q.push(Command{ kind: .spawn, source: .agent })
 	assert q.flush(mut w, 0, mut rec, mut hist) == 2
-	assert q.push(Command{ kind: .spawn, source: .agent })
+	assert q.push(Command{ kind: .spawn, source: .agent }) == .ok
 	assert q.len() == 1
 	assert q.flush(mut w, 1, mut rec, mut hist) == 1
 	assert w.alive_count() == 3

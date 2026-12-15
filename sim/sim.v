@@ -127,7 +127,7 @@ pub fn (mut s Sim) free() {
 	s.recorder.stop()
 }
 
-pub fn (mut s Sim) push(c cmd.Command) bool {
+pub fn (mut s Sim) push(c cmd.Command) cmd.PushResult {
 	return s.queue.push(c)
 }
 
