@@ -38,7 +38,7 @@ fn (mut c Compiler) expr_bp(min_bp int, can_assign bool) int {
 		k := c.cur.kind
 		if k == .dot {
 			left = c.field(left, can_assign)
-			if c.assigned {
+			if can_assign && c.assigned {
 				return left
 			}
 			continue
