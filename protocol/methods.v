@@ -5,6 +5,7 @@ import ecs
 import cmd
 import memory
 import sim
+import vscript
 
 // Entity id JSON'da tamsayıdır ve 2^48 altında kalir (index 32 bit, nesil 16 bit).
 const entity_id_limit = 281474976710656.0
@@ -84,7 +85,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'sim.reset'
 		params: 'none'
-		result: '{}; dünyayı, kuyruğu, kaydı ve geçmişi sıfırlar; id değerleri yalnız mevcut dünya için geçerlidir, sıfırlamadan sonra eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; aktif kayıt varken 1008'
+		result: '{}; dünyayı, kuyruğu, kaydı ve geçmişi sıfırlar; yüklü betikler aynı yükleme sırasıyla korunur (script_id değişmez), çalışma zamanı hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, sıfırlamadan sonra eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; aktif kayıt varken 1008'
 	},
 	CommandDoc{
 		method: 'sim.state_hash'
@@ -94,7 +95,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'sim.physics_stats'
 		params: 'none'
-		result: '{"contacts", "dropped_contacts", "dynamic", "static_circles", "walls", "dropped_statics", "cell_size"}; son sim.step tick için sayaçlar'
+		result: '{"contacts", "dropped_contacts", "dynamic", "static_circles", "walls", "dropped_statics", "dropped_events" (on_collision olay tamponuna sığmayan temaslar), "dropped_spawn_events", "dropped_runtime_errors", "cell_size"}; son sim.step tick için sayaçlar (dropped_spawn_events ve dropped_runtime_errors birikimlidir)'
 	},
 	CommandDoc{
 		method: 'sim.pause'
@@ -144,7 +145,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'scene.load'
 		params: '{"path": string}'
-		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; hatalar: -32602 (biçim, aralık, sonlu olmayan sayı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error; doğrulama hataları dünyayı değiştirmez'
+		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; hatalar: -32602 (biçim, aralık, sonlu olmayan sayı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error; doğrulama hataları dünyayı değiştirmez'
 	},
 		CommandDoc{
 			method: 'script.load'
@@ -505,6 +506,12 @@ fn (mut s Server) sim_reset() !Val {
 	if s.engine.recorder.is_active() {
 		return record_error('a recording is active; call record.stop before sim.reset')
 	}
+	// Yüklü betikler yeni motorda korunur (aynı yükleme sırası); chunk'lar V heap'tedir.
+	names := s.engine.scripts()
+	mut chunks := []vscript.Chunk{}
+	for n in names {
+		chunks << s.engine.script_chunk(n) or { continue }
+	}
 	s.engine.free()
 	_ = memory.release(s.region)
 	s.region = unsafe { nil }
@@ -519,6 +526,9 @@ fn (mut s Server) sim_reset() !Val {
 	}
 	s.region = region
 	s.engine = engine
+	for i, n in names {
+		s.engine.load_script(n, chunks[i]) or { return internal_error('sim.reset could not reload script ${n}: ${err.msg()}') }
+	}
 	// Yeni motorun geçmişi boş ve derinliği 0: açık editör grubu da artık yok.
 	s.editor_depth = 0
 	s.changes++
@@ -566,6 +576,9 @@ fn (s &Server) sim_physics_stats() Val {
 	res.set('static_circles', num(f64(st.static_circles)))
 	res.set('walls', num(f64(st.walls)))
 	res.set('dropped_statics', num(f64(st.dropped_statics)))
+	res.set('dropped_events', num(f64(st.dropped_events)))
+	res.set('dropped_spawn_events', num(f64(s.engine.spawn_events_dropped())))
+	res.set('dropped_runtime_errors', num(f64(s.engine.runtime_errors_dropped())))
 	res.set('cell_size', num(f64(st.cell_size)))
 	return res
 }
@@ -927,8 +940,10 @@ fn scene_nonfinite(v Val) ?f64 {
 
 // Komutları kuyruğa koyar ve tek flush ile uygular. Sonuçların ilk ok olmayanı hata olur.
 // Kapasite komutlardan önce denetlenir: yarım kalmış bir kuyruk sonraki isteğe sızmaz.
-// Kuyrukta önceki adımın script komutları bekleyebilir: sonuçlar mark() tabanından okunur, yer o tabana göre denetlenir.
+// Başta bekleyen script komutları flush edilir; mark() tabanı yine de okunur (0 olur ama doğru kalır).
 fn (mut s Server) commit(cmds []cmd.Command) ! {
+	// Bekleyen script komutları önce uygulanır (zaten ilk uygulananlardır): kuyruk dolu kalıp yazmaları kilitlemesin.
+	_ = s.engine.flush()
 	base := s.engine.queue.mark()
 	if i64(cmds.len) > i64(s.cfg.queue_capacity) - i64(base) {
 		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs ${cmds.len} queue slots but queue_capacity is ${s.cfg.queue_capacity} (${base} pending script commands)'))
@@ -964,6 +979,7 @@ fn (mut s Server) commit_one(c cmd.Command) !cmd.ApplyResult {
 	if 1 > int(s.cfg.queue_capacity) {
 		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs 1 queue slots but queue_capacity is ${s.cfg.queue_capacity}'))
 	}
+	_ = s.engine.flush() // bkz. commit
 	base := s.engine.queue.mark()
 	match s.engine.push(c) {
 		.ok {}

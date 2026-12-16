@@ -405,3 +405,20 @@ fn test_vm_no_alloc() {
 	}
 	assert memory.heap_alloc_count() == before
 }
+
+// 254 yerel varken dt()/tick() çağrı tabanı 255'e düşer; regs[256] okunmamalı.
+fn test_builtin_at_top_register() {
+	mut en := new_env()
+	defer { en.close() }
+	en.vm.dt = 0.25
+	en.vm.tick = 42
+	mut lets := ''
+	for i in 0 .. 254 {
+		lets += 'v${i} := ${i}\n'
+	}
+	r, _ := en.eval(lets + 'v0 = dt()\nv1 = tick()\ne.Transform.x = v0\ne.Transform.y = v1')
+	assert r.ok, '${r.err or { RuntimeError{} }}'
+	assert en.q.len() == 2
+	assert en.q.command(0).value == u64(math.f32_bits(f32(0.25)))
+	assert en.q.command(1).value == u64(math.f32_bits(f32(42)))
+}

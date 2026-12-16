@@ -38,7 +38,7 @@ pub const event_docs = [
 	EventDoc{
 		name:   'on_tick'
 		params: 'e'
-		desc:   '`with` listesindeki bileşenlerin hepsini taşıyan varlıklar için, ilk bileşenin yoğun satır sırasıyla.'
+		desc:   '`with` listesindeki bileşenlerin hepsini taşıyan varlıklar için, ilk bileşenin yoğun satır sırasıyla. Boş `with` bütün canlı varlıklar için çalışır (indeks sırasıyla).'
 	},
 	EventDoc{
 		name:   'on_spawn'
@@ -48,7 +48,7 @@ pub const event_docs = [
 	EventDoc{
 		name:   'on_collision'
 		params: 'a, b'
-		desc:   'Temas listesinden gelen çarpışma; her iki yönde (a, b) ve (b, a) teslim edilir. `with` filtresi ilk parametreye uygulanır ve her yönde ayrı denetlenir.'
+		desc:   'Temas listesinden gelen çarpışma; her iki yönde (a, b) ve (b, a) teslim edilir. `with` filtresi ilk parametreye uygulanır ve her yönde ayrı denetlenir. Olay tamponu (`event_capacity`) dolarsa temas listesi sırasıyla ilk N temas tutulur; `dropped_events` (sim.physics_stats) tekilleştirmeden önce düşen temasları sayar.'
 	},
 ]
 
@@ -218,7 +218,7 @@ pub const error_docs = [
 	ErrDoc{
 		code:     .e_type
 		template: 'işlenen tipi uygun değil'
-		desc:     'Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`, `&&`, `||`), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı).'
+		desc:     'Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı).'
 	},
 	ErrDoc{
 		code:     .e_div_zero
@@ -364,8 +364,8 @@ pub const stmt_docs = [
 
 // Öncelik sırası expr.v'deki infix_bp ve unary_bp ile aynıdır (düşük → yüksek).
 pub const expr_docs = [
-	ExprDoc{'1', 'a || b', 'Mantıksal veya; kısa devre. İşlenenler bool olmalıdır.'},
-	ExprDoc{'2', 'a && b', 'Mantıksal ve; kısa devre. İşlenenler bool olmalıdır.'},
+	ExprDoc{'1', 'a || b', 'Mantıksal veya; kısa devre. Yalnız sol işlenen bool olmalıdır (değilse E_TYPE); sağ işlenen denetlenmez ve sonuç, sol yanlışsa sağ işlenenin değeridir.'},
+	ExprDoc{'2', 'a && b', 'Mantıksal ve; kısa devre. Yalnız sol işlenen bool olmalıdır (değilse E_TYPE); sağ işlenen denetlenmez ve sonuç, sol doğruysa sağ işlenenin değeridir.'},
 	ExprDoc{'3', 'a == b, a != b', 'Eşitlik. f64 ile i32 sayısal karşılaştırılır; farklı tipli diğer değerler eşit değildir (hata yok).'},
 	ExprDoc{'4', 'a < b, a <= b, a > b, a >= b', 'Karşılaştırma; sonuç bool. Yalnız sayılar (f64 ile i32 sayısal karşılaştırılır).'},
 	ExprDoc{'5', 'a + b, a - b', 'Toplama, çıkarma.'},

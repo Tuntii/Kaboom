@@ -255,7 +255,7 @@ fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQ
 	if a + argc >= reg_count {
 		return .e_type
 	}
-	x := unsafe { regs[a + 1] }
+	x := if argc >= 1 { unsafe { regs[a + 1] } } else { val_nil }
 	match id {
 		b_abs, b_floor, b_sqrt {
 			if argc < 1 || !is_num(x) {
@@ -273,7 +273,7 @@ fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQ
 			}
 		}
 		b_min, b_max {
-			y := unsafe { regs[a + 2] }
+			y := if argc >= 2 { unsafe { regs[a + 2] } } else { val_nil }
 			if argc < 2 || !is_num(x) || !is_num(y) {
 				return .e_type
 			}
@@ -286,8 +286,8 @@ fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQ
 			}
 		}
 		b_clamp {
-			lo := unsafe { regs[a + 2] }
-			hi := unsafe { regs[a + 3] }
+			lo := if argc >= 3 { unsafe { regs[a + 2] } } else { val_nil }
+			hi := if argc >= 3 { unsafe { regs[a + 3] } } else { val_nil }
 			if argc < 3 || !is_num(x) || !is_num(lo) || !is_num(hi) {
 				return .e_type
 			}
@@ -320,7 +320,7 @@ fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQ
 			e := as_entity(x)
 			vm.fault = e
 			if id == b_has {
-				comp := unsafe { regs[a + 2] }
+				comp := if argc >= 2 { unsafe { regs[a + 2] } } else { val_nil }
 				if argc < 2 || tag(comp) != .i32_ {
 					return .e_type
 				}
@@ -338,7 +338,7 @@ fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQ
 				entity: e
 			}
 			if id != b_despawn {
-				comp := unsafe { regs[a + 2] }
+				comp := if argc >= 2 { unsafe { regs[a + 2] } } else { val_nil }
 				if argc < 2 || tag(comp) != .i32_ {
 					return .e_type
 				}
@@ -562,7 +562,7 @@ pub fn (mut vm Vm) run(ch &Chunk, h &Handler, args []Value, w &ecs.World, mut q 
 				}
 			}
 			.call_builtin {
-				if code := vm.builtin(b, a, c, w, mut q, ch.lines[at]) {
+				if code := vm.builtin(b, a, c, w, mut q, if at < ch.lines.len { ch.lines[at] } else { u32(0) }) {
 					return fail(mut q, mark, ch, at, code, vm.fault)
 				}
 			}

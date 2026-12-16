@@ -12,7 +12,7 @@ import kernels
 import bench.m5scene
 import bench.benchkit
 
-// M6a benchmark: VScript betiği tick'te 100k varlık üzerinde. Senaryo A: Transform + Body + Sprite (fizik yok).
+// M6a benchmark: VScript betiği tick'te 100k varlık üzerinde. Senaryo A: Transform + Body + Sprite (collider ve temas yok; fizik hattı yine de çalışır).
 // Senaryo B: M5 sahnesi (fizik + betik). Betik: Body.vx okur, dallanır, Sprite.g'ye bir yazma komutu üretir.
 // Betik aşaması sim.script_phase_ns ile ölçülür (set_script_timing). Veri splitmix64 ile tohumdan üretilir.
 const suite_name = 'm6_vscript'
@@ -53,6 +53,7 @@ struct Run {
 	commands  benchkit.Stats
 	mem_bytes u64
 	hash      u64
+	queue_cap u32
 }
 
 fn fidx(reg &ecs.Registry, comp u16, name string) u16 {
@@ -194,6 +195,7 @@ fn run_scenario(reg &ecs.Registry, scene_b bool) Run {
 		commands:  benchkit.summarize(cmds) or { panic('ornek yok') }
 		mem_bytes: mem
 		hash:      s.state_hash()
+		queue_cap: cfg.queue_capacity
 	}
 	s.free()
 	return out
@@ -201,7 +203,7 @@ fn run_scenario(reg &ecs.Registry, scene_b bool) Run {
 
 fn print_run(r Run) {
 	println('')
-	println('senaryo ${r.name}: ${r.entities} varlik, bellek ${r.mem_bytes / 1048576} MiB, queue_capacity ${queue_capacity}')
+	println('senaryo ${r.name}: ${r.entities} varlik, bellek ${r.mem_bytes / 1048576} MiB, queue_capacity ${r.queue_cap}')
 	println('asama                  min(us)  medyan(us)   p99(us)  medyan ns/varlik')
 	row('tick (toplam)', r.total, r.entities)
 	row('betik (on_tick)', r.script, r.entities)

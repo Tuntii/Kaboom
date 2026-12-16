@@ -161,6 +161,16 @@ pub fn (s &Sim) scripts() []string {
 	return s.rt.scripts.map(it.name)
 }
 
+// Yüklü betiğin chunk'ı (V heap'te; Sim.free'den sonra da geçerli). sim.reset yeni motora yeniden yüklemek için kullanır.
+pub fn (s &Sim) script_chunk(name string) ?vscript.Chunk {
+	for sc in s.rt.scripts {
+		if sc.name == name {
+			return sc.chunk
+		}
+	}
+	return none
+}
+
 // tick >= since_tick olan halka kayıtları, eskiden yeniye. Kopyalar; tick dışında çağrılır.
 pub fn (s &Sim) runtime_errors(since_tick u64) []ScriptError {
 	mut out := []ScriptError{}

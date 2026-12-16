@@ -1100,6 +1100,9 @@ fn test_physics_stats_method() {
 	assert pick(st, 'contacts').f64() == 1
 	assert pick(st, 'dynamic').f64() == 2
 	assert pick(st, 'dropped_contacts').f64() == 0
+	assert pick(st, 'dropped_events').f64() == 0
+	assert pick(st, 'dropped_spawn_events').f64() == 0
+	assert pick(st, 'dropped_runtime_errors').f64() == 0
 	assert pick(st, 'walls').f64() == 0
 	assert pick(st, 'cell_size').f64() > 0
 	cmds := items(pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":4,"method":"schema.commands"}')),
@@ -1166,12 +1169,25 @@ fn test_failed_reload_keeps_old() {
 	g := at(at(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"entity.get","params":{"entity":0}}')),
 		'components'), 'Sprite'), 'g').f64()
 	assert g == 0.5
-	// Geçerli yeniden yükleme yerinde değiştirir: aynı script_id.
-	r2 := script_load_call(mut s, 'rule', '@event on_tick(e) with Body {\n}\n')
-	assert int(at(r2, 'script_id').f64()) == id
 }
 
-fn test_path_outside_root_rejected() {
+// Geçerli yeniden yükleme yerinde değiştirir: aynı script_id, liste uzunluğu değişmez.
+fn test_same_name_reload_keeps_id() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	r0 := script_load_call(mut s, 'other', '@event on_tick(e) with Body {\n}\n')
+	assert at(r0, 'ok').as_bool()
+	r := script_load_call(mut s, 'rule', '@event on_tick(e) with Body, Sprite {\n e.Sprite.g = 0.5\n}\n')
+	id := int(at(r, 'script_id').f64())
+	r2 := script_load_call(mut s, 'rule', '@event on_tick(e) with Body {\n}\n')
+	assert at(r2, 'ok').as_bool()
+	assert int(at(r2, 'script_id').f64()) == id
+	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"script.list"}')), 'scripts')).len == 2
+}
+
+fn test_script_path_follows_scene_load_rule() {
 	mut s := new_server()
 	defer {
 		s.close()
@@ -1209,4 +1225,23 @@ fn test_schema_script_and_unload_and_errors() {
 	assert at(er, 'dropped').f64() == 0
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"script.unload","params":{"name":"lg"}}')) == -1
 	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":7,"method":"script.list"}')), 'scripts')).len == 0
+}
+
+// Betikler kuyruğu doldursa da protokol yazmaları (ajan spawn'ı) bekleyen script komutlarını önce uygular.
+fn test_script_full_queue_does_not_lock_writes() {
+	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 4, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	defer {
+		s.close()
+	}
+	script_load_call(mut s, 'fill', '@event on_tick(e) with Sprite {\n e.Sprite.g = 0.5\n}\n')
+	for i in 0 .. 4 {
+		r := call(mut s, '{"jsonrpc":"2.0","id":${i + 1},"method":"entity.spawn","params":{"components":{"Sprite":{}}}}')
+		assert error_code(r) == -1
+	}
+	call(mut s, '{"jsonrpc":"2.0","id":10,"method":"sim.step","params":{"n":1}}')
+	assert s.engine.queue.len() == 4
+	r := call(mut s, '{"jsonrpc":"2.0","id":11,"method":"entity.spawn","params":{"components":{"Body":{}}}}')
+	assert error_code(r) == -1
 }

@@ -41,7 +41,14 @@ fn (mut s Server) script_load(p Val) !Val {
 	}
 	mut file := name
 	mut src := ''
-	if p.get('path') != none {
+	from_path := p.get('path') != none
+	// Dosyadan okunan metin V heap'tedir ve işlev sonunda bırakılır; source istek arenasından gelir, serbest bırakılmaz.
+	defer {
+		if from_path {
+			unsafe { src.free() }
+		}
+	}
+	if from_path {
 		if p.get('source') != none {
 			return invalid_params('give either source or path, not both')
 		}
@@ -73,17 +80,6 @@ fn (mut s Server) script_load(p Val) !Val {
 		return out
 	}
 
-	if res.errors.len > 0 {
-		// Derleyici hata ile chunk vermez; yine de eski sürüm korunur.
-		errs := arr()
-		for e in res.errors {
-			errs.push(compile_error_val(file, e))
-		}
-		out.set('ok', bool_val(false))
-		out.set('script_id', null_val())
-		out.set('errors', errs)
-		return out
-	}
 	s.engine.load_script(name, chunk) or { return invalid_params(err.msg()) }
 	mut hs := []string{}
 	for h in chunk.handlers {

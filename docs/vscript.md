@@ -5,49 +5,56 @@ VScript, Kaboom'un betik dilidir. Yazdığınız `@event` blokları motorun tick
 ## Örnek
 
 ```v
-// cana göre renk, sıfırda sil
-@event on_tick(e) with Health, Sprite {
-    hp := e.Health.hp
-    if hp <= 0 {
+// hıza göre renk, durana kadar; durağan olanı sil
+@event on_tick(e) with Body, Sprite {
+    speed := sqrt(e.Body.vx * e.Body.vx + e.Body.vy * e.Body.vy)
+    if speed < 0.01 {
         despawn(e)
         return
     }
-    e.Sprite.g = hp / 100
-    e.Sprite.b = hp / 100
+    e.Sprite.g = clamp(speed / 10, 0, 1)
 }
 
-@event on_collision(a, b) with Health {
-    a.Health.hp = a.Health.hp - 10
+@event on_collision(a, b) with Sprite {
+    a.Sprite.r = 1
 }
 ```
 
 ## Okuma ve yazma
 
 - Okuma tick başındaki durumu görür.
-- Yazma bir komuttur: `e.Health.hp = ...` kuyruğa girer ve bir sonraki tick'in bariyerinde uygulanır.
+- Yazma bir komuttur: `e.Sprite.g = ...` kuyruğa girer ve bir sonraki tick'in bariyerinde uygulanır.
 - Aynı handler içinde bir alanı yazıp sonra okursanız okuma **eski** değeri verir. Yeni değeri görmek için hesabı yerel bir değişkende yapın.
 
 ```v
-@event on_tick(e) with Health {
-    e.Health.hp = 0
-    log(e.Health.hp) // eski değer, 0 değil
+@event on_tick(e) with Sprite {
+    e.Sprite.g = 1
+    log(e.Sprite.g) // eski değer, 1 değil
 }
 ```
 
 ## Filtre (`with`)
 
-- `with C1, C2` handler'ı yalnız bu bileşenlerin hepsini taşıyan varlıklar için çalıştırır.
-- `on_collision` çarpışmayı iki yönde teslim eder: `(a, b)` ve `(b, a)`. Filtre her yönde ayrı denetlenir: `with Health` olan bir handler, `(a, b)` yönünde yalnız `a` Health taşıdığında, `(b, a)` yönünde yalnız `b` Health taşıdığında çalışır.
+- `with C1, C2` handler'ı yalnız bu bileşenlerin hepsini taşıyan varlıklar için çalıştırır. Boş `with` bütün canlı varlıklar için çalışır (indeks sırasıyla).
+- `on_collision` çarpışmayı iki yönde teslim eder: `(a, b)` ve `(b, a)`. Filtre her yönde ayrı denetlenir: `with Collider` olan bir handler, `(a, b)` yönünde yalnız `a` Collider taşıdığında, `(b, a)` yönünde yalnız `b` Collider taşıdığında çalışır.
 
 ## Olay sırası
 
-Tick içinde betikler yüklenme sırasıyla çalışır. Her betikte olaylar şu sırayla gelir:
+Tick içinde betikler yüklenme sırasıyla çalışır. Bir betiğin handler'ları **dosyadaki sırayla** çalışır; olay türüne göre gruplanmaz. Her handler kendi olayının varlıklarını şu sırayla dolaşır:
 
-1. `on_spawn`: bu tick bariyerinde doğan varlıklar, kimlik sırasıyla.
-2. `on_collision`: çarpışma olay tamponu sırasıyla.
-3. `on_tick`: `with` listesindeki bileşenlerin hepsini taşıyan varlıklar, ilk bileşenin yoğun satır sırasıyla.
+- `on_spawn`: bu tick bariyerinde doğan varlıklar, kimlik sırasıyla.
+- `on_collision`: çarpışma olay tamponu sırasıyla.
+- `on_tick`: `with` listesindeki bileşenlerin hepsini taşıyan varlıklar, ilk bileşenin yoğun satır sırasıyla (boş `with`: bütün canlı varlıklar, indeks sırasıyla).
 
-Tick sırasının tamamı için tasarım belgesinin §7 bölümüne bakın (`docs/superpowers/specs/2026-12-16-m6-vscript-design.md`).
+Bir tick'in sırası:
+
+1. Komut kuyruğu uygulanır (flush): önce betik, sonra editör, sonra ajan komutları.
+2. `prev_*` alanları yazılır (interpolasyon için).
+3. Fizik adımı çalışır ve çarpışma olayları toplanır.
+4. Betikler çalışır: okumalar tick başı durumu görür, yazmalar kuyruğa girer.
+5. Tick sayacı artar.
+
+Betik yazmaları bu yüzden bir sonraki tick'in 1. adımında uygulanır.
 
 ## Hatalar ve atomiklik
 
@@ -62,12 +69,10 @@ Tick sırasının tamamı için tasarım belgesinin §7 bölümüne bakın (`doc
 - Betikler varlık oluşturamaz (`spawn` yoktur). Varlık oluşturma motor tarafındadır.
 - Sayı literalleri f64'tür. Bileşen alanı okunurken tipine göre kutulanır, yazılırken alan tipine dönüştürülür. Dönüşemeyen değer (ör. `f32` alana `bool`) çalışma zamanı hatasıdır.
 
-## Başvuru
-
-Aşağıdaki bölüm `vscript/reference.v` tablolarından üretilir. Tabloyu değiştirdikten sonra şu komutla yenileyin:
+Aşağıdaki başvuru bölümü `vscript/reference.v` tablolarından üretilir. Tabloyu değiştirdikten sonra şu komutla yenileyin:
 
 ```
-v -d regen_vscript_doc test vscript
+v -gc none -subsystem console -d regen_vscript_doc test vscript
 ```
 
 <!-- vscript-reference:begin -->
@@ -79,9 +84,9 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 
 | Olay | Açıklama |
 |---|---|
-| `on_tick(e)` | `with` listesindeki bileşenlerin hepsini taşıyan varlıklar için, ilk bileşenin yoğun satır sırasıyla. |
+| `on_tick(e)` | `with` listesindeki bileşenlerin hepsini taşıyan varlıklar için, ilk bileşenin yoğun satır sırasıyla. Boş `with` bütün canlı varlıklar için çalışır (indeks sırasıyla). |
 | `on_spawn(e)` | Bu tick bariyerinde doğan varlıklar için, kimlik sırasıyla. |
-| `on_collision(a, b)` | Temas listesinden gelen çarpışma; her iki yönde (a, b) ve (b, a) teslim edilir. `with` filtresi ilk parametreye uygulanır ve her yönde ayrı denetlenir. |
+| `on_collision(a, b)` | Temas listesinden gelen çarpışma; her iki yönde (a, b) ve (b, a) teslim edilir. `with` filtresi ilk parametreye uygulanır ve her yönde ayrı denetlenir. Olay tamponu (`event_capacity`) dolarsa temas listesi sırasıyla ilk N temas tutulur; `dropped_events` (sim.physics_stats) tekilleştirmeden önce düşen temasları sayar. |
 
 ### Deyimler
 
@@ -101,8 +106,8 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 
 | Öncelik | Sözdizimi | Açıklama |
 |---|---|---|
-| 1 | `a \|\| b` | Mantıksal veya; kısa devre. İşlenenler bool olmalıdır. |
-| 2 | `a && b` | Mantıksal ve; kısa devre. İşlenenler bool olmalıdır. |
+| 1 | `a \|\| b` | Mantıksal veya; kısa devre. Yalnız sol işlenen bool olmalıdır (değilse E_TYPE); sağ işlenen denetlenmez ve sonuç, sol yanlışsa sağ işlenenin değeridir. |
+| 2 | `a && b` | Mantıksal ve; kısa devre. Yalnız sol işlenen bool olmalıdır (değilse E_TYPE); sağ işlenen denetlenmez ve sonuç, sol doğruysa sağ işlenenin değeridir. |
 | 3 | `a == b, a != b` | Eşitlik. f64 ile i32 sayısal karşılaştırılır; farklı tipli diğer değerler eşit değildir (hata yok). |
 | 4 | `a < b, a <= b, a > b, a >= b` | Karşılaştırma; sonuç bool. Yalnız sayılar (f64 ile i32 sayısal karşılaştırılır). |
 | 5 | `a + b, a - b` | Toplama, çıkarma. |
@@ -165,7 +170,7 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `E_TOO_MANY_FIELDS` | `alan tablosu sınırı aşıldı (256 farklı alan)` | Bir chunk 256 farklı (bileşen, alan) çiftinden fazla kullanamaz. |
 | `E_JUMP_TOO_FAR` | `atlama çok uzun; bloğu küçültün` | Atlama ofseti 16 bit sBx'e sığmadı (ileri en çok 32768, geri en çok 32767 buyruk). |
 | `E_TOO_DEEP` | `iç içe derinlik sınırı aşıldı (256)` | İfade ya da blok iç içeliği 256'yı aştı. |
-| `E_TYPE` | `işlenen tipi uygun değil` | Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`, `&&`, `||`), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı). |
+| `E_TYPE` | `işlenen tipi uygun değil` | Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı). |
 | `E_DIV_ZERO` | `sıfıra bölme` | Çalışma zamanı. Yalnız iki i32 işlenenle `/` ve `%`; f64 bölme IEEE kurallarıyla çalışır. |
 | `E_MISSING_COMPONENT` | `varlıkta bileşen yok` | Çalışma zamanı. Okunan ya da yazılan alanın bileşeni varlıkta yok. |
 | `E_DEAD_ENTITY` | `varlık canlı değil` | Çalışma zamanı. Alan erişimi ya da `despawn`, `add`, `remove` canlı olmayan varlığa yapıldı. |

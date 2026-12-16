@@ -1,6 +1,7 @@
 module vscript
 
 import os
+import ecs
 
 const doc_begin = '<!-- vscript-reference:begin -->'
 const doc_end = '<!-- vscript-reference:end -->'
@@ -10,7 +11,7 @@ fn doc_path() string {
 }
 
 // docs/vscript.md içindeki üretilmiş bölüm reference.v çıktısıyla aynı olmalı.
-// Yenilemek için: v -d regen_vscript_doc test vscript
+// Yenilemek için: v -gc none -subsystem console -d regen_vscript_doc test vscript
 fn test_doc_matches_table() {
 	path := doc_path()
 	doc := os.read_file(path) or { panic(err) }.replace('\r\n', '\n')
@@ -22,7 +23,7 @@ fn test_doc_matches_table() {
 		return
 	}
 	got := doc[b + doc_begin.len..e].trim_left('\n')
-	assert got == want, 'docs/vscript.md başvuru bölümü reference.v ile uyuşmuyor; yenilemek için: v -d regen_vscript_doc test vscript'
+	assert got == want, 'docs/vscript.md başvuru bölümü reference.v ile uyuşmuyor; yenilemek için: v -gc none -subsystem console -d regen_vscript_doc test vscript'
 }
 
 fn test_every_error_code_has_row() {
@@ -60,4 +61,18 @@ fn test_every_opcode_has_row() {
 		}
 	}
 	assert opcode_docs.len == n, 'opcode tablosunda fazla ya da çift satır var'
+}
+
+// docs/vscript.md içindeki her ```v örneği M6a'da derlenebilmeli (yalnız çekirdek bileşenler).
+fn test_doc_examples_compile() {
+	doc := os.read_file(doc_path()) or { panic(err) }.replace('\r\n', '\n')
+	reg := ecs.core_registry() or { panic(err) }
+	mut n := 0
+	for part in doc.split('```v\n')[1..] {
+		end := part.index('```') or { panic('docs/vscript.md: kapanmayan örnek bloğu') }
+		res := compile('doc', part[..end], &reg)
+		assert res.errors.len == 0, 'docs/vscript.md örneği derlenmiyor: ${res.errors}\n${part[..end]}'
+		n++
+	}
+	assert n >= 2, 'docs/vscript.md örnek bulunamadı'
 }

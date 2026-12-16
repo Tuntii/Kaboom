@@ -66,6 +66,13 @@ fn test_agent_m6_typos_fix_and_fuel() {
 		assert (m['col'] or { panic('') }).int() >= 1
 		assert (m['code'] or { panic('') }).str().starts_with('E_')
 	}
+	// Sprit: 1. satır 30. sütun (with listesi); vxx: 2. satır 25. sütun.
+	e0 := errs[0].as_map()
+	e1 := errs[1].as_map()
+	assert (e0['line'] or { panic('') }).int() == 1 && (e0['col'] or { panic('') }).int() == 30
+	assert (e0['code'] or { panic('') }).str() == 'E_UNKNOWN_COMPONENT'
+	assert (e1['line'] or { panic('') }).int() == 2 && (e1['col'] or { panic('') }).int() == 25
+	assert (e1['code'] or { panic('') }).str() == 'E_UNKNOWN_FIELD'
 	hints := errs.map((it.as_map()['hint'] or { panic('') }).str())
 	assert 'Sprite' in hints, '${hints}'
 	assert 'vx' in hints, '${hints}'

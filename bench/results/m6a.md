@@ -7,7 +7,7 @@
 
 ## Sonuçlar
 
-Senaryo A: 100 000 varlık (Transform + Body + Sprite), fizik yok.
+Senaryo A: 100 000 varlık (Transform + Body + Sprite); Collider ve temas yok, ama fizik hattı 100 000 Body'yi yine de entegre eder ("fizik yok" değildir).
 
 | Aşama | medyan (µs) | p99 (µs) | medyan ns/varlık |
 |---|---|---|---|
@@ -22,12 +22,15 @@ Senaryo B: M5 sahnesi (100 000 daire, fizik) + aynı betik.
 | betik (on_tick) | 6 634,9 | 7 459,9 | 66,35 |
 | fizik (toplam) | 48 690,5 | 97 603,6 | 486,90 |
 
+M5 ile karşılaştırma (aynı sahne; `2026-12-15-163005-m5_physics-local.json`): M5 `tick_avx2_100k` tick medyanı 49,27 ms (scalar 52,49 ms); senaryo B tick medyanı 57,27 ms, yani yaklaşık +8,0 ms (+16 %). Bunun 6,63 ms'i betik aşaması, geri kalanı betik komutlarının bariyerde uygulanmasıdır (kesin dağılım ölçülmedi). Senaryo B fizik medyanı 48,69 ms, M5 tick medyanıyla aynı büyüklükte. İki koşu ayrı süreçlerdir.
+
 Komut/tick: iki senaryoda da medyan 100 000 (betik her varlık için bir `Sprite.g` yazması üretir).
 
 ## Notlar
 
-- Betik süresi `sim.script_phase_ns()` ile ölçülür; `set_script_timing` kapalıyken tek bir dal dışında maliyeti yoktur.
+- Betik süresi `sim.script_phase_ns()` ile ölçülür; ölçülen aralık yalnız `run_scripts`'tir: spawn sıralaması ve çarpışma olayı kurulumu dahil değildir (bunlar tick toplamında görünür).
+- `set_script_timing` kapalıyken tek bir dal dışında maliyeti yoktur.
 - Tick toplamı, bir önceki tick'in 100 000 betik komutunun uygulanmasını (flush) da içerir.
-- `queue_capacity` 131 072 olarak açıkça ayarlandı: varsayılan 65 536, tick başına 100 000 yazmayı tutamaz.
+- `queue_capacity` 131 072: senaryo A'da bench'in kendi ayarı, senaryo B'de `m5scene` yapılandırmasından gelir (bench `cfg.queue_capacity` değerini çıktıya yazar). Varsayılan 65 536, tick başına 100 000 yazmayı tutamaz.
 - Tek koşu; ölçüm değişkenliği ayrıca ölçülmedi.
 - eşik yok (M7)

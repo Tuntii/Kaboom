@@ -119,6 +119,21 @@ fn test_spawn_event_once() {
 	assert logged(&s, 'sp', t + 1).len == 0
 }
 
+// Betik içinde handler'lar dosya sırasıyla çalışır (olay türüne göre gruplanmaz): on_tick önce yazılmışsa
+// on_spawn'dan önce çalışır, bariyerde son yazan dosya sırasındaki sonuncu olur.
+fn test_handlers_run_in_file_order() {
+	mut s, region := open_sim(small_cfg())
+	defer { memory.release(region) }
+	load(mut s, 'order', '@event on_tick(e) with Sprite {\n\te.Sprite.r = 1\n}\n@event on_spawn(e) with Sprite {\n\te.Sprite.r = 2\n}\n')
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	e := ecs.make_entity(0, 0)
+	s.push(cmd.Command{ kind: .add_component, source: .agent, comp: ecs.sprite_id, entity: e })
+	s.step()
+	assert error_count(&s) == 0
+	s.step()
+	assert read_f32(&s, e, ecs.sprite_id, 1) == 2
+}
+
 // Varlıklar: 0, 1 disk; 2 duvar (statik dizin 0 → varlık 2, P1). Olaylar (0,1), (0,2), (1,2).
 fn test_collision_both_orders() {
 	mut s, region := open_sim(small_cfg())
