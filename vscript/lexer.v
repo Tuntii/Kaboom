@@ -40,6 +40,10 @@ pub enum TokKind as u8 {
 	and_and
 	or_or
 	bang
+	at_bracket // @[
+	rbracket
+	colon
+	string_lit // 'tek tırnaklı'; yalnız öznitelik listesinde geçerli
 }
 
 // Sıfır kopya: token kaynağı kopyalamaz, yalnız (başlangıç, uzunluk) tutar.
@@ -81,6 +85,7 @@ pub fn (l &Lexer) error_message(t Token) string {
 	c := l.src[t.start]
 	return match true {
 		c == `"` { msg_string_unsupported }
+		c == `'` { msg_unclosed_string }
 		c == `/` { msg_unclosed_comment }
 		c >= 0x80 { msg_non_ascii }
 		else { fill(msg_bad_char, 'karakter', rune(c).str()) }
@@ -220,6 +225,20 @@ pub fn (mut l Lexer) next() Token {
 			}
 		}
 		kind = .number
+	} else if c == `'` {
+		// tek satırlık, kaçışsız; kapanmazsa hata tokenı satır sonuna kadar gider
+		l.advance()
+		for l.pos < u32(l.src.len) && l.src[l.pos] != `'` && l.src[l.pos] != `\n` {
+			l.advance()
+		}
+		if l.peek(0) == `'` {
+			l.advance()
+			kind = .string_lit
+		}
+	} else if c == `@` && l.peek(1) == `[` {
+		l.advance()
+		l.advance()
+		kind = .at_bracket
 	} else if c == `@` && is_ident_start(l.peek(1)) {
 		l.advance()
 		for is_ident_part(l.peek(0)) {
@@ -240,7 +259,8 @@ pub fn (mut l Lexer) next() Token {
 			`/` { .slash }
 			`%` { .percent }
 			`.` { l.pair(`.`, .dotdot, .dot) }
-			`:` { l.pair(`=`, .colon_eq, .error) }
+			`:` { l.pair(`=`, .colon_eq, .colon) }
+			`]` { .rbracket }
 			`=` { l.pair(`=`, .eq_eq, .eq) }
 			`!` { l.pair(`=`, .bang_eq, .bang) }
 			`<` { l.pair(`=`, .le, .lt) }

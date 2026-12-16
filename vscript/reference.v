@@ -141,7 +141,7 @@ pub const error_docs = [
 	},
 	ErrDoc{
 		code:     .e_bad_token
-		desc:     'Sözcük hatası. M6a\'da string literal yok; `"` burada reddedilir.'
+		desc:     'Sözcük hatası. Çift tırnaklı string yok, `"` reddedilir; tek tırnaklı string yalnız `@component` öznitelik listesinde geçerlidir ve satır sonuna kadar kapanmazsa bu hata verilir.'
 	},
 	ErrDoc{
 		code:     .e_unknown_component
@@ -198,6 +198,14 @@ pub const error_docs = [
 	ErrDoc{
 		code:     .e_too_deep
 		desc:     'İfade iç içeliği ve blok iç içeliği ayrı sayaçlarla sınırlıdır; her biri 256\'yı aşamaz.'
+	},
+	ErrDoc{
+		code:     .e_bad_component
+		desc:     '`@component` tanımı geçersiz: bilinmeyen alan tipi, tekrarlı alan, 16\'dan fazla ya da hiç alan yok, bilinmeyen öznitelik, `f32` ve `i32` dışında alanda `min`/`max`, `min > max` ya da tipin aralığı dışında sınır. Derleme sürer; hiçbir bileşen tanımlanmaz.'
+	},
+	ErrDoc{
+		code:     .e_component_conflict
+		desc:     '`@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı ya da bileşen çekirdek bileşenlerden biri. Bileşenler silinmez ya da değiştirilmez; yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz.'
 	},
 	ErrDoc{
 		code:     .e_type
@@ -348,6 +356,7 @@ pub const stmt_docs = [
 	StmtDoc{'for i in a .. b { }', 'a dahil, b hariç aralık döngüsü.'},
 	StmtDoc{'break / continue', 'En içteki döngüden çıkar / sonraki turu başlatır.'},
 	StmtDoc{'return', 'Handler\'dan döner.'},
+	StmtDoc{'@component Ad { alan tip @[min: 0, max: 100, unit: \'hp\', desc: \'açıklama\', readonly] ... }', 'Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT. Dosya yalnız `@component` içerebilir.'},
 	StmtDoc{'yerleşik(...)', 'Yerleşik çağrısı deyim olarak yazılabilir; deyim olarak yalnız yerleşik çağrı ve alan ataması geçerlidir, başka ifade E_SYNTAX verir.'},
 ]
 

@@ -110,6 +110,7 @@ mut:
 	expr_depth  int
 	assigned   bool
 	kmap       map[u64]int
+	ncomp_decl int // @component blok sayısı (kayıtta zaten olanlar dahil)
 }
 
 fn new_compiler(src string, reg &ecs.Registry) Compiler {
@@ -137,7 +138,7 @@ pub fn compile(name string, src string, reg &ecs.Registry) CompileResult {
 			c.panic_mode = false
 		}
 	}
-	if c.errors.len == 0 && c.ch.handlers.len == 0 {
+	if c.errors.len == 0 && c.ch.handlers.len == 0 && c.ncomp_decl == 0 {
 		c.syntax(c.cur, .e_syntax, msg_empty_script)
 	}
 	if c.errors.len > 0 {
@@ -349,10 +350,16 @@ fn (mut c Compiler) field_ref(comp u16, field u16, typ ecs.FieldType, t Token) i
 	return c.ch.fields.len - 1
 }
 
+// Kayıt, sonra dosyanın önceki @component blokları (geçici id = reg.count() + sıra).
 fn (mut c Compiler) find_comp(t Token) ?u16 {
 	name := c.lex.text(t)
 	if id := c.reg.find(name) {
 		return id
+	}
+	for i, s in c.ch.components {
+		if s.name == name {
+			return c.reg.count() + u16(i)
+		}
 	}
 	mut names := []string{}
 	for i in 0 .. int(c.reg.count()) {
@@ -360,8 +367,19 @@ fn (mut c Compiler) find_comp(t Token) ?u16 {
 			names << s.name
 		}
 	}
+	for s in c.ch.components {
+		names << s.name
+	}
 	c.add_err(t, .e_unknown_component, fill(msg_unknown_component, 'ad', name), nearest(name, names))
 	return none
+}
+
+fn (c &Compiler) comp_schema(id u16) ecs.ComponentSchema {
+	if id < c.reg.count() {
+		return c.reg.component(id) or { ecs.ComponentSchema{} }
+	}
+	k := int(id - c.reg.count())
+	return if k < c.ch.components.len { c.ch.components[k] } else { ecs.ComponentSchema{} }
 }
 
 fn (c &Compiler) find_local(name string) int {

@@ -1,10 +1,16 @@
 module vscript
 
+import ecs
+
 // Derleyici: üst düzey @event blokları ve deyimler (compiler.v devamı).
 
 fn (mut c Compiler) decl() {
 	at := c.cur
 	c.advance()
+	if c.lex.text(at) == '@component' {
+		c.component_decl()
+		return
+	}
 	if c.lex.text(at) != '@event' {
 		c.syntax(at, .e_syntax, fill(msg_unknown_block, 'ad', c.lex.text(at)))
 		return
@@ -316,4 +322,188 @@ fn (mut c Compiler) for_range(t Token) {
 		}
 	}
 	c.end_scope()
+}
+
+// ---- @component ----
+
+fn field_type_of(name string) ?ecs.FieldType {
+	return match name {
+		'f32' { ecs.FieldType.f32_ }
+		'i32' { ecs.FieldType.i32_ }
+		'bool' { ecs.FieldType.bool_ }
+		'entity' { ecs.FieldType.entity }
+		'symbol' { ecs.FieldType.symbol }
+		else { none }
+	}
+}
+
+// '@component' tüketilmiş olarak çağrılır: Ad { alan tip [@[öznitelik, ...]] ... }
+fn (mut c Compiler) component_decl() {
+	c.ncomp_decl++
+	nt := c.cur
+	if !c.expect(.ident, 'bileşen adı') || !c.expect(.lbrace, "'{'") {
+		return
+	}
+	cname := c.lex.text(nt)
+	nerr := c.errors.len
+	mut fields := []ecs.FieldSchema{}
+	for c.cur.kind !in [.rbrace, .eof, .at_ident] {
+		ft := c.cur
+		if !c.expect(.ident, 'alan adı') {
+			return
+		}
+		tt := c.cur
+		if !c.expect(.ident, 'alan tipi') {
+			return
+		}
+		fname := c.lex.text(ft)
+		typ := field_type_of(c.lex.text(tt)) or {
+			c.add_err(tt, .e_bad_component, fill(msg_bad_field_type, 'ad', c.lex.text(tt)), '')
+			ecs.FieldType.f32_
+		}
+		mut f := ecs.default_field(fname, typ)
+		if c.cur.kind == .at_bracket {
+			c.advance()
+			if !c.attributes(mut f) {
+				return
+			}
+			if f.min > f.max {
+				c.add_err(ft, .e_bad_component, fill(msg_range_order, 'alan', fname), '')
+			}
+		}
+		if fields.any(it.name == fname) {
+			c.add_err(ft, .e_bad_component, fill(msg_dup_field, 'bileşen', cname, 'alan', fname), '')
+		} else if fields.len >= ecs.max_fields {
+			if fields.len == ecs.max_fields {
+				c.add_err(ft, .e_bad_component, fill(msg_too_many_comp_fields, 'bileşen', cname),
+					'')
+				fields << f // tek rapor için sınırın bir üstünde tutulur; aşağıda atılır
+			}
+		} else {
+			fields << f
+		}
+	}
+	if !c.expect(.rbrace, "'}'") {
+		return
+	}
+	if fields.len == 0 {
+		c.add_err(nt, .e_bad_component, fill(msg_no_fields, 'bileşen', cname), '')
+		return
+	}
+	// hata varsa kayıt denemesi çift hata üretmesin
+	if c.errors.len > nerr {
+		return
+	}
+	// Kalan geçerlilik denetimleri (tip aralıkları, sonluluk) kayıtla aynı kuraldır: boş bir kayıtta deneme tanımı.
+	mut scratch := ecs.Registry{}
+	defer {
+		scratch.free()
+	}
+	scratch.define(cname, fields) or {
+		c.add_err(nt, .e_bad_component, fill(msg_bad_component, 'neden', err.msg()), '')
+		return
+	}
+	cand := ecs.ComponentSchema{
+		id:     c.reg.count() + u16(c.ch.components.len)
+		name:   cname
+		fields: fields
+		script: true
+	}
+	if id := c.reg.find(cname) {
+		old := c.reg.component(id) or { ecs.ComponentSchema{} }
+		if !old.script || !ecs.same_layout(old, cand) {
+			c.add_err(nt, .e_component_conflict, fill(msg_component_conflict, 'ad', cname), '')
+		}
+		return
+	}
+	for p in c.ch.components {
+		if p.name == cname {
+			if !ecs.same_layout(p, cand) {
+				c.add_err(nt, .e_component_conflict, fill(msg_component_conflict, 'ad', cname), '')
+			}
+			return
+		}
+	}
+	if int(c.reg.count()) + c.ch.components.len >= ecs.max_components {
+		c.add_err(nt, .e_bad_component, fill(msg_bad_component, 'neden', 'bileşen üst sınırı aşıldı: ${ecs.max_components}'),
+			'')
+		return
+	}
+	c.ch.components << cand
+}
+
+// '@[' tüketilmiş olarak çağrılır, ']' ile biter. false: sözdizimi hatası (panik modunda).
+fn (mut c Compiler) attributes(mut f ecs.FieldSchema) bool {
+	for {
+		kt := c.cur
+		if !c.expect(.ident, 'öznitelik adı') {
+			return false
+		}
+		key := c.lex.text(kt)
+		match key {
+			'readonly' {
+				f.readonly = true
+			}
+			'min', 'max' {
+				if !c.expect(.colon, "':'") {
+					return false
+				}
+				neg := c.cur.kind == .minus
+				if neg {
+					c.advance()
+				}
+				vt := c.cur
+				if !c.expect(.number, 'sayı') {
+					return false
+				}
+				mut v := c.lex.text(vt).replace('_', '').f64()
+				if neg {
+					v = -v
+				}
+				if f.typ != .f32_ && f.typ != .i32_ {
+					c.add_err(kt, .e_bad_component, fill(msg_range_type, 'alan', f.name), '')
+				} else if key == 'min' {
+					f.min = v
+					f.ranged = true
+				} else {
+					f.max = v
+					f.ranged = true
+				}
+			}
+			'unit', 'desc' {
+				if !c.expect(.colon, "':'") {
+					return false
+				}
+				st := c.cur
+				if !c.expect(.string_lit, 'string') {
+					return false
+				}
+				text := c.lex.text(st)
+				if key == 'unit' {
+					f.unit = text[1..text.len - 1]
+				} else {
+					f.desc = text[1..text.len - 1]
+				}
+			}
+			else {
+				c.add_err(kt, .e_bad_component, fill(msg_unknown_attr, 'ad', key), nearest(key,
+					['min', 'max', 'unit', 'desc', 'readonly']))
+				// bilinmeyen anahtarın ': değer' kısmını atla; ayrıştırma sağlam kalsın
+				if c.cur.kind == .colon {
+					c.advance()
+					if c.cur.kind == .minus {
+						c.advance()
+					}
+					if c.cur.kind in [.number, .string_lit, .ident] {
+						c.advance()
+					}
+				}
+			}
+		}
+		if c.cur.kind != .comma {
+			break
+		}
+		c.advance()
+	}
+	return c.expect(.rbracket, "']'")
 }

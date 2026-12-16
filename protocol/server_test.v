@@ -1631,3 +1631,64 @@ fn test_i32_bounds_never_truncate() {
 	}
 	assert print(pick(result_of(rpc(mut s, 'entity.get', '{"entity":0}')), 'components')) == before
 }
+
+// ---- M6b Görev 5: script.load ile @component ----
+
+const comp_script = "@component Mana { mp f32 @[min: 0, max: 50, unit: 'mp'] }\n@event on_tick(e) with Mana {\n e.Mana.mp = e.Mana.mp + 1\n}\n"
+
+fn test_same_component_reload_is_noop() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	n := int(s.reg().count())
+	r := script_load_call(mut s, 'a', comp_script)
+	assert at(r, 'ok').as_bool(), '${r}'
+	assert s.reg().count() == u16(n + 1)
+	id := s.reg().find('Mana') or { panic('Mana yok') }
+	assert int(id) == n
+	// aynı ad, aynı betik: kayıt değişmez
+	assert at(script_load_call(mut s, 'a', comp_script), 'ok').as_bool()
+	// başka betik, aynı blok: aynı id, yeni bileşen yok
+	assert at(script_load_call(mut s, 'b', comp_script), 'ok').as_bool()
+	assert s.reg().count() == u16(n + 1)
+	assert (s.reg().find('Mana') or { panic('') }) == id
+	// yalnız bileşen içeren betik geçerli
+	assert at(script_load_call(mut s, 'c', '@component Armor { ar i32 }'), 'ok').as_bool()
+	assert s.reg().count() == u16(n + 2)
+}
+
+fn test_script_load_component_conflict_loads_nothing() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	assert at(script_load_call(mut s, 'a', comp_script), 'ok').as_bool()
+	n := s.reg().count()
+	// biri yeni, biri çakışan: hiçbiri tanımlanmaz, betik yüklenmez
+	bad := script_load_call(mut s, 'x', '@component Fresh { v f32 }\n@component Mana { mp i32 }\n')
+	assert !at(bad, 'ok').as_bool()
+	errs := items(at(bad, 'errors'))
+	assert errs.len == 1
+	assert str_of(at(errs[0], 'code')) == 'E_COMPONENT_CONFLICT'
+	assert int(at(errs[0], 'line').f64()) == 2 && int(at(errs[0], 'col').f64()) == 12
+	assert s.reg().count() == n
+	assert s.reg().find('Fresh') == none
+	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"script.list"}')), 'scripts')).len == 1
+	// çekirdek ad
+	core := script_load_call(mut s, 'y', '@component Transform { x f32 }')
+	assert str_of(at(items(at(core, 'errors'))[0], 'code')) == 'E_COMPONENT_CONFLICT'
+}
+
+fn test_script_load_new_component_refused_while_recording() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	assert has(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}'), 'result')
+	n := s.reg().count()
+	r := call(mut s, '{"jsonrpc":"2.0","id":2,"method":"script.load","params":{"name":"a","source":"@component Mana { mp f32 }"}}')
+	assert error_code(r) == code_record_state
+	assert s.reg().count() == n
+	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"script.list"}')), 'scripts')).len == 0
+}

@@ -104,9 +104,33 @@ fn test_string_is_error() {
 }
 
 fn test_stray_chars_are_errors() {
-	assert render('& | : @ $') == 'error error error error error eof'
+	assert render('& | @ $') == 'error error error error eof'
 }
 
 fn test_empty_source() {
 	assert render('') == 'eof'
+}
+
+fn test_attribute_tokens() {
+	toks := lex_all("@[min: -1, unit: 'hp']\n]")
+	kinds := toks.map(it.kind)
+	assert kinds == [.at_bracket, .ident, .colon, .minus, .number, .comma, .ident, .colon, .string_lit, .rbracket, .rbracket, .eof]
+	assert toks[0].line == 1 && toks[0].col == 1 && toks[0].len == 2
+	assert toks[2].col == 6
+	assert toks[8].col == 18 && toks[8].len == 4
+	assert toks[10].line == 2 && toks[10].col == 1
+	mut l := new_lexer("'hp'")
+	assert l.text(l.next()) == "'hp'"
+}
+
+fn test_colon_eq_still_pairs() {
+	assert render('a := b : c') == 'ident(a) colon_eq ident(b) colon ident(c) eof'
+}
+
+fn test_unclosed_single_quote_is_error() {
+	mut l := new_lexer("'abc\nx")
+	t := l.next()
+	assert t.kind == .error && t.len == 4
+	assert l.error_message(t).contains('string')
+	assert l.next().kind == .ident
 }

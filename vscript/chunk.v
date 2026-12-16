@@ -32,6 +32,9 @@ pub mut:
 	consts   []Value
 	fields   []FieldRef
 	handlers []Handler
+	// Kayıtta olmayan @component tanımları, dosya sırasıyla; id'ler geçici (reg.count() + k).
+	// Adlar kaynağın dilimleridir: kaydı tanımlayan, kaynak ölmeden kopyalar (Server.define_component).
+	components []ecs.ComponentSchema
 	// code ile paralel: buyruğun kaynak konumu (çalışma zamanı hataları için)
 	lines []u32
 	cols  []u32

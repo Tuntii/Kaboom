@@ -71,7 +71,7 @@ fn (mut s Server) script_load(p Val) !Val {
 	}
 	res := vscript.compile(name, src, s.reg())
 	out := obj()
-	chunk := res.chunk or {
+	mut chunk := res.chunk or {
 		out.set('ok', bool_val(false))
 		out.set('script_id', null_val())
 		errs := arr()
@@ -81,6 +81,19 @@ fn (mut s Server) script_load(p Val) !Val {
 		out.set('errors', errs)
 		return out
 	}
+
+	// Yeni bileşenler sırayla tanımlanır (tanım kaydı atomik, kayıt aktifse 1008 henüz hiçbir şey yüklenmeden döner).
+	// Derleyici sığma ve çakışmayı denetledi; geçici id'ler kayıtla aynı sırada atandığından eşleşmeli.
+	for cs in chunk.components {
+		id := s.define_component(cs.name, cs.fields)!
+		assert id == cs.id, 'script.load: bileşen id uyuşmuyor (${id} != ${cs.id})'
+	}
+	// Chunk, kaynağın dilimlerini ve alan dizilerini taşır; tanımlar kopyalandı, bırakılır.
+	for cs in chunk.components {
+		unsafe { cs.fields.free() }
+	}
+	unsafe { chunk.components.free() }
+	chunk.components = []
 
 	// shortcut: bölge ayrılamazsa derlenmiş chunk bırakılmaz (sızar), ender bellek yetersizliği; yeniden denemede yeniden derlenir.
 	s.engine.load_script(name, chunk) or {

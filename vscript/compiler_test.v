@@ -97,7 +97,8 @@ fn test_err_syntax() {
 	check_err(h('    x := 1 2'), .e_syntax, 2, 12)
 	check_err('x := 1', .e_syntax, 1, 1)
 	check_err('', .e_syntax, 1, 1)
-	check_err('@component Foo {}', .e_syntax, 1, 1)
+	check_err('@component Foo {}', .e_bad_component, 1, 12)
+	check_err('x := 1\n@event on_tick(e) {}', .e_syntax, 1, 1)
 }
 
 fn test_err_bad_token() {
@@ -691,4 +692,83 @@ fn test_err_too_many_fields_from_source() {
 	assert e.line == 258
 	assert e.col == 18
 	assert e.message == 'alan tablosu sınırı aşıldı (256 farklı alan)'
+}
+
+// ---- M6b Görev 5: @component ----
+
+const health_src = "@component Health { hp f32 @[min: 0, max: 100, unit: 'hp'] armor i32 }\n@event on_tick(e) with Health { e.Health.hp = e.Health.hp - 1 }"
+
+fn test_component_block_compiles_and_resolves() {
+	reg := ecs.core_registry() or { panic(err) } // Health burada statik değil
+	res := compile('t', health_src, &reg)
+	assert res.errors.len == 0, '${res.errors}'
+	ch := res.chunk or { panic('chunk yok') }
+	assert ch.components.len == 1
+	cs := ch.components[0]
+	assert cs.id == reg.count() && cs.name == 'Health' && cs.script
+	assert cs.fields.len == 2
+	assert cs.fields[0].min == 0 && cs.fields[0].max == 100 && cs.fields[0].unit == 'hp' && cs.fields[0].ranged
+	assert cs.fields[1].typ == .i32_ && !cs.fields[1].ranged
+	assert ch.handlers[0].with == [cs.id]
+	assert ch.fields.all(it.comp == cs.id)
+}
+
+fn test_components_only_file_is_valid() {
+	res := comp('@component Mana { mp f32 }')
+	assert res.errors.len == 0, '${res.errors}'
+	assert (res.chunk or { panic('') }).handlers.len == 0
+}
+
+fn test_component_attributes() {
+	res := comp("@component C { a i32 @[min: -5, max: 5, readonly, desc: 'x y'] b bool c entity d symbol }")
+	assert res.errors.len == 0, '${res.errors}'
+	cs := (res.chunk or { panic('') }).components[0]
+	assert cs.fields[0].min == -5 && cs.fields[0].max == 5 && cs.fields[0].readonly && cs.fields[0].desc == 'x y'
+	assert cs.fields[1].typ == .bool_ && cs.fields[2].typ == .entity && cs.fields[3].typ == .symbol
+}
+
+fn test_two_components_in_file_see_each_other() {
+	res := comp('@component A { x f32 }\n@component B { y f32 }\n@event on_tick(e) with A, B { e.B.y = e.A.x }')
+	assert res.errors.len == 0, '${res.errors}'
+	ch := res.chunk or { panic('') }
+	assert ch.components.len == 2 && ch.components[1].id == ch.components[0].id + 1
+}
+
+fn test_err_bad_component() {
+	e := check_err('@component Foo {\n    hp float\n}', .e_bad_component, 2, 8)
+	assert e.message.contains('float')
+	check_err('@component Foo {\n    hp f32\n    hp i32\n}', .e_bad_component, 3, 5)
+	mut many := '@component Foo {\n'
+	for i in 0 .. 17 {
+		many += '    f${i} f32\n'
+	}
+	check_err(many + '}', .e_bad_component, 18, 5)
+	check_err('@component Foo {\n    hp f32 @[mn: 0]\n}', .e_bad_component, 2, 14)
+	check_err('@component Foo {\n    ok bool @[min: 0]\n}', .e_bad_component, 2, 15)
+	check_err('@component Foo {\n    hp f32 @[min: 5, max: 1]\n}', .e_bad_component, 2, 5)
+	check_err('@component Foo {\n    n i32 @[max: 99999999999]\n}', .e_bad_component, 1, 12)
+}
+
+fn test_err_component_syntax() {
+	check_err("@component Foo {\n    hp f32 @[unit 'x']\n}", .e_syntax, 2, 19)
+	check_err('@component Foo {\n    hp f32 @[unit: x]\n}', .e_syntax, 2, 20)
+	check_err("@component Foo {\n    hp f32 @[unit: 'x\n}", .e_bad_token, 2, 20)
+	check_err('@event on_tick(e) {\n    x := \'a\'\n}', .e_syntax, 2, 10)
+}
+
+fn test_err_component_conflict() {
+	e := check_err('@component Transform { x f32 }', .e_component_conflict, 1, 12)
+	assert e.len == 9
+	mut reg := build_reg()
+	reg.define('Mana', [ecs.default_field('mp', .f32_)]) or { panic(err) }
+	// aynı düzen: no-op, chunk'a girmez, ad kayıttan çözülür
+	ok := compile('t', '@component Mana { mp f32 }\n@event on_tick(e) with Mana { e.Mana.mp = 1 }', &reg)
+	assert ok.errors.len == 0, '${ok.errors}'
+	assert (ok.chunk or { panic('') }).components.len == 0
+	// farklı düzen
+	bad := compile('t', '@component Mana { mp i32 }', &reg)
+	assert bad.errors.len == 1 && bad.errors[0].code == .e_component_conflict
+	// aynı ad iki kez, farklı düzen
+	dup := comp('@component A { x f32 }\n@component A { x i32 }')
+	assert dup.errors.len == 1 && dup.errors[0].code == .e_component_conflict && dup.errors[0].line == 2
 }
