@@ -1268,7 +1268,36 @@ fn test_resolve_in_root_rules() {
 		assert resolve_in_root(r, drive + '..\\x') == none, 'sürücüye göreli'
 		assert resolve_in_root(r, drive + 'x') == none
 		assert resolve_in_root(r, drive) == none
+		assert resolve_in_root(r, '\\x') == none, 'sürücüsüz kök-göreli kökün dışına düşer'
+		for bad in ['CON', 'nul.txt', 'sub\\COM1', 'x/Lpt9.log', 'aux. ', 'PRN..'] {
+			assert resolve_in_root(r, os.join_path(r, bad)) == none, bad
+		}
+		assert resolve_in_root(r, os.join_path(r, 'com10.txt')) != none
+		assert resolve_in_root(r, os.join_path(r, 'console.vscene')) != none
+		assert resolve_in_root(r, os.join_path(r, 'a.txt:stream')) == none, 'alternatif veri akışı'
 	}
+}
+
+fn test_set_root_rejects_bad_roots() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	s.set_root('') or { panic(err) }
+	if _ := s.set_root(os.join_path(os.temp_dir(), 'vcore_no_such_root_dir')) {
+		assert false, 'var olmayan dizin kök olamaz'
+	}
+	assert s.root == ''
+	$if windows {
+		drive := os.getwd()[..2]
+		for bad in [drive, drive + 'x', drive + '..\\x'] {
+			if _ := s.set_root(bad) {
+				assert false, 'sürücüye göreli kök: ${bad}'
+			}
+		}
+	}
+	s.set_root(os.temp_dir()) or { panic(err) }
+	assert s.root != ''
 }
 
 fn test_root_unset_allows_any_path() {
@@ -1301,7 +1330,7 @@ fn test_root_confines_scene_and_script_paths() {
 	}
 	os.write_file(dir + '/in/a.vs', '@event on_tick(e) with Body {\n}\n') or { panic(err) }
 	os.write_file(dir + 'b/a.vs', '@event on_tick(e) with Body {\n}\n') or { panic(err) }
-	s.set_root(dir + '/in')
+	s.set_root(dir + '/in') or { panic(err) }
 	inside := '${dir}/in/s.vscene'
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"scene.save","params":{"path":"${inside}"}}')) == -1
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"scene.load","params":{"path":"${inside}"}}')) == -1

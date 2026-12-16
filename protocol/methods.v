@@ -32,6 +32,9 @@ struct CommandDoc {
 	result string
 }
 
+// Yol alan altı metodun (scene.load, scene.save, script.load {path}, record.stop, replay.run, capture.screenshot) ortak kuralı.
+const root_rule = '--root verilmişse path kökün içinde olmalı (mutlak ya da düz göreli, .. çözülmüş, Windows\'ta büyük/küçük harf duyarsız), yoksa 1014 path_outside_root; reddedilenler: sürücüye göreli yol (C:x), sürücüsüz kök-göreli yol (\\x; geçerli sürücüye çözülür, kökün içine düşmedikçe reddedilir), Windows\'ta ayrılmış aygıt adları (CON, NUL, COM1 ...) ve ilk iki karakterden sonra ":" içeren yol; sembolik bağlar ve birleşim noktaları çözülmez; dönen ya da echo edilen path (io_error data.path ve derleme hatası file dahil) normal mutlak yoldur; kök yoksa kısıt yok'
+
 const command_docs = [
 	CommandDoc{
 		method: 'entity.spawn'
@@ -111,7 +114,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'capture.screenshot'
 		params: '{"path": string}'
-		result: '{"path", "width", "height"}; yalnız pencereli çalışmada (vcore run); headless modda 1013; --root verilmişken path kökün dışındaysa 1014 (scene.save ile aynı kural)'
+		result: '{"path", "width", "height"}; yalnız pencereli çalışmada (vcore run); headless modda 1013; ${root_rule}'
 	},
 	CommandDoc{
 		method: 'history.undo'
@@ -131,27 +134,27 @@ const command_docs = [
 	CommandDoc{
 		method: 'record.stop'
 		params: '{"path": string}'
-		result: '{"path", "commands", "end_tick", "hash"}; --root verilmişken path kökün dışındaysa 1014 (scene.save ile aynı kural)'
+		result: '{"path", "commands", "end_tick", "hash"}; ${root_rule}'
 	},
 	CommandDoc{
 		method: 'replay.run'
 		params: '{"path": string}'
-		result: '{"end_tick", "hash"}; kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010); --root verilmişken path kökün dışındaysa 1014 (scene.save ile aynı kural)'
+		result: '{"end_tick", "hash"}; kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010); ${root_rule}'
 	},
 	CommandDoc{
 		method: 'scene.save'
 		params: '{"path": string}'
-		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; hata io_error (1010) ve eski dosya yerinde kalır; --root verilmişse path kökün içinde olmalı (mutlak, .. çözülmüş, Windows üzerinde büyük/küçük harf duyarsız), yoksa 1014 path_outside_root; sürücüye göreli yol (C:x) da reddedilir; açılan yol denetlenen normal mutlak yoldur; root yoksa kısıt yok'
+		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; hata io_error (1010) ve eski dosya yerinde kalır; ${root_rule}'
 	},
 	CommandDoc{
 		method: 'scene.load'
 		params: '{"path": string}'
-		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; hatalar: -32602 (biçim, aralık, sonlu olmayan sayı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error, 1014 path_outside_root (--root verilmişken path kökün dışında; scene.save ile aynı kural); doğrulama hataları dünyayı değiştirmez'
+		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; hatalar: -32602 (biçim, aralık, sonlu olmayan sayı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error, 1014 path_outside_root; yol kuralı: ${root_rule}; kök verilmişken 1024 bayt sınırı mutlak yola uygulanır; doğrulama hataları dünyayı değiştirmez'
 	},
 		CommandDoc{
 			method: 'script.load'
 			params: '{"name": string, "source": string | "path": string}'
-			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}]}; derleme hatasında ok false ve önceki sürüm (varsa) yüklü kalır; aynı ad yerinde değişir ve script_id korunur (yükleme sırası indeksi); path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, --root verilmişken kökün dışındaysa 1014, okunamazsa io_error 1010); yükleme tick dışında olur. Editör karşılığı (Betik paneli) M6c\'de gelir'
+			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}]}; derleme hatasında ok false ve önceki sürüm (varsa) yüklü kalır; aynı ad yerinde değişir ve script_id korunur (yükleme sırası indeksi); path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, kök verilmişken mutlak yola uygulanır; okunamazsa io_error 1010); yol kuralı: ${root_rule}; yükleme tick dışında olur. Editör karşılığı (Betik paneli) M6c\'de gelir'
 		},
 		CommandDoc{
 			method: 'script.unload'
@@ -501,7 +504,7 @@ fn (mut s Server) sim_step(p Val) !Val {
 	return kv('tick', num(f64(u64(s.engine.tick()))))
 }
 
-// Bölgeyi serbest birakip tazesini ayırır. Yeniden ayırma başarısızsa sunucu kapalı kalır.
+// Yeni motoru eskisi bırakılmadan kurar; hata olursa eski motor yerinde kalır. Tepe bellek kısa süre iki Sim bölgesi (+betik bölgeleri).
 fn (mut s Server) sim_reset() !Val {
 	// Kayıt, dünya görüntüsüyle başladığı için ortasında dünya değişemez.
 	if s.engine.recorder.is_active() {
@@ -989,9 +992,10 @@ fn (mut s Server) commit_one(c cmd.Command) !cmd.ApplyResult {
 	if 1 > int(s.cfg.queue_capacity) {
 		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs 1 queue slots but queue_capacity is ${s.cfg.queue_capacity}'))
 	}
+	// bkz. commit
 	if s.engine.flush() > 0 {
 		s.changes++
-	} // bkz. commit
+	}
 	base := s.engine.queue.mark()
 	match s.engine.push(c) {
 		.ok {}
@@ -1143,8 +1147,20 @@ fn record_error(hint string) RpcError {
 }
 
 // Yol kökünü ayarlar (boş: kısıt yok). Kök mutlak ve normal biçimde saklanır; bir kez çağrılır.
-pub fn (mut s Server) set_root(dir string) {
-	s.root = if dir == '' { '' } else { os.abs_path(dir) }
+// Sürücüye göreli ya da var olmayan dizin reddedilir (yanlış yazılmış kök sessizce her yolu 1014 yapmasın).
+pub fn (mut s Server) set_root(dir string) ! {
+	if dir == '' {
+		s.root = ''
+		return
+	}
+	if is_drive_relative(dir) {
+		return error('--root ${dir}: sürücüye göreli yol olamaz (C:x); mutlak ya da düz göreli yol verin')
+	}
+	abs := os.abs_path(dir)
+	if !os.is_dir(abs) {
+		return error('--root ${dir}: dizin yok')
+	}
+	s.root = abs
 }
 
 // Her yol alan metot için TEK yol okuyucu: "path" parametresini okur; kök yoksa olduğu gibi döner, varsa kökün içinde
@@ -1158,7 +1174,7 @@ fn (s &Server) path_param(p Val) !string {
 		d := obj()
 		d.set('path', str_val(path))
 		d.set('root', str_val(s.root))
-		d.set('hint', str_val('path must be inside the server root as an absolute or plain relative path (not drive-relative like C:x); give a path under the root directory'))
+		d.set('hint', str_val('path must be inside the server root as an absolute or plain relative path (not drive-relative like C:x or drive-less like \\x, no reserved device names, no colon after the drive); give a path under the root directory'))
 		return rpc_error(code_path_outside_root, 'path outside root', d)
 	}
 }

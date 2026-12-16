@@ -164,7 +164,7 @@ fn run_scenario(reg &ecs.Registry, scene_b bool) Run {
 	res := vscript.compile('m6', rule_src, reg)
 	ch := res.chunk or { panic('derleme hatasi: ${res.errors}') }
 	s.load_script('m6', ch) or { panic(err) }
-	mem := arena.used()
+	mem := arena.used() + s.script_region_bytes() // betik bölgesi arenanın dışındadır
 	for _ in 0 .. warmup {
 		s.step()
 	}

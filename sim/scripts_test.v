@@ -82,7 +82,10 @@ fn error_count(s &Sim) int {
 // Sprite.r: alan 1 (size, r, g, b, h, shape).
 fn test_tick_rule_applies_next_tick() {
 	mut s, region := open_sim(small_cfg())
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	e := s.world.spawn() or { panic('spawn none') }
 	s.world.add_component(e, ecs.sprite_id)
 	load(mut s, 'r', '@event on_tick(e) with Sprite {\n\te.Sprite.r = e.Sprite.r + 1\n}\n')
@@ -98,7 +101,10 @@ fn test_tick_rule_applies_next_tick() {
 
 fn test_spawn_event_once() {
 	mut s, region := open_sim(small_cfg())
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	load(mut s, 'sp', '@event on_spawn(e) {\n\tlog(e)\n}\n')
 	for _ in 0 .. 3 {
 		s.push(cmd.Command{ kind: .spawn, source: .agent })
@@ -123,7 +129,10 @@ fn test_spawn_event_once() {
 // on_spawn'dan önce çalışır, bariyerde son yazan dosya sırasındaki sonuncu olur.
 fn test_handlers_run_in_file_order() {
 	mut s, region := open_sim(small_cfg())
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	load(mut s, 'order', '@event on_tick(e) with Sprite {\n\te.Sprite.r = 1\n}\n@event on_spawn(e) with Sprite {\n\te.Sprite.r = 2\n}\n')
 	s.push(cmd.Command{ kind: .spawn, source: .agent })
 	e := ecs.make_entity(0, 0)
@@ -137,7 +146,10 @@ fn test_handlers_run_in_file_order() {
 // Varlıklar: 0, 1 disk; 2 duvar (statik dizin 0 → varlık 2, P1). Olaylar (0,1), (0,2), (1,2).
 fn test_collision_both_orders() {
 	mut s, region := open_sim(small_cfg())
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	add_disc(mut s, 0, 0.05, 0.1)
 	add_disc(mut s, 0.15, 0.05, 0.1)
 	add_wall(mut s, 0, -0.5, 2, 0.5)
@@ -159,7 +171,10 @@ fn overflow_logs() ([]u32, u32, u32) {
 		record_capacity: 64
 		event_capacity:  2
 	})
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	for i in 0 .. 10 {
 		add_disc(mut s, f32(i) * 0.05, 0, 0.1)
 	}
@@ -181,7 +196,10 @@ fn test_event_overflow_counted() {
 
 fn test_write_after_despawn() {
 	mut s, region := open_sim(small_cfg())
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	e := s.world.spawn() or { panic('spawn none') }
 	s.world.add_component(e, ecs.sprite_id)
 	load(mut s, 'd', '@event on_tick(e) with Sprite {\n\tdespawn(e)\n\te.Sprite.r = 1\n}\n')
@@ -223,7 +241,10 @@ fn scene_hash(with_scripts bool, ticks int) u64 {
 		queue_capacity:  4096
 		record_capacity: 64
 	})
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	build_scene(mut s, 60)
 	if with_scripts {
 		load(mut s, 'det', det_src)
@@ -253,7 +274,10 @@ fn test_replay_without_scripts_matches() {
 		record_capacity: 1_048_576
 	}
 	mut s, region := open_sim(cfg)
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	build_scene(mut s, 60)
 	load(mut s, 'det', det_src)
 	s.start_recording()
@@ -278,7 +302,10 @@ fn test_goldens_unchanged_without_scripts() {
 		queue_capacity:  64
 		record_capacity: 64
 	})
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	load(mut s, 'x', det_src)
 	assert s.scripts() == ['x']
 	assert s.unload_script('x')
@@ -303,9 +330,15 @@ fn test_goldens_unchanged_without_scripts() {
 	assert s.state_hash() == u64(0x295ef060ea709c48)
 
 	mut a, ra := open_sim(Config{ capacity: 128, queue_capacity: 64, record_capacity: 64 })
-	defer { memory.release(ra) }
+	defer {
+		a.free()
+		memory.release(ra)
+	}
 	mut b, rb := open_sim(Config{ capacity: 128, queue_capacity: 64, record_capacity: 64 })
-	defer { memory.release(rb) }
+	defer {
+		b.free()
+		memory.release(rb)
+	}
 	build_scene(mut a, 60)
 	build_scene(mut b, 60)
 	load(mut b, 'noop', '@event on_collision(a, b) {\n\tx := 1\n}\n')
@@ -320,7 +353,10 @@ fn test_goldens_unchanged_without_scripts() {
 // Aynı adla yükleme yerinde değiştirir (sıra korunur).
 fn test_load_replaces_in_place() {
 	mut s, region := open_sim(small_cfg())
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	load(mut s, 'a', det_src)
 	load(mut s, 'b', det_src)
 	load(mut s, 'a', '@event on_tick(e) {\n\tx := 1\n}\n')
@@ -330,7 +366,10 @@ fn test_load_replaces_in_place() {
 // Hiçbir handler çalışmayan tick'te kuyruk 'applied' kalır; sonraki tick aynı spawn'ları yeniden toplamamalı.
 fn test_spawn_event_not_repeated_after_idle_tick() {
 	mut s, region := open_sim(small_cfg())
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	load(mut s, 'sp', '@event on_spawn(e) with Sprite {\n\tlog(e)\n}\n')
 	s.push(cmd.Command{ kind: .spawn, source: .agent })
 	s.step()
@@ -343,7 +382,10 @@ fn test_spawn_event_not_repeated_after_idle_tick() {
 // Betikli adımdan sonra kuyrukta o tick'in script komutları bekler; dış çağıran sonuçları mark() tabanından okur.
 fn test_result_index_after_scripted_step() {
 	mut s, region := open_sim(small_cfg())
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	e := s.world.spawn() or { panic('spawn none') }
 	s.world.add_component(e, ecs.sprite_id)
 	load(mut s, 'r', '@event on_tick(e) with Sprite {\n\te.Sprite.r = e.Sprite.r + 1\n}\n')
@@ -363,7 +405,10 @@ fn test_result_index_after_scripted_step() {
 // (a) Betik yokken uygulanan spawn, sonradan yüklenen on_spawn'a sızmaz.
 fn test_spawn_event_no_stale_pickup() {
 	mut s, region := open_sim(small_cfg())
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	s.push(cmd.Command{ kind: .spawn, source: .agent })
 	s.step()
 	load(mut s, 'sp', '@event on_spawn(e) {\n\tlog(e)\n}\n')
@@ -374,7 +419,10 @@ fn test_spawn_event_no_stale_pickup() {
 // (b) Tick'ler arası birden çok flush: spawn'dan sonraki push sonuçları silse de on_spawn bir kez gelir.
 fn test_spawn_event_survives_later_flush() {
 	mut s, region := open_sim(small_cfg())
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	load(mut s, 'sp', '@event on_spawn(e) with Sprite {\n\tlog(e)\n}\n')
 	s.push(cmd.Command{ kind: .spawn, source: .agent })
 	s.flush()
@@ -398,7 +446,10 @@ fn test_replay_matches_with_flush_between_ticks() {
 		record_capacity: 1_048_576
 	}
 	mut s, region := open_sim(cfg)
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	build_scene(mut s, 60)
 	load(mut s, 'det', det_src)
 	load(mut s, 'sp', '@event on_spawn(e) {\n\tadd(e, Sprite)\n}\n')
@@ -462,7 +513,10 @@ fn test_script_runtime_is_lazy() {
 // load_script her FieldRef'i registry'ye karşı doğrular: bileşen, alan indeksi ve tip.
 fn test_load_script_validates_fields() {
 	mut s, region := open_sim(small_cfg())
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	reg := ecs.core_registry() or { panic(err) }
 	res := vscript.compile('f', '@event on_tick(e) {\n\te.Transform.x = 1\n}\n', &reg)
 	good := res.chunk or { panic('derleme hatasi') }
@@ -493,4 +547,51 @@ fn test_load_script_validates_fields() {
 	assert !s.rt.ready()
 	s.load_script('f', good) or { panic(err) }
 	assert s.scripts() == ['f']
+}
+
+// Betik çalışma zamanı kurulmadan itilen spawn sonradan yüklenen betiğe olay olmaz; sonraki spawn olur.
+fn test_spawn_before_first_load() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.step()
+	assert !s.rt.ready()
+	load(mut s, 'sp', '@event on_spawn(e) {\n\tlog(1)\n}\n')
+	s.step()
+	assert logged(&s, 'sp', 0).len == 0
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.step()
+	assert logged(&s, 'sp', 0).len == 1
+}
+
+// Bir chunk tek ad, tek Sim: başka adla yüklenen aynı chunk reddedilir; ortak diziler çift bırakılmaz.
+fn test_load_script_rejects_shared_chunk() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	reg := ecs.core_registry() or { panic(err) }
+	res := vscript.compile('a', '@event on_tick(e) {\n\tlog(1)\n}\n', &reg)
+	ch := res.chunk or { panic('derleme hatasi') }
+	s.load_script('a', ch) or { panic(err) }
+	mut msg := ''
+	s.load_script('b', ch) or { msg = err.msg() }
+	assert msg.contains('zaten'), msg
+	assert s.scripts() == ['a']
+	// Aynı adla aynı chunk: yerinde değiştirme, hiçbir şey bırakılmaz (çift bırakma olmaz).
+	s.load_script('a', ch) or { panic(err) }
+	// Yalnız bir dizisi ortak yeni chunk: ortak dizi bırakılmaz, diğerleri bırakılır.
+	res2 := vscript.compile('a', '@event on_tick(e) {\n\tlog(2)\n}\n', &reg)
+	ch2 := res2.chunk or { panic('derleme hatasi') }
+	mixed := vscript.Chunk{
+		...ch2
+		lines: ch.lines
+	}
+	s.load_script('a', mixed) or { panic(err) }
+	assert s.script_chunk('a') or { panic('yok') }.lines.data == ch.lines.data
+	assert s.unload_script('a')
 }

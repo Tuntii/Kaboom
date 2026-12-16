@@ -104,6 +104,9 @@ fn tmpl_matches(tmpl string, msg string) bool {
 		rest = rest[j + 1..]
 	}
 	parts << rest
+	if parts.len == 1 {
+		return msg == tmpl
+	}
 	if !msg.starts_with(parts[0]) || !msg.ends_with(parts.last()) {
 		return false
 	}
@@ -113,6 +116,32 @@ fn tmpl_matches(tmpl string, msg string) bool {
 		at = k + p.len
 	}
 	return true
+}
+
+// vscript dizinindeki tüm üretim kaynakları (test, errors.v ve reference.v hariç): yeni dosya taramadan kaçmaz.
+fn scanned_sources(dir string) []string {
+	mut out := []string{}
+	for f in os.ls(dir) or { panic(err) } {
+		if f.ends_with('.v') && !f.ends_with('_test.v') && f !in ['errors.v', 'reference.v'] {
+			out << f
+		}
+	}
+	assert out.len >= 5
+	return out
+}
+
+// name, src içinde sözcük sınırıyla geçiyor mu (msg_undeclared, msg_undeclared_assign'ı saymaz).
+fn has_word(src string, name string) bool {
+	mut from := 0
+	for {
+		i := src.index_after(name, from) or { return false }
+		k := i + name.len
+		if k >= src.len || !(src[k].is_letter() || src[k].is_digit() || src[k] == `_`) {
+			return true
+		}
+		from = k
+	}
+	return false
 }
 
 // Derleyicideki her add_err/syntax çağrısı errors.v'deki bir şablonu kullanmalı (msg_ sabiti).
@@ -126,9 +155,12 @@ fn test_every_diagnostic_call_uses_declared_template() {
 		}
 	}
 	assert names.len == compile_msgs.len, 'errors.v msg_ sabitleri ile compile_msgs uyuşmuyor'
+	for n in names {
+		assert errs_src.count(', ${n}}') == 1, 'şablon compile_msgs içinde tam bir kez olmalı: ${n}'
+	}
 	mut used := map[string]bool{}
 	mut calls := 0
-	for f in ['compiler.v', 'expr.v', 'stmt.v'] {
+	for f in scanned_sources(dir) {
 		src := os.read_file(os.join_path(dir, f)) or { panic(err) }
 		for key in ['.add_err(', '.syntax('] {
 			mut from := 0
@@ -151,7 +183,7 @@ fn test_every_diagnostic_call_uses_declared_template() {
 				}
 				assert call.contains('msg_') || call.contains('error_message('), '${f}: şablonsuz tanı mesajı: ${call}'
 				for n in names {
-					if call.contains(n) {
+					if has_word(call, n) {
 						used[n] = true
 					}
 				}
@@ -162,7 +194,7 @@ fn test_every_diagnostic_call_uses_declared_template() {
 	}
 	lex_src := os.read_file(os.join_path(dir, 'lexer.v')) or { panic(err) }
 	for n in names {
-		if lex_src.contains(n) {
+		if has_word(lex_src, n) {
 			used[n] = true
 		}
 	}
@@ -217,4 +249,25 @@ fn test_fill_and_tmpl_matches() {
 	assert fill('{a} ve {b}', 'a', '1', 'b', '2') == '1 ve 2'
 	assert tmpl_matches('{ad} zaten var', 'x zaten var')
 	assert !tmpl_matches('{ad} zaten var', 'x yok')
+	assert tmpl_matches('sabit', 'sabit')
+	assert !tmpl_matches('sabit', 'sabit ve fazlası')
+	assert !tmpl_matches('sabit', 'önce sabit')
+}
+
+// Lexer.error_message'ın her dalı bildirilmiş bir e_bad_token şablonuna uymalı.
+fn test_lexer_error_messages_match_templates() {
+	for src in ['"', '/*', '\xC3', '$'] {
+		l := new_lexer(src)
+		msg := l.error_message(Token{
+			kind:  .error
+			start: 0
+			len:   1
+			line:  1
+			col:   1
+		})
+		assert compile_msgs.any(it.code == .e_bad_token && tmpl_matches(it.tmpl, msg)), 'lexer mesajı şablona uymuyor: "${msg}"'
+	}
+	l := new_lexer('x')
+	msg := l.error_message(Token{})
+	assert compile_msgs.any(it.code == .e_bad_token && tmpl_matches(it.tmpl, msg)), 'len 0 mesajı şablona uymuyor: "${msg}"'
 }

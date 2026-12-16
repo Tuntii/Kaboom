@@ -1,6 +1,7 @@
 module protocol
 
 import math
+import sim
 import vscript
 
 // script.* ve schema.script. Yükleme yalnız tick dışında olur: sunucu istekleri tek tek, step'ten ayrı işler
@@ -81,7 +82,13 @@ fn (mut s Server) script_load(p Val) !Val {
 		return out
 	}
 
-	s.engine.load_script(name, chunk) or { return invalid_params(err.msg()) }
+	// shortcut: bölge ayrılamazsa derlenmiş chunk bırakılmaz (sızar), ender bellek yetersizliği; yeniden denemede yeniden derlenir.
+	s.engine.load_script(name, chunk) or {
+		if err.code() == sim.err_script_region {
+			return internal_error(err.msg())
+		}
+		return invalid_params(err.msg())
+	}
 	mut hs := []string{}
 	for h in chunk.handlers {
 		hs << h.event.str()

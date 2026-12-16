@@ -67,6 +67,11 @@ fn scripts_bytes_needed(c Config) u64 {
 		vscript.Vm.bytes_needed(c.error_ring) + 5 * 64
 }
 
+// Betik bölgesinin ayrılmış bayt sayısı; çalışma zamanı kurulmadıysa 0.
+pub fn (s &Sim) script_region_bytes() u64 {
+	return if s.rt.ready() { scripts_bytes_needed(s.cfg) } else { 0 }
+}
+
 fn take_u64(mut a memory.LinearArena, n u32) ?&u64 {
 	p := a.alloc_aligned(u64(n) * 8, 8)?
 	return unsafe { &u64(p) }
@@ -116,39 +121,51 @@ fn (mut rt ScriptRt) release() {
 	}
 }
 
+// load_script'in bölge ayıramama hatasının kodu (çağıran bunu iç hata olarak ayırır).
+pub const err_script_region = 1
+
 // Çalışma zamanını ilk kez kurar (B2). Tick dışında, yalnız load_script'ten çağrılır; zaten varsa bir şey yapmaz.
 fn (mut s Sim) ensure_rt() ! {
 	if s.rt.ready() {
 		return
 	}
 	need := scripts_bytes_needed(s.cfg)
-	region := memory.reserve(need) or { return error('betik çalışma zamanı için ${need} bayt ayrılamadı') }
+	region := memory.reserve(need) or { return error_with_code('betik çalışma zamanı için ${need} bayt ayrılamadı', err_script_region) }
 	mut a := memory.LinearArena.new(region, need)
 	mut rt := ScriptRt.new(mut a, s.cfg) or {
 		memory.release(region)
-		return error('betik çalışma zamanı kurulamadı (${need} bayt)')
+		return error_with_code('betik çalışma zamanı kurulamadı (${need} bayt)', err_script_region)
 	}
 	rt.region = region
 	rt.scripts = s.rt.scripts
 	s.rt = rt
 }
 
-// Değiştirilen ya da kaldırılan chunk'ın dizilerini bırakır (tick dışında). keep aynı diziyi paylaşıyorsa
-// (aynı chunk yeniden yüklendi) hiçbir şey bırakılmaz. Ad bırakılmaz: halka kayıtları onu gösterir.
+// Değiştirilen ya da kaldırılan chunk'ın dizilerini bırakır (tick dışında). keep ile aynı diziyi paylaşan
+// (aynı chunk ya da ortak dizili yeniden yükleme) dizi bırakılmaz. Ad bırakılmaz: halka kayıtları onu gösterir.
 fn free_chunk(ch vscript.Chunk, keep vscript.Chunk) {
-	if ch.code.data == keep.code.data {
-		return
-	}
 	unsafe {
-		for h in ch.handlers {
-			h.with.free()
+		if ch.handlers.data != keep.handlers.data {
+			for h in ch.handlers {
+				h.with.free()
+			}
+			ch.handlers.free()
 		}
-		ch.handlers.free()
-		ch.code.free()
-		ch.consts.free()
-		ch.fields.free()
-		ch.lines.free()
-		ch.cols.free()
+		if ch.code.data != keep.code.data {
+			ch.code.free()
+		}
+		if ch.consts.data != keep.consts.data {
+			ch.consts.free()
+		}
+		if ch.fields.data != keep.fields.data {
+			ch.fields.free()
+		}
+		if ch.lines.data != keep.lines.data {
+			ch.lines.free()
+		}
+		if ch.cols.data != keep.cols.data {
+			ch.cols.free()
+		}
 	}
 }
 
@@ -164,7 +181,7 @@ fn (mut rt ScriptRt) refresh_flags() {
 }
 
 // Betiği yükler; aynı ad varsa yerinde değiştirir (yükleme sırası korunur) ve eski chunk'ı bırakır. Tick dışında çağrılır.
-// Sim chunk'ın sahibi olur: aynı chunk iki Sim'e yüklenmemeli. Chunk başka bir registry'ye göre derlenmişse
+// Sim chunk'ın sahibi olur: bir chunk tek ad, tek Sim (başka adla ya da başka Sim'e yüklenirse çift bırakma olur). Chunk başka bir registry'ye göre derlenmişse
 // (bileşen id'si, alan indeksi ya da alan tipi uymuyorsa) reddedilir.
 // İlk yükleme betik bölgesini ayırır; spawn'lar ancak bundan sonraki flush'lardan toplanır (B2).
 pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
@@ -191,6 +208,11 @@ pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
 		}
 		if schema.fields[f.field].typ != f.typ {
 			return error('betik ${name}: ${schema.name}.${schema.fields[f.field].name} tipi ${schema.fields[f.field].typ.name()}, chunk ${f.typ.name()} diyor')
+		}
+	}
+	for sc in s.rt.scripts {
+		if sc.name != name && sc.chunk.code.data == chunk.code.data {
+			return error('betik ${name}: chunk zaten ${sc.name} adıyla yüklü')
 		}
 	}
 	s.ensure_rt()!

@@ -282,6 +282,10 @@ fn (mut c Compiler) for_range(t Token) {
 	c.advance()
 	c.advance()
 	c.check_shadow(nt)
+	// döngü değişkeni, gizli üst sınır ve koşul geçicisi için 3 kayıtçı gerekir (decl_local ile aynı konum)
+	if c.locals.len + 3 > max_regs {
+		c.syntax(nt, .e_too_many_locals, msg_too_many_locals)
+	}
 	i := c.to_next(c.expr(0), nt)
 	if !c.expect(.dotdot, "'..'") {
 		return

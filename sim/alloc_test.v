@@ -34,7 +34,10 @@ fn test_tick_has_zero_heap_allocs() {
 		record_capacity: 200_000
 	}
 	mut s, region := open_sim(cfg)
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	for _ in 0 .. 1000 {
 		e := s.world.spawn() or { panic('spawn none') }
 		s.world.add_component(e, ecs.transform_id)
@@ -92,7 +95,10 @@ fn test_physics_step_zero_heap_allocs() {
 		record_capacity: 64
 	}
 	mut s, region := open_sim(cfg)
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	// Kendi sahnesi: 100 daire (Transform+Body+Collider+Dynamics) ve dört duvar.
 	for i in 0 .. 100 {
 		e := s.world.spawn() or { panic('spawn none') }
@@ -134,7 +140,10 @@ fn test_scripted_step_zero_heap_allocs() {
 		error_ring:      16
 	}
 	mut s, region := open_sim(cfg)
-	defer { memory.release(region) }
+	defer {
+		s.free()
+		memory.release(region)
+	}
 	for i in 0 .. 100 {
 		e := s.world.spawn() or { panic('spawn none') }
 		for c in [ecs.transform_id, ecs.body_id, ecs.collider_id, ecs.dynamics_id, ecs.sprite_id] {

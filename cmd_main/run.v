@@ -155,7 +155,10 @@ fn run_window(args []string) {
 	defer {
 		srv.close()
 	}
-	srv.set_root(o.root)
+	srv.set_root(o.root) or {
+		eprintln('vcore: ${err}')
+		exit(2)
+	}
 	mut win := platform.Window.new(platform.WindowConfig{
 		width:   o.width
 		height:  o.height

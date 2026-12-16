@@ -42,6 +42,16 @@ Ham JSON (son koşu, bu oturumun ham kaydı): `bench/results/2026-12-16-131132-m
 | B bariyer (flush) | 2 439,0 | 2 203,6–2 924,6 | 4 739,8 | 3 909,4–5 470,3 |
 | B fizik (toplam) | 65 611,8 | 63 300,7–77 191,0 | 141 864,7 | 124 787,7–158 506,8 |
 
+Koşu başına medyanlar (µs; ham çıktıdan olduğu gibi):
+
+| Koşu | A tick | A betik | A bariyer | B tick | B betik | B bariyer | B fizik |
+|---|---|---|---|---|---|---|---|
+| 1 | 14 474,8 | 8 085,4 | 2 213,5 | 74 067,0 | 7 898,5 | 2 203,6 | 63 300,7 |
+| 2 | 14 714,6 | 8 133,9 | 2 246,5 | 74 919,2 | 8 157,0 | 2 293,0 | 64 242,4 |
+| 3 | 17 683,9 | 9 895,0 | 2 917,7 | 83 855,3 | 8 963,8 | 2 843,8 | 71 812,3 |
+| 4 | 16 302,7 | 9 001,8 | 2 667,5 | 90 786,2 | 9 705,6 | 2 924,6 | 77 191,0 |
+| 5 | 14 740,3 | 8 096,4 | 2 281,4 | 76 079,8 | 8 462,7 | 2 439,0 | 65 611,8 |
+
 Oran (bariyer / betik medyanı): senaryo A ≈ %28, senaryo B ≈ %29. Bariyer, betik aşamasının yaklaşık %28'i kadardır.
 
 ## Zamanlayıcı kapsamları
@@ -53,9 +63,7 @@ Oran (bariyer / betik medyanı): senaryo A ≈ %28, senaryo B ≈ %29. Bariyer, 
 
 ## Notlar
 
-- Betik süresi `sim.script_phase_ns()` ile ölçülür; ölçülen aralık yalnız `run_scripts`'tir: spawn sıralaması ve çarpışma olayı kurulumu dahil değildir (bunlar tick toplamında görünür).
-- `set_script_timing` kapalıyken tek bir dal dışında maliyeti yoktur.
-- Tick toplamı, bir önceki tick'in 100 000 betik komutunun uygulanmasını (flush) da içerir.
 - `queue_capacity` 131 072: senaryo A'da bench'in kendi ayarı, senaryo B'de `m5scene` yapılandırmasından gelir (bench `cfg.queue_capacity` değerini çıktıya yazar). Varsayılan 65 536, tick başına 100 000 yazmayı tutamaz.
+- Bellek (JSON `memory`): `arena.used()` artı betik bölgesi (`script_region_bytes()`). Eski 131132 JSON'u betik bölgesini içermez (yaklaşık 2,5 MiB eksik); bu çıktı yeniden üretilmedi.
 - Tek koşu; ölçüm değişkenliği ayrıca ölçülmedi (yukarıdaki 5 tekrar bölümü dışında).
 - eşik yok (M7)

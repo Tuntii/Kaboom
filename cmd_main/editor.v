@@ -127,7 +127,10 @@ fn run_editor(args []string) {
 	defer {
 		srv.close()
 	}
-	srv.set_root(o.root)
+	srv.set_root(o.root) or {
+		eprintln('vcore: ${err}')
+		exit(2)
+	}
 	mut win := platform.Window.new(platform.WindowConfig{
 		title:     'vcore editor'
 		width:     phys_w

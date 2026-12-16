@@ -193,6 +193,17 @@ fn test_err_too_many_locals() {
 	check_err(h(b.join('\n')), .e_too_many_locals, 257, 5)
 }
 
+fn test_err_too_many_locals_in_for_range() {
+	mut b := []string{}
+	for i in 0 .. 254 {
+		b << '    v${i} := 0'
+	}
+	b << '    for i in 0 .. 3 {'
+	b << '    }'
+	// e + 254 yerel = 255 kayıtçı; döngü 3 tane daha ister: hata döngü değişkeni adında (satır 256, sütun 9)
+	check_err(h(b.join('\n')), .e_too_many_locals, 256, 9)
+}
+
 fn test_err_too_many_consts() {
 	mut terms := []string{}
 	for i in 0 .. 65537 {
