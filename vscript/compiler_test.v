@@ -154,6 +154,30 @@ fn test_err_bad_event() {
 	check_err('@event on_tick(a, b) {\n}', .e_bad_event, 1, 8)
 }
 
+fn test_err_duplicate_with() {
+	e := check_err('@event on_tick(e) with Transform, Body, Transform {\n}', .e_bad_event, 1, 41)
+	assert e.message == "'Transform' bileşeni 'with' listesinde zaten var"
+}
+
+fn test_test_op_position_is_condition() {
+	for src, want in {
+		h('    if e.Transform.x > 0 {\n    }'):       [u32(2), 8]
+		h('    for e.Transform.x > 0 {\n    }'):      [u32(2), 9]
+		h('    if true {\n    } else if e.Transform.y > 0 {\n    }'): [u32(3), 15]
+	} {
+		res := comp(src)
+		assert res.errors.len == 0, '${res.errors}'
+		ch := res.chunk or { panic('chunk yok') }
+		mut found := false
+		for i, ins in ch.code {
+			if decode_op(ins) == .test && ch.lines[i] == want[0] && ch.cols[i] == want[1] {
+				found = true
+			}
+		}
+		assert found, 'TEST koşul konumunda değil: ${src}'
+	}
+}
+
 fn test_err_outside_loop() {
 	check_err(h('    break'), .e_outside_loop, 2, 5)
 	check_err(h('    continue'), .e_outside_loop, 2, 5)
@@ -165,7 +189,8 @@ fn test_err_too_many_locals() {
 		b << '    v${i} := 0'
 	}
 	// e=R0, v0..v254=R1..R255; v255 için kayıtçı kalmaz
-	check_err(h(b.join('\n')), .e_too_many_locals, 257, 13)
+	// hata değişken adında (v255), başlatıcıda değil
+	check_err(h(b.join('\n')), .e_too_many_locals, 257, 5)
 }
 
 fn test_err_too_many_consts() {
@@ -204,11 +229,26 @@ fn test_err_too_deep() {
 	e := first_err(src)
 	assert e.code == .e_too_deep
 	assert e.line == 2
-	assert e.col == 265 // 256. '(' (ilki sütun 10)
+	assert e.col == 266 // 257. '(' (ilki sütun 10); 256 iç içe ifade sığar
+	assert e.message == 'ifade iç içeliği sınırı aşıldı (256)'
 	assert comp(src).errors.len == 1
-	// iç içe bloklar da aynı sınıra takılır
+}
+
+fn test_err_too_deep_block() {
+	// handler bloğu 1. derinlik; n. satırdaki '{' (n+1). derinliği açar, hata sonraki satırın ilk tokenında
 	deep := comp(h('    if true {\n'.repeat(400)))
 	assert deep.errors.map(it.code) == [ErrCode.e_too_deep]
+	e := deep.errors[0]
+	assert e.line == 258 // 257. blok: 1 handler + 256 if; ilk if satır 2'de
+	assert e.col == 5
+	assert e.message == 'blok iç içeliği sınırı aşıldı (256)'
+}
+
+// Blok ve ifade sayaçları ayrıdır: 200 blok içinde 200 parantez iki sınırı da aşmaz.
+fn test_depth_counters_independent() {
+	body := '    if true {\n'.repeat(200) + '    x := ' + '('.repeat(200) + '1' + ')'.repeat(200) + '\n' +
+		'    }\n'.repeat(200)
+	assert comp(h(body)).errors.len == 0
 }
 
 fn test_collects_multiple_errors() {
@@ -292,4 +332,352 @@ fn test_compiler_fuzz_corpus() {
 			assert e.message != ''
 		}
 	}
+}
+
+// E_TOO_MANY_FIELDS uçtan uca: 16 bileşen x 16 alan = 256 farklı çift, 257. çift Health.hp.
+
+struct Wide0 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide1 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide2 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide3 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide4 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide5 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide6 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide7 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide8 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide9 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide10 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide11 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide12 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide13 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide14 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+struct Wide15 {
+	a0 f32
+	a1 f32
+	a2 f32
+	a3 f32
+	a4 f32
+	a5 f32
+	a6 f32
+	a7 f32
+	a8 f32
+	a9 f32
+	a10 f32
+	a11 f32
+	a12 f32
+	a13 f32
+	a14 f32
+	a15 f32
+}
+
+fn wide_reg() ecs.Registry {
+	mut r := build_reg()
+	r.register[Wide0]() or { panic(err) }
+	r.register[Wide1]() or { panic(err) }
+	r.register[Wide2]() or { panic(err) }
+	r.register[Wide3]() or { panic(err) }
+	r.register[Wide4]() or { panic(err) }
+	r.register[Wide5]() or { panic(err) }
+	r.register[Wide6]() or { panic(err) }
+	r.register[Wide7]() or { panic(err) }
+	r.register[Wide8]() or { panic(err) }
+	r.register[Wide9]() or { panic(err) }
+	r.register[Wide10]() or { panic(err) }
+	r.register[Wide11]() or { panic(err) }
+	r.register[Wide12]() or { panic(err) }
+	r.register[Wide13]() or { panic(err) }
+	r.register[Wide14]() or { panic(err) }
+	r.register[Wide15]() or { panic(err) }
+	return r
+}
+
+fn test_err_too_many_fields_from_source() {
+	reg := wide_reg()
+	mut lines := []string{}
+	for c in 0 .. 16 {
+		for f in 0 .. 16 {
+			lines << '    log(e.Wide${c}.a${f})'
+		}
+	}
+	// 256 farklı çift sığar
+	assert compile('t', h(lines.join('\n')), &reg).errors.len == 0
+	// 257. çift hata verir; konum alan adı tokenı
+	lines << '    log(e.Health.hp)'
+	res := compile('t', h(lines.join('\n')), &reg)
+	assert res.errors.len == 1, '${res.errors}'
+	e := res.errors[0]
+	assert e.code == .e_too_many_fields
+	assert e.line == 258
+	assert e.col == 18
+	assert e.message == 'alan tablosu sınırı aşıldı (256 farklı alan)'
 }

@@ -24,12 +24,12 @@ fn (mut c Compiler) expr(min_bp int) int {
 // Sonuç kayıtçısını döner: yerel ise kendi kayıtçısı (kopyasız), değilse tepedeki geçici.
 // can_assign yalnız deyim düzeyinde: `x.C.f = ...` orada SET_FIELD olur.
 fn (mut c Compiler) expr_bp(min_bp int, can_assign bool) int {
-	c.depth++
+	c.expr_depth++
 	defer {
-		c.depth--
+		c.expr_depth--
 	}
-	if c.depth > max_depth {
-		c.syntax(c.cur, .e_too_deep, 'iç içe derinlik sınırı aşıldı (${max_depth})')
+	if c.expr_depth > max_expr_depth {
+		c.syntax(c.cur, .e_too_deep, fill(msg_expr_too_deep, 'sinir', max_expr_depth.str()))
 		return c.alloc()
 	}
 	mut left := c.prefix()
@@ -106,7 +106,7 @@ fn (mut c Compiler) prefix() int {
 		.number {
 			c.advance()
 			x := strconv.atof64(c.lex.text(t).replace('_', '')) or {
-				c.syntax(t, .e_syntax, 'geçersiz sayı ${c.tok_str(t)}')
+				c.syntax(t, .e_syntax, fill(msg_bad_number, 'bulunan', c.tok_str(t)))
 				0.0
 			}
 			return c.load_const(val_f64(x), t)
@@ -145,12 +145,12 @@ fn (mut c Compiler) prefix() int {
 			if slot >= 0 {
 				return slot
 			}
-			c.add_err(t, .e_undeclared, "'${name}' tanımlı değil", nearest(name,
+			c.add_err(t, .e_undeclared, fill(msg_undeclared, 'ad', name), nearest(name,
 				c.locals.map(it.name)))
 			return c.alloc()
 		}
 		else {
-			c.syntax(t, .e_syntax, 'ifade bekleniyor, ${c.tok_str(t)} bulundu')
+			c.syntax(t, .e_syntax, fill(msg_expr_expected, 'bulunan', c.tok_str(t)))
 			return c.alloc()
 		}
 	}
@@ -200,13 +200,13 @@ fn (mut c Compiler) field(obj int, can_assign bool) int {
 			readonly = s.fields[fi].readonly
 			fidx = c.field_ref(cid, fi, s.fields[fi].typ, ft)
 		} else {
-			c.add_err(ft, .e_unknown_field, "'${s.name}' bileşeninde '${fname}' alanı yok", nearest(fname,
+			c.add_err(ft, .e_unknown_field, fill(msg_unknown_field, 'bileşen', s.name, 'alan', fname), nearest(fname,
 				s.fields.map(it.name)))
 		}
 	}
 	if can_assign && c.cur.kind == .eq {
 		if readonly {
-			c.add_err(ft, .e_readonly, "'${c.lex.text(ct)}.${c.lex.text(ft)}' salt okunur", '')
+			c.add_err(ft, .e_readonly, fill(msg_readonly, 'bileşen', c.lex.text(ct), 'alan', c.lex.text(ft)), '')
 		}
 		c.advance()
 		v := c.expr(0)
@@ -231,7 +231,7 @@ fn (mut c Compiler) call(nt Token) int {
 		}
 	}
 	if id < 0 {
-		c.add_err(nt, .e_unknown_builtin, "bilinmeyen yerleşik '${name}'", nearest(name,
+		c.add_err(nt, .e_unknown_builtin, fill(msg_unknown_builtin, 'ad', name), nearest(name,
 			builtins.map(it.name)))
 	}
 	c.advance()
@@ -260,7 +260,7 @@ fn (mut c Compiler) call(nt Token) int {
 		return base
 	}
 	if id >= 0 && argc != builtins[id].arity {
-		c.add_err(nt, .e_arity, '${name} ${builtins[id].arity} argüman alır, ${argc} verildi', '')
+		c.add_err(nt, .e_arity, fill(msg_arity, 'ad', name, 'beklenen', builtins[id].arity.str(), 'verilen', argc.str()), '')
 	}
 	c.free_reg = base + 1
 	c.emit_abc(.call_builtin, base, if id < 0 { 0 } else { id }, argc, nt)

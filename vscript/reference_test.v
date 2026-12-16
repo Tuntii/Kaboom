@@ -76,3 +76,131 @@ fn test_doc_examples_compile() {
 	}
 	assert n >= 2, 'docs/vscript.md örnek bulunamadı'
 }
+
+// ---- B7: mesaj şablonları tek kaynak ----
+
+// '{ad}' yer tutucularını '*' sayarak mesajın şablona uyup uymadığına bakar.
+fn tmpl_matches(tmpl string, msg string) bool {
+	mut parts := []string{}
+	mut rest := tmpl
+	for {
+		i := rest.index('{') or { break }
+		j := rest.index('}') or { break }
+		parts << rest[..i]
+		rest = rest[j + 1..]
+	}
+	parts << rest
+	if !msg.starts_with(parts[0]) || !msg.ends_with(parts.last()) {
+		return false
+	}
+	mut at := parts[0].len
+	for p in parts[1..] {
+		k := msg.index_after(p, at + 1) or { return false } // yer tutucu boş kalamaz
+		at = k + p.len
+	}
+	return true
+}
+
+// Derleyicideki her add_err/syntax çağrısı errors.v'deki bir şablonu kullanmalı (msg_ sabiti).
+fn test_every_diagnostic_call_uses_declared_template() {
+	dir := os.dir(@FILE)
+	errs_src := os.read_file(os.join_path(dir, 'errors.v')) or { panic(err) }
+	mut names := []string{}
+	for l in errs_src.split_into_lines() {
+		if l.starts_with('const msg_') {
+			names << l.all_after('const ').all_before(' ')
+		}
+	}
+	assert names.len == compile_msgs.len, 'errors.v msg_ sabitleri ile compile_msgs uyuşmuyor'
+	mut used := map[string]bool{}
+	mut calls := 0
+	for f in ['compiler.v', 'expr.v', 'stmt.v'] {
+		src := os.read_file(os.join_path(dir, f)) or { panic(err) }
+		for key in ['.add_err(', '.syntax('] {
+			mut from := 0
+			for {
+				i := src.index_after(key, from) or { break }
+				mut depth := 1
+				mut k := i + key.len
+				for k < src.len && depth > 0 {
+					match src[k] {
+						`(` { depth++ }
+						`)` { depth-- }
+						else {}
+					}
+					k++
+				}
+				call := src[i..k]
+				if call == ".add_err(t, code, msg, '')" {
+					from = k // syntax() içindeki aktarım; mesaj çağıranda denetlenir
+					continue
+				}
+				assert call.contains('msg_') || call.contains('error_message('), '${f}: şablonsuz tanı mesajı: ${call}'
+				for n in names {
+					if call.contains(n) {
+						used[n] = true
+					}
+				}
+				calls++
+				from = k
+			}
+		}
+	}
+	lex_src := os.read_file(os.join_path(dir, 'lexer.v')) or { panic(err) }
+	for n in names {
+		if lex_src.contains(n) {
+			used[n] = true
+		}
+	}
+	assert calls > 20
+	for n in names {
+		assert used[n], 'bildirilmiş ama kullanılmayan şablon: ${n}'
+	}
+}
+
+// Gerçek derleyici çıktısı, kodunun bildirilmiş şablonlarından birine uymalı.
+fn test_emitted_messages_match_templates() {
+	reg := ecs.core_registry() or { panic(err) }
+	srcs := [
+		'@event on_tick(e) {\n    x := \n}',
+		'@event on_tick(e) {\n    x := 1 2\n}',
+		'@event on_tick(e) {\n    x := 99999999999999999999.5.5\n}',
+		'@event x(e) {\n}',
+		'e',
+		'',
+		'@event on_tick(e) {\n    1 + 2\n}',
+		'@event on_tick(e) {\n    x := "a"\n}',
+		'@event on_tick(e) {\n    x := /* a\n}',
+		'@event on_tick(e) {\n    x := é\n}',
+		'@event on_tick(e) {\n    x := $\n}',
+		'@event on_tick(e) {\n    log(e.Nope.x)\n}',
+		'@event on_tick(e) {\n    log(e.Transform.zz)\n}',
+		'@event on_tick(e) {\n    e.Transform.prev_x = 1\n}',
+		'@event on_tick(e) {\n    nope(1)\n}',
+		'@event on_tick(e) {\n    log(1, 2)\n}',
+		'@event on_tick(e) {\n    log(zz)\n}',
+		'@event on_tick(e) {\n    zz = 1\n}',
+		'@event on_tick(e) {\n    e := 1\n}',
+		'@event on_tik(e) {\n}',
+		'@event on_collision(a) {\n}',
+		'@event on_tick(e) with Body, Body {\n}',
+		'@event on_tick(e) {\n    break\n}',
+		'@event on_tick(e) {\n    if true {\n        log(1)\n    }\n    ' + '('.repeat(300) + '1' + ')'.repeat(300) + '\n}',
+		'@event on_tick(e) {\n' + '    if true {\n'.repeat(300),
+	]
+	mut seen := map[string]bool{}
+	for src in srcs {
+		for er in compile('t', src, &reg).errors {
+			ok := compile_msgs.any(it.code == er.code && tmpl_matches(it.tmpl, er.message))
+			assert ok, 'mesaj bildirilmiş şablona uymuyor: ${er.code} "${er.message}"'
+			seen[er.message] = true
+		}
+	}
+	assert seen.len >= 15
+}
+
+fn test_fill_and_tmpl_matches() {
+	assert fill('{a} ve {b}', 'a', '1', 'b', '2') == '1 ve 2'
+	assert tmpl_matches('{ad} zaten var', 'x zaten var')
+	assert !tmpl_matches('{ad} zaten var', 'x yok')
+}

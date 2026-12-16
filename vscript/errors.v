@@ -49,3 +49,93 @@ pub:
 	chunk  ?Chunk
 	errors []CompileError
 }
+
+// ---- Derleyici mesaj şablonları (B7) ----
+// Derleyicinin ürettiği her mesaj buradaki bir şablondur; {ad} gibi yer tutucular fill() ile
+// doldurulur. reference.v hata satırlarını compile_msgs'ten üretir, reference_test.v çağrı
+// yerlerinin yalnız bu sabitleri kullandığını denetler.
+
+// E_SYNTAX
+const msg_expect = '{ne} bekleniyor, {bulunan} bulundu'
+const msg_expr_expected = 'ifade bekleniyor, {bulunan} bulundu'
+const msg_stmt_end = 'deyim sonu bekleniyor, {bulunan} bulundu'
+const msg_bad_number = 'geçersiz sayı {bulunan}'
+const msg_unknown_block = "bilinmeyen blok {ad}; M6a'da yalnız @event var"
+const msg_top_level = 'üst düzeyde yalnız @event bloğu olabilir'
+const msg_empty_script = 'betik boş: en az bir @event bekleniyor'
+const msg_expr_stmt = 'ifade deyim olarak kullanılamaz; atama ya da yerleşik çağrı bekleniyor'
+// E_BAD_TOKEN
+const msg_bad_char = "beklenmeyen karakter '{karakter}'"
+const msg_string_unsupported = 'string desteklenmiyor'
+const msg_unclosed_comment = 'kapanmamış blok yorumu'
+const msg_non_ascii = 'ASCII olmayan karakter'
+const msg_bad_token = 'geçersiz token'
+// anlam hataları
+const msg_unknown_component = "bilinmeyen bileşen '{ad}'"
+const msg_unknown_field = "'{bileşen}' bileşeninde '{alan}' alanı yok"
+const msg_readonly = "'{bileşen}.{alan}' salt okunur"
+const msg_unknown_builtin = "bilinmeyen yerleşik '{ad}'"
+const msg_arity = '{ad} {beklenen} argüman alır, {verilen} verildi'
+const msg_undeclared = "'{ad}' tanımlı değil"
+const msg_undeclared_assign = "'{ad}' tanımlı değil; ilk atama için ':=' kullanın"
+const msg_shadow = "'{ad}' zaten tanımlı; başka ad seçin ya da '=' kullanın"
+const msg_unknown_event = "bilinmeyen olay '{ad}'"
+const msg_event_params = '{olay} {beklenen} parametre alır, {verilen} verildi'
+const msg_dup_with = "'{ad}' bileşeni 'with' listesinde zaten var"
+const msg_outside_loop = '{anahtar} döngü dışında'
+const msg_too_many_locals = 'kayıtçı sınırı aşıldı (256); yerelleri ya da iç içe ifadeleri azaltın'
+const msg_too_many_consts = 'sabit tablosu sınırı aşıldı (65536)'
+const msg_too_many_fields = 'alan tablosu sınırı aşıldı (256 farklı alan)'
+const msg_jump_too_far = 'atlama çok uzun (en çok 32768 buyruk); bloğu küçültün'
+const msg_loop_too_long = 'döngü gövdesi çok uzun (en çok 32767 buyruk)'
+const msg_block_too_deep = 'blok iç içeliği sınırı aşıldı ({sinir})'
+const msg_expr_too_deep = 'ifade iç içeliği sınırı aşıldı ({sinir})'
+
+struct MsgTmpl {
+	code ErrCode
+	tmpl string
+}
+
+const compile_msgs = [
+	MsgTmpl{.e_syntax, msg_expect},
+	MsgTmpl{.e_syntax, msg_expr_expected},
+	MsgTmpl{.e_syntax, msg_stmt_end},
+	MsgTmpl{.e_syntax, msg_bad_number},
+	MsgTmpl{.e_syntax, msg_unknown_block},
+	MsgTmpl{.e_syntax, msg_top_level},
+	MsgTmpl{.e_syntax, msg_empty_script},
+	MsgTmpl{.e_syntax, msg_expr_stmt},
+	MsgTmpl{.e_bad_token, msg_bad_char},
+	MsgTmpl{.e_bad_token, msg_string_unsupported},
+	MsgTmpl{.e_bad_token, msg_unclosed_comment},
+	MsgTmpl{.e_bad_token, msg_non_ascii},
+	MsgTmpl{.e_bad_token, msg_bad_token},
+	MsgTmpl{.e_unknown_component, msg_unknown_component},
+	MsgTmpl{.e_unknown_field, msg_unknown_field},
+	MsgTmpl{.e_readonly, msg_readonly},
+	MsgTmpl{.e_unknown_builtin, msg_unknown_builtin},
+	MsgTmpl{.e_arity, msg_arity},
+	MsgTmpl{.e_undeclared, msg_undeclared},
+	MsgTmpl{.e_undeclared, msg_undeclared_assign},
+	MsgTmpl{.e_shadow, msg_shadow},
+	MsgTmpl{.e_bad_event, msg_unknown_event},
+	MsgTmpl{.e_bad_event, msg_event_params},
+	MsgTmpl{.e_bad_event, msg_dup_with},
+	MsgTmpl{.e_outside_loop, msg_outside_loop},
+	MsgTmpl{.e_too_many_locals, msg_too_many_locals},
+	MsgTmpl{.e_too_many_consts, msg_too_many_consts},
+	MsgTmpl{.e_too_many_fields, msg_too_many_fields},
+	MsgTmpl{.e_jump_too_far, msg_jump_too_far},
+	MsgTmpl{.e_jump_too_far, msg_loop_too_long},
+	MsgTmpl{.e_too_deep, msg_block_too_deep},
+	MsgTmpl{.e_too_deep, msg_expr_too_deep},
+]
+
+// fill('{a} ve {b}', 'a', '1', 'b', '2') = '1 ve 2'; kv anahtar/değer çiftleridir.
+fn fill(tmpl string, kv ...string) string {
+	mut s := tmpl
+	for i := 0; i + 1 < kv.len; i += 2 {
+		s = s.replace('{${kv[i]}}', kv[i + 1])
+	}
+	return s
+}

@@ -24,7 +24,7 @@ pub:
 pub struct ErrDoc {
 pub:
 	code     ErrCode
-	template string // {ad} gibi yer tutucular; hata mesajının biçimi
+	template string // yalnız çalışma zamanı kodları; derleme kodlarının şablonları errors.v compile_msgs'ten gelir
 	desc     string
 }
 
@@ -130,90 +130,74 @@ pub const builtin_docs = [
 		name: 'log'
 		args: ['değer']
 		ret:  'nil'
-		desc: 'Değeri (ve satırı) VM log tamponuna yazar; ajan için. Tampon doluysa kayıt atılır ve sayılır, hata değildir.'
+		desc: 'Değeri (ve satırı) VM log tamponuna yazar; ajan için. Tampon doluysa kayıt atılır ve sayılır, hata değildir. Handler çalışma zamanı hatasıyla biterse alan yazmaları geri alınır ama o ana kadar yazılan log kayıtları kalır (tanı için en çok gerektiği an budur).'
 	},
 ]
 
 pub const error_docs = [
 	ErrDoc{
 		code:     .e_syntax
-		template: '... bekleniyor, {bulunan} bulundu'
 		desc:     'Dilbilgisine uymayan yapı. Derleyici deyim sonuna kadar atlar; o aralıktaki ek hatalar bastırılır.'
 	},
 	ErrDoc{
 		code:     .e_bad_token
-		template: "beklenmeyen karakter '{karakter}'"
 		desc:     'Sözcük hatası. M6a\'da string literal yok; `"` burada reddedilir.'
 	},
 	ErrDoc{
 		code:     .e_unknown_component
-		template: "bilinmeyen bileşen '{ad}'"
 		desc:     'Kayıtlı olmayan bileşen adı (`with` listesi ya da `e.Bileşen`). `hint` en yakın adı önerir.'
 	},
 	ErrDoc{
 		code:     .e_unknown_field
-		template: "'{bileşen}' bileşeninde '{alan}' alanı yok"
 		desc:     'Bileşen şemasında olmayan alan. `hint` en yakın adı önerir.'
 	},
 	ErrDoc{
 		code:     .e_readonly
-		template: "'{bileşen}.{alan}' salt okunur"
 		desc:     'Şemada salt okunur işaretli alana atama.'
 	},
 	ErrDoc{
 		code:     .e_unknown_builtin
-		template: "bilinmeyen yerleşik '{ad}'"
 		desc:     'Yerleşik listesinde olmayan çağrı. `hint` en yakın adı önerir.'
 	},
 	ErrDoc{
 		code:     .e_arity
-		template: '{ad} {beklenen} argüman alır, {verilen} verildi'
 		desc:     'Yerleşik çağrısının argüman sayısı yanlış.'
 	},
 	ErrDoc{
 		code:     .e_undeclared
-		template: "'{ad}' tanımlı değil"
 		desc:     'Tanımlanmamış yerel. İlk atama `:=` ile yapılır; yazım hatası da olabilir.'
 	},
 	ErrDoc{
 		code:     .e_shadow
-		template: "'{ad}' zaten tanımlı"
 		desc:     'Görünür bir yerel ya da parametreyle aynı adda `:=` tanımı (iç bloklarda da gölgeleme yasak). `=` ile atayın ya da başka ad seçin.'
 	},
 	ErrDoc{
 		code:     .e_bad_event
-		template: "bilinmeyen olay '{ad}' ya da '{olay} {beklenen} parametre alır, {verilen} verildi'"
-		desc:     'Olay adı yanlış ya da parametre sayısı olaya uymuyor.'
+		desc:     'Olay adı yanlış, parametre sayısı olaya uymuyor ya da aynı bileşen `with` listesinde iki kez geçiyor (hata ikinci yazımda görünür).'
 	},
 	ErrDoc{
 		code:     .e_outside_loop
-		template: '{anahtar} döngü dışında'
 		desc:     '`break` ve `continue` yalnız `for` içinde geçerlidir.'
 	},
 	ErrDoc{
 		code:     .e_too_many_locals
-		template: 'kayıtçı sınırı aşıldı (256)'
 		desc:     'Bir handler içinde yerel ve geçici sayısı 256\'yı aştı. Yerelleri ya da iç içe ifadeleri azaltın.'
 	},
 	ErrDoc{
 		code:     .e_too_many_consts
-		template: 'sabit tablosu sınırı aşıldı (65536)'
 		desc:     'Bir chunk 65536 sabitten fazla sabit kullanamaz.'
 	},
 	ErrDoc{
 		code:     .e_too_many_fields
-		template: 'alan tablosu sınırı aşıldı (256 farklı alan)'
 		desc:     'Bir chunk 256 farklı (bileşen, alan) çiftinden fazla kullanamaz.'
 	},
 	ErrDoc{
 		code:     .e_jump_too_far
-		template: 'atlama çok uzun; bloğu küçültün'
 		desc:     'Atlama ofseti 16 bit sBx\'e sığmadı (ileri en çok 32768, geri en çok 32767 buyruk).'
 	},
 	ErrDoc{
 		code:     .e_too_deep
-		template: 'iç içe derinlik sınırı aşıldı (256)'
-		desc:     'İfade ya da blok iç içeliği 256\'yı aştı.'
+		desc:     'İfade iç içeliği ve blok iç içeliği ayrı sayaçlarla sınırlıdır; her biri 256\'yı aşamaz.'
 	},
 	ErrDoc{
 		code:     .e_type
@@ -359,7 +343,7 @@ pub const stmt_docs = [
 	StmtDoc{'for i in a .. b { }', 'a dahil, b hariç aralık döngüsü.'},
 	StmtDoc{'break / continue', 'En içteki döngüden çıkar / sonraki turu başlatır.'},
 	StmtDoc{'return', 'Handler\'dan döner.'},
-	StmtDoc{'yerleşik(...)', 'Yerleşik çağrısı; yalnız ifade olarak anlamlıdır (atama ya da çağrı).'},
+	StmtDoc{'yerleşik(...)', 'Yerleşik çağrısı deyim olarak yazılabilir; deyim olarak yalnız yerleşik çağrı ve alan ataması geçerlidir, başka ifade E_SYNTAX verir.'},
 ]
 
 // Öncelik sırası expr.v'deki infix_bp ve unary_bp ile aynıdır (düşük → yüksek).
@@ -370,13 +354,15 @@ pub const expr_docs = [
 	ExprDoc{'4', 'a < b, a <= b, a > b, a >= b', 'Karşılaştırma; sonuç bool. Yalnız sayılar (f64 ile i32 sayısal karşılaştırılır).'},
 	ExprDoc{'5', 'a + b, a - b', 'Toplama, çıkarma.'},
 	ExprDoc{'6', 'a * b, a / b, a % b', 'Çarpma, bölme, kalan. İki i32 i32 kalır (32 bit sarar; sıfıra bölme hatadır); herhangi bir f64 işlenen sonucu f64 yapar.'},
-	ExprDoc{'7', '-a, !a', 'Tekli eksi ve değil; işleneni `*` ve `/`ten sıkı bağlanır.'},
+	ExprDoc{'7', '-a, !a', 'Tekli eksi ve değil; işleneni `*`, `/` ve `%`den sıkı bağlanır.'},
 	ExprDoc{'8', 'e.Bileşen.alan', 'Alan erişimi; en sıkı bağlanır.'},
 	ExprDoc{'-', 'sayı', 'Sayı literali (f64).'},
 	ExprDoc{'-', 'true, false', 'Bool literali.'},
 	ExprDoc{'-', 'nil', 'Nil literali.'},
 	ExprDoc{'-', '(a + b)', 'Parantez; öncelik sınırı değiştirir.'},
+	ExprDoc{'-', 'x', 'Yerel değişken ya da olay parametresi; tanımlı değilse E_UNDECLARED.'},
 	ExprDoc{'-', 'yerleşik(...)', 'Yerleşik çağrısı; değer döner.'},
+	ExprDoc{'-', 'satır sonu', 'Satır kuralı: ikili işleç (ve `.`) ifadeyi sürdürmek için önceki ifadeyle aynı satırda olmalıdır; satırın başındaki işleç ifadeyi bitirir ve yeni deyim olarak okunur (`+ b` E_SYNTAX, `- b` ifade deyim olamayacağı için E_SYNTAX verir).'},
 ]
 
 pub const type_docs = [
@@ -399,7 +385,11 @@ fn builtin_doc(name string) ?BuiltinDoc {
 }
 
 fn err_doc_line(d ErrDoc) string {
-	return '| `${d.code.name()}` | `${d.template}` | ${d.desc} |\n'
+	mut ts := compile_msgs.filter(it.code == d.code).map('`${it.tmpl}`')
+	if ts.len == 0 {
+		ts << '`${d.template}`'
+	}
+	return '| `${d.code.name()}` | ${ts.join('<br>')} | ${d.desc} |\n'
 }
 
 // docs/vscript.md içindeki işaretli bölümün tam içeriği (başta ve sonda yeni satır dahil).

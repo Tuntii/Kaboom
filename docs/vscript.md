@@ -100,7 +100,7 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `for i in a .. b { }` | a dahil, b hariç aralık döngüsü. |
 | `break / continue` | En içteki döngüden çıkar / sonraki turu başlatır. |
 | `return` | Handler'dan döner. |
-| `yerleşik(...)` | Yerleşik çağrısı; yalnız ifade olarak anlamlıdır (atama ya da çağrı). |
+| `yerleşik(...)` | Yerleşik çağrısı deyim olarak yazılabilir; deyim olarak yalnız yerleşik çağrı ve alan ataması geçerlidir, başka ifade E_SYNTAX verir. |
 
 ### İfadeler ve öncelik
 
@@ -112,13 +112,15 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | 4 | `a < b, a <= b, a > b, a >= b` | Karşılaştırma; sonuç bool. Yalnız sayılar (f64 ile i32 sayısal karşılaştırılır). |
 | 5 | `a + b, a - b` | Toplama, çıkarma. |
 | 6 | `a * b, a / b, a % b` | Çarpma, bölme, kalan. İki i32 i32 kalır (32 bit sarar; sıfıra bölme hatadır); herhangi bir f64 işlenen sonucu f64 yapar. |
-| 7 | `-a, !a` | Tekli eksi ve değil; işleneni `*` ve `/`ten sıkı bağlanır. |
+| 7 | `-a, !a` | Tekli eksi ve değil; işleneni `*`, `/` ve `%`den sıkı bağlanır. |
 | 8 | `e.Bileşen.alan` | Alan erişimi; en sıkı bağlanır. |
 | - | `sayı` | Sayı literali (f64). |
 | - | `true, false` | Bool literali. |
 | - | `nil` | Nil literali. |
 | - | `(a + b)` | Parantez; öncelik sınırı değiştirir. |
+| - | `x` | Yerel değişken ya da olay parametresi; tanımlı değilse E_UNDECLARED. |
 | - | `yerleşik(...)` | Yerleşik çağrısı; değer döner. |
+| - | `satır sonu` | Satır kuralı: ikili işleç (ve `.`) ifadeyi sürdürmek için önceki ifadeyle aynı satırda olmalıdır; satırın başındaki işleç ifadeyi bitirir ve yeni deyim olarak okunur (`+ b` E_SYNTAX, `- b` ifade deyim olamayacağı için E_SYNTAX verir). |
 
 ### Tipler
 
@@ -148,28 +150,28 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | 9 | `add` | varlık, bileşen | nil | Varlığa bileşen ekler (komut). |
 | 10 | `remove` | varlık, bileşen | nil | Varlıktan bileşeni çıkarır (komut). |
 | 11 | `has` | varlık, bileşen | bool | Varlığın bileşeni var mı; tick başındaki duruma göre. |
-| 12 | `log` | değer | nil | Değeri (ve satırı) VM log tamponuna yazar; ajan için. Tampon doluysa kayıt atılır ve sayılır, hata değildir. |
+| 12 | `log` | değer | nil | Değeri (ve satırı) VM log tamponuna yazar; ajan için. Tampon doluysa kayıt atılır ve sayılır, hata değildir. Handler çalışma zamanı hatasıyla biterse alan yazmaları geri alınır ama o ana kadar yazılan log kayıtları kalır (tanı için en çok gerektiği an budur). |
 
 ### Hata kodları
 
 | Kod | Mesaj şablonu | Açıklama |
 |---|---|---|
-| `E_SYNTAX` | `... bekleniyor, {bulunan} bulundu` | Dilbilgisine uymayan yapı. Derleyici deyim sonuna kadar atlar; o aralıktaki ek hatalar bastırılır. |
-| `E_BAD_TOKEN` | `beklenmeyen karakter '{karakter}'` | Sözcük hatası. M6a'da string literal yok; `"` burada reddedilir. |
+| `E_SYNTAX` | `{ne} bekleniyor, {bulunan} bulundu`<br>`ifade bekleniyor, {bulunan} bulundu`<br>`deyim sonu bekleniyor, {bulunan} bulundu`<br>`geçersiz sayı {bulunan}`<br>`bilinmeyen blok {ad}; M6a'da yalnız @event var`<br>`üst düzeyde yalnız @event bloğu olabilir`<br>`betik boş: en az bir @event bekleniyor`<br>`ifade deyim olarak kullanılamaz; atama ya da yerleşik çağrı bekleniyor` | Dilbilgisine uymayan yapı. Derleyici deyim sonuna kadar atlar; o aralıktaki ek hatalar bastırılır. |
+| `E_BAD_TOKEN` | `beklenmeyen karakter '{karakter}'`<br>`string desteklenmiyor`<br>`kapanmamış blok yorumu`<br>`ASCII olmayan karakter`<br>`geçersiz token` | Sözcük hatası. M6a'da string literal yok; `"` burada reddedilir. |
 | `E_UNKNOWN_COMPONENT` | `bilinmeyen bileşen '{ad}'` | Kayıtlı olmayan bileşen adı (`with` listesi ya da `e.Bileşen`). `hint` en yakın adı önerir. |
 | `E_UNKNOWN_FIELD` | `'{bileşen}' bileşeninde '{alan}' alanı yok` | Bileşen şemasında olmayan alan. `hint` en yakın adı önerir. |
 | `E_READONLY` | `'{bileşen}.{alan}' salt okunur` | Şemada salt okunur işaretli alana atama. |
 | `E_UNKNOWN_BUILTIN` | `bilinmeyen yerleşik '{ad}'` | Yerleşik listesinde olmayan çağrı. `hint` en yakın adı önerir. |
 | `E_ARITY` | `{ad} {beklenen} argüman alır, {verilen} verildi` | Yerleşik çağrısının argüman sayısı yanlış. |
-| `E_UNDECLARED` | `'{ad}' tanımlı değil` | Tanımlanmamış yerel. İlk atama `:=` ile yapılır; yazım hatası da olabilir. |
-| `E_SHADOW` | `'{ad}' zaten tanımlı` | Görünür bir yerel ya da parametreyle aynı adda `:=` tanımı (iç bloklarda da gölgeleme yasak). `=` ile atayın ya da başka ad seçin. |
-| `E_BAD_EVENT` | `bilinmeyen olay '{ad}' ya da '{olay} {beklenen} parametre alır, {verilen} verildi'` | Olay adı yanlış ya da parametre sayısı olaya uymuyor. |
+| `E_UNDECLARED` | `'{ad}' tanımlı değil`<br>`'{ad}' tanımlı değil; ilk atama için ':=' kullanın` | Tanımlanmamış yerel. İlk atama `:=` ile yapılır; yazım hatası da olabilir. |
+| `E_SHADOW` | `'{ad}' zaten tanımlı; başka ad seçin ya da '=' kullanın` | Görünür bir yerel ya da parametreyle aynı adda `:=` tanımı (iç bloklarda da gölgeleme yasak). `=` ile atayın ya da başka ad seçin. |
+| `E_BAD_EVENT` | `bilinmeyen olay '{ad}'`<br>`{olay} {beklenen} parametre alır, {verilen} verildi`<br>`'{ad}' bileşeni 'with' listesinde zaten var` | Olay adı yanlış, parametre sayısı olaya uymuyor ya da aynı bileşen `with` listesinde iki kez geçiyor (hata ikinci yazımda görünür). |
 | `E_OUTSIDE_LOOP` | `{anahtar} döngü dışında` | `break` ve `continue` yalnız `for` içinde geçerlidir. |
-| `E_TOO_MANY_LOCALS` | `kayıtçı sınırı aşıldı (256)` | Bir handler içinde yerel ve geçici sayısı 256'yı aştı. Yerelleri ya da iç içe ifadeleri azaltın. |
+| `E_TOO_MANY_LOCALS` | `kayıtçı sınırı aşıldı (256); yerelleri ya da iç içe ifadeleri azaltın` | Bir handler içinde yerel ve geçici sayısı 256'yı aştı. Yerelleri ya da iç içe ifadeleri azaltın. |
 | `E_TOO_MANY_CONSTS` | `sabit tablosu sınırı aşıldı (65536)` | Bir chunk 65536 sabitten fazla sabit kullanamaz. |
 | `E_TOO_MANY_FIELDS` | `alan tablosu sınırı aşıldı (256 farklı alan)` | Bir chunk 256 farklı (bileşen, alan) çiftinden fazla kullanamaz. |
-| `E_JUMP_TOO_FAR` | `atlama çok uzun; bloğu küçültün` | Atlama ofseti 16 bit sBx'e sığmadı (ileri en çok 32768, geri en çok 32767 buyruk). |
-| `E_TOO_DEEP` | `iç içe derinlik sınırı aşıldı (256)` | İfade ya da blok iç içeliği 256'yı aştı. |
+| `E_JUMP_TOO_FAR` | `atlama çok uzun (en çok 32768 buyruk); bloğu küçültün`<br>`döngü gövdesi çok uzun (en çok 32767 buyruk)` | Atlama ofseti 16 bit sBx'e sığmadı (ileri en çok 32768, geri en çok 32767 buyruk). |
+| `E_TOO_DEEP` | `blok iç içeliği sınırı aşıldı ({sinir})`<br>`ifade iç içeliği sınırı aşıldı ({sinir})` | İfade iç içeliği ve blok iç içeliği ayrı sayaçlarla sınırlıdır; her biri 256'yı aşamaz. |
 | `E_TYPE` | `işlenen tipi uygun değil` | Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı). |
 | `E_DIV_ZERO` | `sıfıra bölme` | Çalışma zamanı. Yalnız iki i32 işlenenle `/` ve `%`; f64 bölme IEEE kurallarıyla çalışır. |
 | `E_MISSING_COMPONENT` | `varlıkta bileşen yok` | Çalışma zamanı. Okunan ya da yazılan alanın bileşeni varlıkta yok. |

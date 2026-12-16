@@ -76,14 +76,14 @@ pub fn (l &Lexer) text(t Token) string {
 // Hata tokenının nedeni; mesaj tokenın ilk baytından türetilir (Token'a alan eklemeden).
 pub fn (l &Lexer) error_message(t Token) string {
 	if t.len == 0 || t.start >= u32(l.src.len) {
-		return 'geçersiz token'
+		return msg_bad_token
 	}
 	c := l.src[t.start]
 	return match true {
-		c == `"` { 'string desteklenmiyor' }
-		c == `/` { 'kapanmamış blok yorumu' }
-		c >= 0x80 { 'ASCII olmayan karakter' }
-		else { "beklenmeyen karakter '${rune(c)}'" }
+		c == `"` { msg_string_unsupported }
+		c == `/` { msg_unclosed_comment }
+		c >= 0x80 { msg_non_ascii }
+		else { fill(msg_bad_char, 'karakter', rune(c).str()) }
 	}
 }
 

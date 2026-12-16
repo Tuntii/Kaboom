@@ -6,7 +6,7 @@ fn (mut c Compiler) decl() {
 	at := c.cur
 	c.advance()
 	if c.lex.text(at) != '@event' {
-		c.syntax(at, .e_syntax, "bilinmeyen blok ${c.lex.text(at)}; M6a'da yalnız @event var")
+		c.syntax(at, .e_syntax, fill(msg_unknown_block, 'ad', c.lex.text(at)))
 		return
 	}
 	nt := c.cur
@@ -27,7 +27,7 @@ fn (mut c Compiler) decl() {
 		}
 		else {
 			nparams = -1
-			c.add_err(nt, .e_bad_event, "bilinmeyen olay '${ev_name}'", nearest(ev_name,
+			c.add_err(nt, .e_bad_event, fill(msg_unknown_event, 'ad', ev_name), nearest(ev_name,
 				event_names))
 		}
 	}
@@ -57,8 +57,8 @@ fn (mut c Compiler) decl() {
 		return
 	}
 	if nparams >= 0 && c.locals.len != nparams {
-		c.add_err(nt, .e_bad_event,
-			'${ev_name} ${nparams} parametre alır, ${c.locals.len} verildi', '')
+		c.add_err(nt, .e_bad_event, fill(msg_event_params, 'olay', ev_name, 'beklenen', nparams.str(),
+			'verilen', c.locals.len.str()), '')
 	}
 	mut with := []u16{}
 	if c.cur.kind == .kw_with {
@@ -69,7 +69,11 @@ fn (mut c Compiler) decl() {
 				return
 			}
 			if id := c.find_comp(ct) {
-				with << id
+				if id in with {
+					c.add_err(ct, .e_bad_event, fill(msg_dup_with, 'ad', c.lex.text(ct)), '')
+				} else {
+					with << id
+				}
 			}
 			if c.cur.kind != .comma {
 				break
@@ -94,12 +98,12 @@ fn (mut c Compiler) decl() {
 
 // '{' tüketilmiş olarak çağrılır, '}' ile biter.
 fn (mut c Compiler) block() {
-	c.depth++
+	c.block_depth++
 	defer {
-		c.depth--
+		c.block_depth--
 	}
-	if c.depth > max_depth {
-		c.syntax(c.cur, .e_too_deep, 'iç içe derinlik sınırı aşıldı (${max_depth})')
+	if c.block_depth > max_block_depth {
+		c.syntax(c.cur, .e_too_deep, fill(msg_block_too_deep, 'sinir', max_block_depth.str()))
 		return
 	}
 	c.scope++
@@ -132,7 +136,7 @@ fn (mut c Compiler) statement() {
 		.kw_break, .kw_continue {
 			c.advance()
 			if c.loops.len == 0 {
-				c.add_err(t, .e_outside_loop, '${c.lex.text(t)} döngü dışında', '')
+				c.add_err(t, .e_outside_loop, fill(msg_outside_loop, 'anahtar', c.lex.text(t)), '')
 			} else {
 				j := c.emit_jump(.jmp, 0, t)
 				if t.kind == .kw_break {
@@ -160,7 +164,7 @@ fn (mut c Compiler) statement() {
 
 	c.free_reg = c.locals.len
 	if !c.panic_mode && c.cur.kind !in [.rbrace, .eof] && c.cur.line == c.prev.line {
-		c.syntax(c.cur, .e_syntax, 'deyim sonu bekleniyor, ${c.tok_str(c.cur)} bulundu')
+		c.syntax(c.cur, .e_syntax, fill(msg_stmt_end, 'bulunan', c.tok_str(c.cur)))
 	}
 }
 
@@ -169,6 +173,10 @@ fn (mut c Compiler) decl_local() {
 	c.advance()
 	c.advance()
 	c.check_shadow(nt)
+	// yeni yerelin kayıtçısı yoksa hata değişken adında görünür, başlatıcıda değil
+	if c.locals.len >= max_regs {
+		c.syntax(nt, .e_too_many_locals, msg_too_many_locals)
+	}
 	c.to_next(c.expr(0), nt)
 	c.locals << Local{c.lex.text(nt), c.scope}
 }
@@ -180,7 +188,7 @@ fn (mut c Compiler) assign_local() {
 	name := c.lex.text(nt)
 	slot := c.find_local(name)
 	if slot < 0 {
-		c.add_err(nt, .e_undeclared, "'${name}' tanımlı değil; ilk atama için ':=' kullanın", nearest(name,
+		c.add_err(nt, .e_undeclared, fill(msg_undeclared_assign, 'ad', name), nearest(name,
 			c.locals.map(it.name)))
 	}
 	r := c.expr(0)
@@ -205,16 +213,16 @@ fn (mut c Compiler) expr_stmt() {
 			return
 		}
 	}
-	c.syntax(t, .e_syntax,
-		'ifade deyim olarak kullanılamaz; atama ya da yerleşik çağrı bekleniyor')
+	c.syntax(t, .e_syntax, msg_expr_stmt)
 }
 
 // else-if zinciri döngüyle: uzun zincir özyineleme derinliği yaratmasın.
 fn (mut c Compiler) if_stmt(t Token) {
 	mut ends := []int{}
 	for {
+		ct := c.cur
 		r := c.expr(0)
-		j := c.emit_jump(.test, r, t)
+		j := c.emit_jump(.test, r, ct)
 		c.release(r)
 		if !c.expect(.lbrace, "'{'") {
 			return
@@ -247,8 +255,9 @@ fn (mut c Compiler) for_stmt(t Token) {
 		return
 	}
 	start := c.ch.code.len
+	ct := c.cur
 	r := c.expr(0)
-	j := c.emit_jump(.test, r, t)
+	j := c.emit_jump(.test, r, ct)
 	c.release(r)
 	if !c.expect(.lbrace, "'{'") {
 		return

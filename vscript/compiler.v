@@ -72,8 +72,9 @@ pub const builtins = [
 
 const event_names = ['on_tick', 'on_spawn', 'on_collision']
 const max_regs = 256
-// İç içe ifade/blok sınırı: derin özyineleme yığını taşırmasın.
-const max_depth = 256
+// İç içe blok ve ifade sınırları (ayrı sayaçlar): derin özyineleme yığını taşırmasın.
+const max_block_depth = 256
+const max_expr_depth = 256
 // Tekli operatörün işleneni: yalnız '.' ondan sıkı bağlar.
 const unary_bp = 6
 
@@ -105,7 +106,8 @@ mut:
 	free_reg   int
 	max_reg    int
 	loops      []Loop
-	depth      int
+	block_depth int
+	expr_depth  int
 	assigned   bool
 	kmap       map[u64]int
 }
@@ -126,7 +128,7 @@ pub fn compile(name string, src string, reg &ecs.Registry) CompileResult {
 		if c.cur.kind == .at_ident {
 			c.decl()
 		} else {
-			c.syntax(c.cur, .e_syntax, 'üst düzeyde yalnız @event bloğu olabilir')
+			c.syntax(c.cur, .e_syntax, msg_top_level)
 		}
 		if c.panic_mode {
 			for c.cur.kind !in [.at_ident, .eof] {
@@ -136,7 +138,7 @@ pub fn compile(name string, src string, reg &ecs.Registry) CompileResult {
 		}
 	}
 	if c.errors.len == 0 && c.ch.handlers.len == 0 {
-		c.syntax(c.cur, .e_syntax, 'betik boş: en az bir @event bekleniyor')
+		c.syntax(c.cur, .e_syntax, msg_empty_script)
 	}
 	if c.errors.len > 0 {
 		return CompileResult{
@@ -199,7 +201,7 @@ fn (mut c Compiler) expect(k TokKind, what string) bool {
 		c.advance()
 		return true
 	}
-	c.syntax(c.cur, .e_syntax, '${what} bekleniyor, ${c.tok_str(c.cur)} bulundu')
+	c.syntax(c.cur, .e_syntax, fill(msg_expect, 'ne', what, 'bulunan', c.tok_str(c.cur)))
 	return false
 }
 
@@ -262,8 +264,7 @@ fn (mut c Compiler) emit_jump(op Opcode, a int, t Token) int {
 fn (mut c Compiler) patch(at int, target int, t Token) {
 	off := target - (at + 1)
 	if !fits_sbx(off) {
-		c.add_err(t, .e_jump_too_far,
-			'atlama çok uzun (en çok 32768 buyruk); bloğu küçültün', '')
+		c.add_err(t, .e_jump_too_far, msg_jump_too_far, '')
 		return
 	}
 	i := c.ch.code[at]
@@ -273,7 +274,7 @@ fn (mut c Compiler) patch(at int, target int, t Token) {
 fn (mut c Compiler) emit_loop(start int, t Token) {
 	off := start - (c.ch.code.len + 1)
 	if !fits_sbx(off) {
-		c.add_err(t, .e_jump_too_far, 'döngü gövdesi çok uzun (en çok 32767 buyruk)', '')
+		c.add_err(t, .e_jump_too_far, msg_loop_too_long, '')
 		return
 	}
 	c.emit(encode_asbx(.jmp, 0, off), t)
@@ -281,8 +282,7 @@ fn (mut c Compiler) emit_loop(start int, t Token) {
 
 fn (mut c Compiler) alloc() int {
 	if c.free_reg >= max_regs {
-		c.syntax(c.prev, .e_too_many_locals,
-			'kayıtçı sınırı aşıldı (256); yerelleri ya da iç içe ifadeleri azaltın')
+		c.syntax(c.prev, .e_too_many_locals, msg_too_many_locals)
 		return max_regs - 1
 	}
 	r := c.free_reg
@@ -315,7 +315,7 @@ fn (mut c Compiler) const_idx(v Value, t Token) int {
 		return i
 	}
 	if c.ch.consts.len > 0xFFFF {
-		c.syntax(t, .e_too_many_consts, 'sabit tablosu sınırı aşıldı (65536)')
+		c.syntax(t, .e_too_many_consts, msg_too_many_consts)
 		return 0
 	}
 	c.kmap[u64(v)] = c.ch.consts.len
@@ -338,7 +338,7 @@ fn (mut c Compiler) field_ref(comp u16, field u16, typ ecs.FieldType, t Token) i
 		}
 	}
 	if c.ch.fields.len >= 256 {
-		c.add_err(t, .e_too_many_fields, 'alan tablosu sınırı aşıldı (256 farklı alan)', '')
+		c.add_err(t, .e_too_many_fields, msg_too_many_fields, '')
 		return 0
 	}
 	c.ch.fields << FieldRef{
@@ -360,7 +360,7 @@ fn (mut c Compiler) find_comp(t Token) ?u16 {
 			names << s.name
 		}
 	}
-	c.add_err(t, .e_unknown_component, "bilinmeyen bileşen '${name}'", nearest(name, names))
+	c.add_err(t, .e_unknown_component, fill(msg_unknown_component, 'ad', name), nearest(name, names))
 	return none
 }
 
@@ -376,8 +376,7 @@ fn (c &Compiler) find_local(name string) int {
 fn (mut c Compiler) check_shadow(t Token) {
 	name := c.lex.text(t)
 	if c.find_local(name) >= 0 {
-		c.add_err(t, .e_shadow, "'${name}' zaten tanımlı; başka ad seçin ya da '=' kullanın",
-			'')
+		c.add_err(t, .e_shadow, fill(msg_shadow, 'ad', name), '')
 	}
 }
 
