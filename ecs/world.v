@@ -28,8 +28,8 @@ pub fn World.new(mut parent memory.LinearArena, reg &Registry, capacity u32) ?Wo
 		parent.rewind(m)
 		return none
 	}
-	mut stores := []ComponentStore{cap: int(reg.count())}
-	for id in u16(0) .. reg.count() {
+	mut stores := []ComponentStore{cap: int(reg.static_count())}
+	for id in u16(0) .. reg.static_count() {
 		schema := reg.component(id) or {
 			parent.rewind(m)
 			return none
@@ -56,6 +56,18 @@ fn new_component_store(mut parent memory.LinearArena, fields []FieldSchema, capa
 		types << f.typ
 	}
 	return ComponentStore.new(mut parent, types, capacity)
+}
+
+// Çalışma zamanı tanımlı bileşen için store ekler; id döner. Sığmazsa hata verir ve dizi değişmez.
+pub fn (mut w World) add_store(mut arena memory.LinearArena, fields []FieldType) !u16 {
+	if w.stores.len >= max_components {
+		return error('depo üst sınırı aşıldı: ${max_components}')
+	}
+	store := ComponentStore.new(mut arena, fields, w.capacity()) or {
+		return error('bileşen deposu arenaya sığmadı')
+	}
+	w.stores << store
+	return u16(w.stores.len - 1)
 }
 
 // World'ün V heap'teki bileşen dizisini serbest bırakır (arena belleği region'la birlikte gider).

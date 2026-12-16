@@ -73,6 +73,12 @@ pub fn (mut s ComponentStore) insert(index u32) ?u32 {
 		}
 	}
 	s.count++
+	// 8 baytlık alan entity'dir; varsayılanı 0 (index 0) değil null_entity olmalı.
+	for f in 0 .. s.field_n {
+		if s.sizes[f] == 8 {
+			s.set_raw(row, f, u64(null_entity))
+		}
+	}
 	return row
 }
 

@@ -8,6 +8,9 @@ pub const max_fields = 16
 // Min/max verilmeyen alanlar için f32 aralığı; f32 alanın hiçbir değeri dışarıda kalmaz.
 const default_range = 3.4028234663852886e38
 
+// Betik alanları için sayısal kimlik; register[T] bunu .symbol olarak eşler.
+pub type Symbol = u32
+
 pub enum FieldType as u8 {
 	f32_
 	i32_
@@ -52,6 +55,8 @@ pub:
 	id     u16
 	name   string
 	fields []FieldSchema
+	// define ile çalışma zamanında eklenen bileşen.
+	script bool
 }
 
 pub fn (s &ComponentSchema) field_index(name string) ?u16 {
@@ -63,13 +68,28 @@ pub fn (s &ComponentSchema) field_index(name string) ?u16 {
 	return none
 }
 
-// Setup zamanı kullanılır; bileşenler kayıt sırasıyla id alır.
+// Önce register[T] ile statik bileşenler, sonra define ile betik bileşenleri id alır.
 pub struct Registry {
 mut:
 	comps []ComponentSchema
+	// İlk define'da comps.len değeri; statik bileşenler [0, static_n) aralığındadır.
+	static_n u16
+	defined  bool
+}
+
+// Tip başına varsayılan alan: f32 ve i32 tam aralık, diğerleri 0..0 (aralıksız).
+pub fn default_field(name string, typ FieldType) FieldSchema {
+	return match typ {
+		.f32_ { FieldSchema{name: name, typ: typ, min: -default_range, max: default_range} }
+		.i32_ { FieldSchema{name: name, typ: typ, min: -2147483648, max: 2147483647} }
+		else { FieldSchema{name: name, typ: typ} }
+	}
 }
 
 pub fn (mut r Registry) register[T]() !u16 {
+	if r.defined {
+		return error('statik bileşen tanımdan sonra kaydedilemez: ${T.name}')
+	}
 	if r.comps.len >= max_components {
 		return error('bileşen üst sınırı aşıldı: ${max_components}')
 	}
@@ -80,23 +100,23 @@ pub fn (mut r Registry) register[T]() !u16 {
 	}
 	mut fields := []FieldSchema{}
 	$for f in T.fields {
-		mut fs := FieldSchema{
-			name: f.name
-			min:  -default_range
-			max:  default_range
-		}
+		mut t := FieldType.f32_
 		// EntityID u64 takma adıdır; ayrı bir dal olarak entity tipine eşlenir.
 		$if f.typ is f32 {
-			fs.typ = .f32_
+			t = .f32_
 		} $else $if f.typ is i32 {
-			fs.typ = .i32_
+			t = .i32_
 		} $else $if f.typ is bool {
-			fs.typ = .bool_
+			t = .bool_
 		} $else $if f.typ is EntityID {
-			fs.typ = .entity
+			t = .entity
+		} $else $if f.typ is Symbol {
+			t = .symbol
 		} $else {
 			return error('desteklenmeyen alan tipi: ${name}.${f.name}')
 		}
+		mut fs := default_field(f.name, t)
+		fs.name = f.name
 		// Öznitelik biçimi: `unit: 'm'`; tek kelimelik olan `readonly` gibi bayraktır.
 		// Bilinmeyen anahtar hata verir: yazım hatası (ör. `unt`) sessizce yutulmaz.
 		for attr in f.attrs {
@@ -149,6 +169,98 @@ pub fn (mut r Registry) register[T]() !u16 {
 
 pub fn (r &Registry) count() u16 {
 	return u16(r.comps.len)
+}
+
+pub fn (r &Registry) static_count() u16 {
+	return if r.defined { r.static_n } else { u16(r.comps.len) }
+}
+
+// Çalışma zamanında bileşen tanımlar; hata olursa kayıt değişmez.
+pub fn (mut r Registry) define(name string, fields []FieldSchema) !u16 {
+	if r.comps.len >= max_components {
+		return error('bileşen üst sınırı aşıldı: ${max_components}')
+	}
+	if !is_identifier(name) {
+		return error('geçersiz bileşen adı: "${name}"')
+	}
+	if r.find(name) != none {
+		return error('bileşen zaten kayıtlı: ${name}')
+	}
+	if fields.len == 0 || fields.len > max_fields {
+		return error('alan sayısı 1..${max_fields} olmalı: ${name}')
+	}
+	for i, f in fields {
+		if !is_identifier(f.name) {
+			return error('geçersiz alan adı: ${name}."${f.name}"')
+		}
+		for g in fields[..i] {
+			if g.name == f.name {
+				return error('alan adı tekrarlı: ${name}.${f.name}')
+			}
+		}
+		if f.ranged && f.typ != .f32_ && f.typ != .i32_ {
+			return error('aralık yalnız f32 ve i32 alanda olabilir: ${name}.${f.name}')
+		}
+		if f.min > f.max {
+			return error('min max değerinden büyük: ${name}.${f.name}')
+		}
+	}
+	if !r.defined {
+		r.static_n = u16(r.comps.len)
+		r.defined = true
+	}
+	id := u16(r.comps.len)
+	r.comps << ComponentSchema{
+		id:     id
+		name:   name
+		fields: fields.clone()
+		script: true
+	}
+	return id
+}
+
+// Alanlar dahil tam bağımsız kopya: kopyaya yapılan tanım orijinali değiştirmez.
+pub fn (r &Registry) clone() Registry {
+	mut out := Registry{
+		static_n: r.static_n
+		defined:  r.defined
+	}
+	for c in r.comps {
+		out.comps << ComponentSchema{
+			id:     c.id
+			name:   c.name
+			fields: c.fields.clone()
+			script: c.script
+		}
+	}
+	return out
+}
+
+// Ad, tip, sıra, aralık, birim, açıklama ve salt okunurluk; id ve script karşılaştırılmaz.
+pub fn same_layout(a ComponentSchema, b ComponentSchema) bool {
+	if a.name != b.name || a.fields.len != b.fields.len {
+		return false
+	}
+	for i, fa in a.fields {
+		fb := b.fields[i]
+		if fa.name != fb.name || fa.typ != fb.typ || fa.min != fb.min || fa.max != fb.max || fa.unit != fb.unit || fa.desc != fb.desc || fa.readonly != fb.readonly || fa.ranged != fb.ranged {
+			return false
+		}
+	}
+	return true
+}
+
+fn is_identifier(s string) bool {
+	if s.len == 0 {
+		return false
+	}
+	for i, c in s {
+		ok := (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || c == `_` || (i > 0 && c >= `0` && c <= `9`)
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 pub fn (r &Registry) component(id u16) ?ComponentSchema {

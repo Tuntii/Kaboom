@@ -135,7 +135,8 @@ fn test_insert_zeroes_reused_row() {
 	r2 := s.insert(2)?
 	assert r2 == 1
 	for f in 0 .. s.field_count() {
-		assert s.get_raw(r2, f) == 0
+		want := if s.field_size(f) == 8 { u64(null_entity) } else { u64(0) }
+		assert s.get_raw(r2, f) == want
 	}
 	// Son satirdan bosalan dogrudan yeniden kullanim: 2'yi sil, 3'u ayni satira al.
 	s.set_raw(r2, 0, u64(0xFFFF_FFFF))
@@ -143,8 +144,20 @@ fn test_insert_zeroes_reused_row() {
 	r3 := s.insert(3)?
 	assert r3 == 1
 	for f in 0 .. s.field_count() {
-		assert s.get_raw(r3, f) == 0
+		want := if s.field_size(f) == 8 { u64(null_entity) } else { u64(0) }
+		assert s.get_raw(r3, f) == want
 	}
+}
+
+// Entity kolonu null_entity ile başlar; sayısal kolonlar 0 kalır.
+fn test_insert_nulls_entity_columns() {
+	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	mut a := memory.LinearArena.new(region, 1 << 20)
+	mut s := ComponentStore.new(mut a, [FieldType.f32_, .i32_, .bool_, .entity], 4) or { panic('new none') }
+	r := s.insert(0)?
+	assert s.get_raw(r, 0) == 0 && s.get_raw(r, 1) == 0 && s.get_raw(r, 2) == 0
+	assert s.get_raw(r, 3) == u64(null_entity)
+	assert s.get_raw(r, 3) != 0
 }
 
 fn test_insert_out_of_capacity_after_churn() {

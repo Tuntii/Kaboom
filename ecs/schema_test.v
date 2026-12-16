@@ -67,6 +67,129 @@ fn test_entity_alias_maps_to_entity() {
 	assert f.typ == .entity && f.typ.size() == 8
 }
 
+fn test_define_appends_script_component() {
+	mut r := core_registry()!
+	id := r.define('Health', [default_field('hp', .f32_), default_field('armor', .i32_)])!
+	assert id == 6
+	assert r.component(6)?.script
+	assert !r.component(0)?.script
+	assert r.static_count() == 6 && r.count() == 7
+}
+
+fn test_define_rejects() {
+	mut r := core_registry()!
+	one := [default_field('x', .f32_)]
+	bad_names := ['', '1x', 'a-b']
+	for n in bad_names {
+		if _ := r.define(n, one) {
+			assert false
+		}
+	}
+	r.define('Dup', one)!
+	if _ := r.define('Dup', one) {
+		assert false
+	}
+	if _ := r.define('Empty', []FieldSchema{}) {
+		assert false
+	}
+	mut many := []FieldSchema{}
+	for i in 0 .. 17 {
+		many << default_field('f${i}', .f32_)
+	}
+	if _ := r.define('Many', many) {
+		assert false
+	}
+	if _ := r.define('Twin', [default_field('a', .f32_), default_field('a', .i32_)]) {
+		assert false
+	}
+	mut ranged_bool := default_field('b', .bool_)
+	ranged_bool.ranged = true
+	if _ := r.define('RangedBool', [ranged_bool]) {
+		assert false
+	}
+	mut inverted := default_field('x', .f32_)
+	inverted.min = 2
+	inverted.max = 1
+	if _ := r.define('Inverted', [inverted]) {
+		assert false
+	}
+	assert r.count() == 7
+	for i in 0 .. 57 {
+		r.define('C${i}', one)!
+	}
+	assert r.count() == 64
+	if _ := r.define('Over', one) {
+		assert false
+	}
+	assert r.count() == 64
+}
+
+fn test_register_after_define_fails() {
+	mut r := core_registry()!
+	r.define('Health', [default_field('hp', .f32_)])!
+	if _ := r.register[Ranged]() {
+		assert false
+	}
+	assert r.count() == 7
+}
+
+fn test_default_ranges() {
+	f := default_field('x', .f32_)
+	assert f.min == -3.4028234663852886e38 && f.max == 3.4028234663852886e38 && !f.ranged
+	i := default_field('x', .i32_)
+	assert i.min == -2147483648 && i.max == 2147483647 && !i.ranged
+	for t in [FieldType.bool_, .entity, .symbol] {
+		d := default_field('x', t)
+		assert d.min == 0 && d.max == 0 && !d.ranged
+	}
+}
+
+struct WithSymbol {
+pub mut:
+	kind Symbol
+}
+
+fn test_symbol_registers() {
+	mut r := Registry{}
+	id := r.register[WithSymbol]()!
+	assert r.component(id)?.fields[0].typ == .symbol
+}
+
+fn test_clone_is_independent() {
+	mut r := core_registry()!
+	mut c := r.clone()
+	c.define('Health', [default_field('hp', .f32_)])!
+	assert r.count() == 6 && r.static_count() == 6
+	assert c.count() == 7 && c.static_count() == 6
+	r.define('Other', [default_field('hp', .f32_)])!
+	assert r.count() == 7 && r.component(6)?.name == 'Other'
+}
+
+fn test_same_layout() {
+	a := ComponentSchema{
+		id:     1
+		name:   'Health'
+		fields: [default_field('hp', .f32_)]
+	}
+	assert same_layout(a, ComponentSchema{ id: 9, name: 'Health', fields: [default_field('hp', .f32_)], script: true })
+	assert !same_layout(a, ComponentSchema{ id: 1, name: 'Other', fields: [default_field('hp', .f32_)] })
+	assert !same_layout(a, ComponentSchema{ id: 1, name: 'Health', fields: [default_field('hpx', .f32_)] })
+	assert !same_layout(a, ComponentSchema{ id: 1, name: 'Health', fields: [default_field('hp', .i32_)] })
+	mut u := default_field('hp', .f32_)
+	u.unit = 'kg'
+	assert !same_layout(a, ComponentSchema{ id: 1, name: 'Health', fields: [u] })
+	mut d := default_field('hp', .f32_)
+	d.desc = 'x'
+	assert !same_layout(a, ComponentSchema{ id: 1, name: 'Health', fields: [d] })
+	mut ro := default_field('hp', .f32_)
+	ro.readonly = true
+	assert !same_layout(a, ComponentSchema{ id: 1, name: 'Health', fields: [ro] })
+	mut rg := default_field('hp', .f32_)
+	rg.min = 0
+	assert !same_layout(a, ComponentSchema{ id: 1, name: 'Health', fields: [rg] })
+	assert same_layout(a, a)
+}
+
 fn test_field_type_sizes() {
 	assert FieldType.f32_.size() == 4
 	assert FieldType.i32_.size() == 4
