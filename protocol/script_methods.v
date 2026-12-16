@@ -53,12 +53,11 @@ fn (mut s Server) script_load(p Val) !Val {
 		if p.get('source') != none {
 			return invalid_params('give either source or path, not both')
 		}
-		path := string_param(p, 'path')!
+		path := s.path_param(p)!
 		// scene.load ile aynı yol kuralı: uzunluk sınırı, kök denetimi ve aynı okuyucu.
 		if path.len > last_path_cap {
 			return invalid_params('script path is longer than ${last_path_cap} bytes')
 		}
-		s.check_root(path)!
 		src = load_scene_text(path) or {
 			return io_error(path,
 				'could not read file; check that the path exists and is readable, then retry script.load')

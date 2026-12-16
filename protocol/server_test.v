@@ -1252,15 +1252,22 @@ fn root_dir() string {
 	return os.join_path(os.temp_dir(), 'vcore_root_test').replace('\\', '/')
 }
 
-fn test_path_in_root_rules() {
+fn test_resolve_in_root_rules() {
 	r := os.join_path(os.temp_dir(), 'vcore_rt_a')
-	assert path_in_root(r, os.join_path(r, 'x.vscene'))
-	assert path_in_root(r, r)
-	assert !path_in_root(r, r + 'b/x.vscene'), 'önek hilesi'
-	assert !path_in_root(r, os.join_path(r, '..', 'x.vscene'))
-	assert path_in_root(r, os.join_path(r, 'sub', '..', 'x.vscene'))
+	assert resolve_in_root(r, os.join_path(r, 'x.vscene')) != none
+	assert resolve_in_root(r, r) != none
+	assert resolve_in_root(r, r + 'b/x.vscene') == none, 'önek hilesi'
+	assert resolve_in_root(r, os.join_path(r, '..', 'x.vscene')) == none
+	assert resolve_in_root(r, os.join_path(r, 'sub', '..', 'x.vscene')) != none
+	// Dönen yol normal ve mutlaktır (.. çözülmüş): açılan yol denetlenen yoldur.
+	got := resolve_in_root(r, os.join_path(r, 'sub', '..', 'x.vscene')) or { '' }
+	assert !got.contains('..')
 	$if windows {
-		assert path_in_root(r.to_upper(), os.join_path(r.to_lower(), 'X.vscene'))
+		assert resolve_in_root(r.to_upper(), os.join_path(r.to_lower(), 'X.vscene')) != none
+		drive := os.getwd()[..2]
+		assert resolve_in_root(r, drive + '..\\x') == none, 'sürücüye göreli'
+		assert resolve_in_root(r, drive + 'x') == none
+		assert resolve_in_root(r, drive) == none
 	}
 }
 
@@ -1307,6 +1314,18 @@ fn test_root_confines_scene_and_script_paths() {
 		assert error_code(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"script.load","params":{"name":"b","path":"${esc}"}}')) == 1014
 	}
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":7,"method":"script.load","params":{"name":"b","path":"${dir}b/a.vs"}}')) == 1014
+	// Her yol alan metot kökü uygular (capture.screenshot denetimi pencere kancasından önce yapılır).
+	for m in ['record.stop', 'replay.run', 'capture.screenshot'] {
+		assert error_code(call(mut s, '{"jsonrpc":"2.0","id":9,"method":"${m}","params":{"path":"${dir}/out.bin"}}')) == 1014, m
+	}
+	$if windows {
+		drive := os.getwd()[..2]
+		for esc in ['${drive}..\\\\out.vscene', '${drive}out.vscene'] {
+			assert error_code(call(mut s, '{"jsonrpc":"2.0","id":10,"method":"scene.save","params":{"path":"${esc}"}}')) == 1014
+			assert error_code(call(mut s, '{"jsonrpc":"2.0","id":11,"method":"scene.load","params":{"path":"${esc}"}}')) == 1014
+			assert error_code(call(mut s, '{"jsonrpc":"2.0","id":12,"method":"script.load","params":{"name":"b","path":"${esc}"}}')) == 1014
+		}
+	}
 	assert !os.exists('${dir}/out.vscene')
 	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":8,"method":"script.list"}')), 'scripts')).len == 1
 }

@@ -111,7 +111,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'capture.screenshot'
 		params: '{"path": string}'
-		result: '{"path", "width", "height"}; yalnız pencereli çalışmada (vcore run); headless modda 1013'
+		result: '{"path", "width", "height"}; yalnız pencereli çalışmada (vcore run); headless modda 1013; --root verilmişken path kökün dışındaysa 1014 (scene.save ile aynı kural)'
 	},
 	CommandDoc{
 		method: 'history.undo'
@@ -131,17 +131,17 @@ const command_docs = [
 	CommandDoc{
 		method: 'record.stop'
 		params: '{"path": string}'
-		result: '{"path", "commands", "end_tick", "hash"}'
+		result: '{"path", "commands", "end_tick", "hash"}; --root verilmişken path kökün dışındaysa 1014 (scene.save ile aynı kural)'
 	},
 	CommandDoc{
 		method: 'replay.run'
 		params: '{"path": string}'
-		result: '{"end_tick", "hash"}; kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010)'
+		result: '{"end_tick", "hash"}; kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010); --root verilmişken path kökün dışındaysa 1014 (scene.save ile aynı kural)'
 	},
 	CommandDoc{
 		method: 'scene.save'
 		params: '{"path": string}'
-		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; hata io_error (1010) ve eski dosya yerinde kalır; --root verilmişse path kökün içinde olmalı (mutlak, .. çözülmüş, Windows üzerinde büyük/küçük harf duyarsız), yoksa 1014 path_outside_root; root yoksa kısıt yok'
+		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; hata io_error (1010) ve eski dosya yerinde kalır; --root verilmişse path kökün içinde olmalı (mutlak, .. çözülmüş, Windows üzerinde büyük/küçük harf duyarsız), yoksa 1014 path_outside_root; sürücüye göreli yol (C:x) da reddedilir; açılan yol denetlenen normal mutlak yoldur; root yoksa kısıt yok'
 	},
 	CommandDoc{
 		method: 'scene.load'
@@ -556,7 +556,7 @@ fn (mut s Server) sim_resume() Val {
 
 // Kanca pencereden gelir; headless modda yoktur ve 1013 döner.
 fn (s &Server) capture_screenshot(p Val) !Val {
-	path := string_param(p, 'path')!
+	path := s.path_param(p)!
 	hook := s.capture or {
 		return rpc_error(code_no_renderer, 'no renderer', hint_data('screenshots need a window: start vcore run'))
 	}
@@ -600,7 +600,7 @@ fn (mut s Server) record_start() !Val {
 }
 
 fn (mut s Server) record_stop(p Val) !Val {
-	path := string_param(p, 'path')!
+	path := s.path_param(p)!
 	if !s.engine.recorder.is_active() {
 		return record_error('no recording is active; call record.start first')
 	}
@@ -624,7 +624,7 @@ fn (mut s Server) record_stop(p Val) !Val {
 }
 
 fn (s &Server) replay_run(p Val) !Val {
-	path := string_param(p, 'path')!
+	path := s.path_param(p)!
 	rec := cmd.load_recording(path) or {
 		return io_error(path, 'recording could not be read or is malformed; record it again with record.start and record.stop')
 	}
@@ -654,8 +654,7 @@ fn (s &Server) replay_run(p Val) !Val {
 
 // Dünyayı .vscene metni olarak yazar; yazım atomiktir (scene.v). Sim durumuna dokunmaz, tick dışındadır.
 fn (s &Server) scene_save(p Val) !Val {
-	path := string_param(p, 'path')!
-	s.check_root(path)!
+	path := s.path_param(p)!
 	text := scene_text(s.world(), s.registry())
 	defer {
 		unsafe { text.free() }
@@ -674,11 +673,10 @@ fn (s &Server) scene_save(p Val) !Val {
 // Ayrıştırma ve doğrulama dosya boyutuna göre ayrılan kendi arenasında yapılır; istek arenası sonuç dizisini tutar.
 // Sonuç dizisi dünya sıfırlanmadan önce kurulur: sıfırlamadan sonra yetmezlik olmaz.
 fn (mut s Server) scene_load(p Val) !Val {
-	path := string_param(p, 'path')!
+	path := s.path_param(p)!
 	if path.len > last_path_cap {
 		return invalid_params('scene path is longer than ${last_path_cap} bytes')
 	}
-	s.check_root(path)!
 	text := load_scene_text(path) or {
 		return io_error(path, 'could not read file; check that the path exists and is readable, then retry scene.load')
 	}
@@ -1149,16 +1147,20 @@ pub fn (mut s Server) set_root(dir string) {
 	s.root = if dir == '' { '' } else { os.abs_path(dir) }
 }
 
-// scene.load, scene.save ve script.load {path} için TEK yol denetimi: kök yoksa serbest, varsa path kökün içinde olmalı.
-fn (s &Server) check_root(path string) ! {
-	if s.root == '' || path_in_root(s.root, path) {
-		return
+// Her yol alan metot için TEK yol okuyucu: "path" parametresini okur; kök yoksa olduğu gibi döner, varsa kökün içinde
+// olmalı ve dosya çağrısına NORMAL MUTLAK yol döner (denetlenen yol = açılan yol), aksi 1014.
+fn (s &Server) path_param(p Val) !string {
+	path := string_param(p, 'path')!
+	if s.root == '' {
+		return path
 	}
-	d := obj()
-	d.set('path', str_val(path))
-	d.set('root', str_val(s.root))
-	d.set('hint', str_val('path must be inside the server root; give a path under the root directory'))
-	return rpc_error(code_path_outside_root, 'path outside root', d)
+	return resolve_in_root(s.root, path) or {
+		d := obj()
+		d.set('path', str_val(path))
+		d.set('root', str_val(s.root))
+		d.set('hint', str_val('path must be inside the server root as an absolute or plain relative path (not drive-relative like C:x); give a path under the root directory'))
+		return rpc_error(code_path_outside_root, 'path outside root', d)
+	}
 }
 
 // Dosya hatası: path ve bir hint.

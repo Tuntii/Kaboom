@@ -157,11 +157,17 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 	return b.str()
 }
 
-// path, root dizininin içinde mi: ikisi de mutlak ve normal (.. çözülmüş), Windows'ta büyük/küçük harf duyarsız.
-// Önek hilesine karşı bileşen sınırı denetlenir: kök C:\a, C:\ab\x yolunu kabul etmez. Sembolik bağlar çözülmez.
-fn path_in_root(root string, path string) bool {
+// path, root dizininin içinde mi; içindeyse dosya çağrısına verilecek normal mutlak yolu döner (denetlenen yol = açılan yol).
+// İkisi de mutlak ve normal (.. çözülmüş), Windows'ta büyük/küçük harf duyarsız. Önek hilesine karşı bileşen sınırı
+// denetlenir: kök C:\a, C:\ab\x yolunu kabul etmez. Sürücüye göreli yol (C:x, C:..\x) reddedilir: sürücünün geçerli
+// dizinine göre çözülür, denetim bunu göremez. Sembolik bağlar çözülmez.
+fn resolve_in_root(root string, path string) ?string {
+	if path.len >= 2 && path[1] == `:` && (path.len == 2 || (path[2] != `/` && path[2] != `\\`)) {
+		return none
+	}
+	abs := os.abs_path(path)
 	mut r := os.abs_path(root).replace('\\', '/')
-	mut p := os.abs_path(path).replace('\\', '/')
+	mut p := abs.replace('\\', '/')
 	$if windows {
 		r = r.to_lower()
 		p = p.to_lower()
@@ -169,7 +175,10 @@ fn path_in_root(root string, path string) bool {
 	if !r.ends_with('/') {
 		r += '/'
 	}
-	return p + '/' == r || p.starts_with(r)
+	if p + '/' == r || p.starts_with(r) {
+		return abs
+	}
+	return none
 }
 
 // Dosyayı okur ve UTF-8 BOM'unu atar; CRLF satır sonları cJSON için boşluktur.
