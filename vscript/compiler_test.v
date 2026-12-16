@@ -749,6 +749,13 @@ fn test_err_bad_component() {
 	check_err('@component Foo {\n    n i32 @[max: 99999999999]\n}', .e_bad_component, 1, 12)
 }
 
+fn test_err_component_bad_number() {
+	// min > max değil, sayı hatası: sayı tokenında E_SYNTAX
+	e := check_err('@component Foo {\n    hp f32 @[min: 1e999]\n}', .e_syntax, 2, 19)
+	assert e.message.contains('geçersiz sayı')
+	assert comp('@component Foo {\n    hp f32 @[min: 1e999]\n}').errors.len == 1
+}
+
 fn test_err_component_syntax() {
 	check_err("@component Foo {\n    hp f32 @[unit 'x']\n}", .e_syntax, 2, 19)
 	check_err('@component Foo {\n    hp f32 @[unit: x]\n}', .e_syntax, 2, 20)

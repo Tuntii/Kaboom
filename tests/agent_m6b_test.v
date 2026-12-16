@@ -40,7 +40,7 @@ fn load_script(mut s protocol.Server, src string) map[string]json2.Any {
 }
 
 fn test_agent_m6b_script_component_scenario() {
-	dir := os.join_path(os.temp_dir(), 'vcore_agent_m6b')
+	dir := os.join_path(os.temp_dir(), 'vcore_agent_m6b_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {

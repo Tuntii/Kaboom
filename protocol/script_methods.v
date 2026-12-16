@@ -82,13 +82,14 @@ fn (mut s Server) script_load(p Val) !Val {
 		return out
 	}
 
-	// Yeni bileşenler sırayla tanımlanır (tanım kaydı atomik, kayıt aktifse 1008 henüz hiçbir şey yüklenmeden döner).
-	// Derleyici sığma ve çakışmayı denetledi; geçici id'ler kayıtla aynı sırada atandığından eşleşmeli.
+	// Yeni bileşenler sırayla tanımlanır; kayıt aktifse ilk define 1008 ile henüz hiçbir şey yüklenmeden döner.
+	// Derleyici yalnız 64 bileşen sınırını önceden denetler; geçici id'ler kayıtla aynı sırada atandığından eşleşmeli.
+	// shortcut: 1015 ya da load_script hatası listenin ortasında olursa önceki bileşenler tanımlı kalır; yeniden denemede aynı düzen no-op'tur; tüm bileşenlerin yerini önceden ölçen Sim yardımcısı gerekince ekle
 	for cs in chunk.components {
 		id := s.define_component(cs.name, cs.fields)!
 		assert id == cs.id, 'script.load: bileşen id uyuşmuyor (${id} != ${cs.id})'
 	}
-	// Chunk, kaynağın dilimlerini ve alan dizilerini taşır; tanımlar kopyalandı, bırakılır.
+	// Chunk'taki ad ve alan dizileri derleyicinin V heap kopyalarıdır; define_component kendi kopyasını aldı, bunlar bırakılır.
 	for cs in chunk.components {
 		unsafe { cs.fields.free() }
 	}

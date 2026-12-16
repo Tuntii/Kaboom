@@ -1,6 +1,8 @@
 module vscript
 
 import ecs
+import math
+import strconv
 
 // Derleyici: üst düzey @event blokları ve deyimler (compiler.v devamı).
 
@@ -456,7 +458,11 @@ fn (mut c Compiler) attributes(mut f ecs.FieldSchema) bool {
 				if !c.expect(.number, 'sayı') {
 					return false
 				}
-				mut v := c.lex.text(vt).replace('_', '').f64()
+				mut v := strconv.atof64(c.lex.text(vt).replace('_', '')) or { math.inf(1) }
+				if math.is_inf(v, 0) || math.is_nan(v) {
+					c.add_err(vt, .e_syntax, fill(msg_bad_number, 'bulunan', c.tok_str(vt)), '')
+					v = 0
+				}
 				if neg {
 					v = -v
 				}

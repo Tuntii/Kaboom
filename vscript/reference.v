@@ -201,7 +201,7 @@ pub const error_docs = [
 	},
 	ErrDoc{
 		code:     .e_bad_component
-		desc:     '`@component` tanımı geçersiz: bilinmeyen alan tipi, tekrarlı alan, 16\'dan fazla ya da hiç alan yok, bilinmeyen öznitelik, `f32` ve `i32` dışında alanda `min`/`max`, `min > max` ya da tipin aralığı dışında sınır. Derleme sürer; hiçbir bileşen tanımlanmaz.'
+		desc:     '`@component` tanımı geçersiz: bilinmeyen alan tipi, tekrarlı alan, 16\'dan fazla ya da hiç alan yok, bilinmeyen öznitelik, `f32` ve `i32` dışında alanda `min`/`max`, `min > max` ya da tipin aralığı dışında sınır. Derleme hatasında hiçbir bileşen tanımlanmaz.'
 	},
 	ErrDoc{
 		code:     .e_component_conflict
