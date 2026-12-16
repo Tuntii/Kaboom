@@ -186,7 +186,7 @@ const command_docs = [
 
 fn (mut s Server) entity_spawn(p Val) !Val {
 	comps := object_param(p, 'components')!
-	plans := s.component_plans(comps, false)!
+	plans := s.component_plans(s.reg(), comps, false)!
 	defer {
 		free_plans(plans)
 	}
@@ -196,7 +196,7 @@ fn (mut s Server) entity_spawn(p Val) !Val {
 
 // Bir varlığın bileşen nesnesinden planları üretir (entity.spawn ve scene.load ortak yolu); dünyaya dokunmaz.
 // Yinelenen anahtarda yalnız son değer geçerlidir. scene: .vscene değerleri kabul edilir.
-fn (s &Server) component_plans(comps Val, scene bool) ![]Plan {
+fn (s &Server) component_plans(reg &ecs.Registry, comps Val, scene bool) ![]Plan {
 	mut plans := []Plan{cap: comps.child_count()}
 	mut ok := false
 	defer {
@@ -213,8 +213,8 @@ fn (s &Server) component_plans(comps Val, scene bool) ![]Plan {
 				d.set('component', str_val(name))
 				return rpc_error(code_invalid_params, 'invalid params', d)
 			}
-			mut pl := s.plan_component(name, c, scene)!
-			s.seed_transform_prev(mut pl)
+			mut pl := s.plan_component(reg, name, c, scene)!
+			seed_transform_prev(reg, mut pl)
 			plans << pl
 		}
 		c = c.next()
@@ -295,7 +295,7 @@ fn (mut s Server) component_add(p Val) !Val {
 	e := entity_param(p)!
 	name := string_param(p, 'component')!
 	values := object_param(p, 'values')!
-	plan := s.plan_component(name, values, false)!
+	plan := s.plan_component(s.reg(), name, values, false)!
 	defer {
 		unsafe { plan.writes.free() }
 	}
@@ -590,11 +590,15 @@ fn only_keys(v Val, allowed []string, what string) ! {
 	}
 }
 
+// Sabit dizi: her çağrıda yığın dizisi ayrılmaz (yükleme döngüsü sızıntı testi).
+const field_schema_keys = ['name', 'type', 'min', 'max', 'unit', 'desc', 'readonly']
+const component_schema_keys = ['name', 'fields']
+
 fn field_schema_param(v Val) !ecs.FieldSchema {
 	if !v.is_object() {
 		return invalid_params('each field must be an object')
 	}
-	only_keys(v, ['name', 'type', 'min', 'max', 'unit', 'desc', 'readonly'], 'field')!
+	only_keys(v, field_schema_keys, 'field')!
 	fname := string_param(v, 'name')!
 	tname := string_param(v, 'type')!
 	typ := match tname {
@@ -841,9 +845,14 @@ fn (mut s Server) scene_load(p Val) !Val {
 		_ = memory.release(region)
 	}
 	_ = arena_switch(region, need, 0)
-	ents := s.scene_parse(text) or {
+	ents, mut sr := s.scene_parse(text) or {
 		_ = arena_switch(s.req_region, request_arena_bytes(s.cfg), req_off)
 		return rehome(err)
+	}
+	// Sıfırlama başarılı olana dek şema dizeleri ve geçici kayıt bu işleve aittir.
+	mut reset_done := false
+	defer {
+		sr.release(reset_done)
 	}
 	// Bundan sonra istek arenası etkin; ayrıştırma bölgesi yalnız okunur (release'e kadar yaşar).
 	_ = arena_switch(s.req_region, request_arena_bytes(s.cfg), req_off)
@@ -858,8 +867,9 @@ fn (mut s Server) scene_load(p Val) !Val {
 	if s.engine.recorder.is_active() {
 		return record_error('a recording is active; call record.stop before scene.load')
 	}
-	// Dünya sıfırlanır: tick 0, boş geçmiş ve editor_depth 0 (sim.reset ile aynı iç yol).
-	_ = s.sim_reset()!
+	// Dünya sıfırlanır: tick 0, boş geçmiş ve editor_depth 0 (sim.reset ile aynı iç yol); yeni motor geçici kayıttan kurulur.
+	s.sim_reset_with(&sr.reg)!
+	reset_done = true
 	// Sıfırlama yeni motor (derinlik 0) kurar: kurulum bir grup içinde yazılır, geçmişi sonunda temizlenir.
 	s.engine.history.begin_group()
 	defer {
@@ -868,7 +878,7 @@ fn (mut s Server) scene_load(p Val) !Val {
 	mut node := out.first()
 	for i in 0 .. n {
 		ent := ents.at(i) or { break }
-		plans := s.scene_entity_plans(ent, i)!
+		plans := s.scene_entity_plans(s.reg(), ent, i)!
 		e := s.spawn_planned(plans) or {
 			free_plans(plans)
 			return err
@@ -896,8 +906,37 @@ fn scene_arena_bytes(text_len int) u64 {
 	return u64(text_len) * 32 + u64(1) << 20
 }
 
-// Metni ayrıştırır ve tamamen doğrular; dünyaya dokunmaz. Döner: varlık dizisi (ayrıştırma bölgesinde).
-fn (s &Server) scene_parse(text string) !Val {
+// Yükleme sırasında kurulan geçici kayıt: motorun kaydının kopyası + dosyanın şemasından gelen yeni bileşenler.
+// Yeni bileşenlerin dizeleri V heap kopyalarıdır (Registry.define dizeleri saklar); owned bunların işaretçileridir.
+// Sıfırlama başarılıysa yeni motor onlara bakar ve kalıcıdır; aksi halde release(false) bırakır.
+struct SceneRegistry {
+mut:
+	reg   ecs.Registry
+	owned []voidptr
+}
+
+fn (mut sr SceneRegistry) release(kept bool) {
+	if !kept {
+		for p in sr.owned {
+			unsafe { free(p) }
+		}
+	}
+	unsafe { sr.owned.free() }
+	sr.reg.free()
+}
+
+// Dizenin V heap kopyası; boş dize sabit kalır (bırakılamaz).
+fn (mut sr SceneRegistry) own(s string) string {
+	c := s.clone()
+	if c.len > 0 {
+		sr.owned << voidptr(c.str)
+	}
+	return c
+}
+
+// Metni ayrıştırır ve tamamen doğrular; dünyaya dokunmaz. Döner: varlık dizisi (ayrıştırma bölgesinde) ve
+// varlıkların planlandığı geçici kayıt (çağıran sahiplenir).
+fn (s &Server) scene_parse(text string) !(Val, SceneRegistry) {
 	doc := parse(text) or {
 		if exhausted() {
 			return invalid_params('scene file is too large to parse; split it or start the server with a larger capacity')
@@ -916,8 +955,9 @@ fn rehome(err IError) IError {
 	return err
 }
 
-// Belgeyi doğrular ve varlık dizisini döner; dünyaya dokunmaz.
-fn (s &Server) scene_validate(doc Val) !Val {
+// Belgeyi doğrular; dünyaya dokunmaz. Sürüm 2'de "components" şeması geçici kayda tanımlanır ve varlıklar o kayda
+// göre planlanır (dosya, henüz tanımlı olmayan bileşenlerle de açılır). Hata durumunda geçici kayıt bırakılır.
+fn (s &Server) scene_validate(doc Val) !(Val, SceneRegistry) {
 	if !doc.is_object() {
 		return invalid_params('scene must be a JSON object')
 	}
@@ -926,8 +966,8 @@ fn (s &Server) scene_validate(doc Val) !Val {
 		return invalid_params('format must be "vscene"')
 	}
 	version := doc.get('version') or { null_val() }
-	if !version.is_number() || version.f64() != 1 {
-		return invalid_params('version must be 1')
+	if !version.is_number() || (version.f64() != 1 && version.f64() != 2) {
+		return invalid_params('version must be 1 or 2')
 	}
 	ents := doc.get('entities') or { null_val() }
 	if !ents.is_array() {
@@ -936,23 +976,102 @@ fn (s &Server) scene_validate(doc Val) !Val {
 	if u64(ents.len()) > u64(s.cfg.capacity) {
 		return rpc_error(code_capacity_full, 'world capacity is full', hint_data('scene has ${ents.len()} entities but world capacity is ${s.cfg.capacity}; start the server with a larger capacity'))
 	}
+	mut sr := SceneRegistry{
+		reg: s.reg().clone()
+	}
+	mut ok := false
+	defer {
+		if !ok {
+			sr.release(false)
+		}
+	}
+	if version.f64() == 2 {
+		if cv := doc.get('components') {
+			sr.define_schema(cv)!
+		}
+	}
 	for i in 0 .. ents.len() {
 		ent := ents.at(i) or { break }
-		plans := s.scene_entity_plans(ent, i)!
+		plans := s.scene_entity_plans(&sr.reg, ent, i)!
 		free_plans(plans)
 	}
-	return ents
+	ok = true
+	return ents, sr
+}
+
+// Şema dizisini kayda işler: var olan ad aynı düzende olmalı (1016), yeni ad V heap kopyalarıyla tanımlanır.
+fn (mut sr SceneRegistry) define_schema(cv Val) ! {
+	if !cv.is_array() {
+		return invalid_params('components must be an array of {"name", "fields"} objects')
+	}
+	mut seen := []string{}
+	defer {
+		unsafe { seen.free() }
+	}
+	for ci in 0 .. cv.len() {
+		c := cv.at(ci) or { break }
+		sr.define_one(c, mut seen)!
+	}
+}
+
+fn (mut sr SceneRegistry) define_one(c Val, mut seen []string) ! {
+	if !c.is_object() {
+		return invalid_params('each entry of components must be an object')
+	}
+	only_keys(c, component_schema_keys, 'component schema')!
+	name := string_param(c, 'name')!
+	fv := c.get('fields') or { return invalid_params('component ${name}: fields is required') }
+	if !fv.is_array() {
+		return invalid_params('component ${name}: fields must be an array of field objects')
+	}
+	if name in seen {
+		return invalid_params('component ${name} is defined twice in components')
+	}
+	seen << name
+	mut fields := []ecs.FieldSchema{cap: fv.child_count()}
+	defer {
+		unsafe { fields.free() }
+	}
+	mut f := fv.first()
+	for !f.is_nil() {
+		fields << field_schema_param(f)!
+		f = f.next()
+	}
+	if id := sr.reg.find(name) {
+		old := sr.reg.component(id) or { return }
+		cand := ecs.ComponentSchema{
+			name:   name
+			fields: fields
+		}
+		if !ecs.same_layout(old, cand) {
+			d := hint_data('scene defines component ${name} with a layout that differs from the registered one; components are never redefined: load into a fresh server or rename it')
+			d.set('component', str_val(name))
+			return rpc_error(code_component_conflict, 'component conflict', d)
+		}
+		return
+	}
+	cname := sr.own(name)
+	mut cf := fields.clone()
+	defer {
+		unsafe { cf.free() }
+	}
+	for i in 0 .. cf.len {
+		cf[i].name = sr.own(cf[i].name)
+		cf[i].unit = sr.own(cf[i].unit)
+		cf[i].desc = sr.own(cf[i].desc)
+	}
+	sr.reg.define(cname, cf) or { return invalid_params(err.msg()) }
 }
 
 // Tek varlığın planları; dünyaya dokunmaz. Hata, varlık indeksini taşır.
-fn (s &Server) scene_entity_plans(ent Val, index int) ![]Plan {
+fn (s &Server) scene_entity_plans(reg &ecs.Registry, ent Val, index int) ![]Plan {
 	comps := ent.get('components') or {
 		return scene_error(index, invalid_params('components is required: an object of component values'))
 	}
 	if !comps.is_object() {
 		return scene_error(index, invalid_params('components must be an object of component values'))
 	}
-	return s.component_plans(comps, true) or { return scene_error(index, err) }
+	return s.component_plans(reg, comps, true) or { return scene_error(index, err) }
 }
 
 // Varlık indeksini hata verisine ekler.
@@ -972,9 +1091,9 @@ fn (s &Server) component_id(name string) !u16 {
 
 // Değerleri doğrular ve dünyaya dokunmadan bir Plan uretir. Sıra: ad, alan adı, readonly, tip, değer.
 // Yinelenen anahtarda yalnız son değer alınır. scene_values: .vscene değerleri ("nan" gibi metinler) kabul edilir.
-fn (s &Server) plan_component(name string, values Val, scene_values bool) !Plan {
-	id := s.component_id(name)!
-	schema := s.reg().component(id) or {
+fn (s &Server) plan_component(reg &ecs.Registry, name string, values Val, scene_values bool) !Plan {
+	id := reg.find(name) or { return status_error(.unknown_component, kv('component', str_val(name))) }
+	schema := reg.component(id) or {
 		return status_error(.unknown_component, kv('component', str_val(name)))
 	}
 	// +2: Transform'un prev_x/prev_y tohumu (seed_transform_prev) en fazla iki yazım ekler.
@@ -1001,11 +1120,11 @@ fn (s &Server) plan_component(name string, values Val, scene_values bool) !Plan 
 
 // Transform verilen spawn'da prev_x/prev_y'yi x/y ile tohumlar: ilk karede interpolasyon sıçramaz.
 // İç yazım: prev alanları protokol girişinde readonly, ama bu yol field_write'dan geçmez.
-fn (s &Server) seed_transform_prev(mut pl Plan) {
+fn seed_transform_prev(reg &ecs.Registry, mut pl Plan) {
 	if pl.comp != ecs.transform_id {
 		return
 	}
-	schema := s.reg().component(pl.comp) or { return }
+	schema := reg.component(pl.comp) or { return }
 	xi := schema.field_index('x') or { return }
 	yi := schema.field_index('y') or { return }
 	pxi := schema.field_index('prev_x') or { return }

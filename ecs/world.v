@@ -66,6 +66,13 @@ pub fn (mut w World) add_store(mut arena memory.LinearArena, fields []FieldType)
 	store := ComponentStore.new(mut arena, fields, w.capacity()) or {
 		return error('bileşen deposu arenaya sığmadı')
 	}
+	// Büyüme eski tamponu bırakmaz (V, GC'siz sızdırır): elle büyütülür, eski tampon serbest bırakılır.
+	if w.stores.len == w.stores.cap {
+		mut bigger := []ComponentStore{cap: w.stores.cap * 2 + 4}
+		bigger << w.stores
+		unsafe { w.stores.free() }
+		w.stores = bigger
+	}
 	w.stores << store
 	return u16(w.stores.len - 1)
 }

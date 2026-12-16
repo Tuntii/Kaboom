@@ -160,3 +160,43 @@ fn test_editor_group_undo_redo_does_not_grow_live_heap() {
 	growth := memory.heap_live_count() - before
 	assert growth <= 16, 'editor grubu geri al/yinele canli tahsis artisi: ${growth}'
 }
+
+// v2 .vscene (betik bileşeni şeması) tekrar tekrar yüklenince canlı tahsis büyümemeli: geçici kayıt her yüklemede bırakılır.
+fn test_v2_scene_load_does_not_grow_live_heap() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		return
+	}
+	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	defer {
+		s.close()
+	}
+	path := os.join_path(os.temp_dir(), 'vcore_leak_scene_v2_test.vscene').replace('\\', '/')
+	defer {
+		os.rm(path) or {}
+	}
+	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"component.define","params":{"name":"Health","fields":[{"name":"hp","type":"f32","min":0,"max":100,"unit":"hp"},{"name":"armor","type":"i32"},{"name":"alive","type":"bool"}]}}') or {
+		panic('yanıt yok')
+	}
+	_ = s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5},"Health":{"hp":3,"armor":-2,"alive":true}}}}') or {
+		panic('yanıt yok')
+	}
+	save_line := '{"jsonrpc":"2.0","id":5,"method":"scene.save","params":{"path":"${path}"}}'
+	load_line := '{"jsonrpc":"2.0","id":6,"method":"scene.load","params":{"path":"${path}"}}'
+	saved := s.handle(save_line) or { panic('yanıt yok') }
+	assert saved.contains('"result"'), 'scene.save başarısız: ${saved}'
+	for _ in 0 .. 10 {
+		_ = s.handle(save_line) or { panic('yanıt yok') }
+		_ = s.handle(load_line) or { panic('yanıt yok') }
+	}
+	before := memory.heap_live_count()
+	for _ in 0 .. 1000 {
+		_ = s.handle(save_line) or { panic('yanıt yok') }
+		r := s.handle(load_line) or { panic('yanıt yok') }
+		assert r.contains('"result"')
+	}
+	growth := memory.heap_live_count() - before
+	assert growth <= 16, 'v2 scene.save/load canli tahsis artisi: ${growth}'
+}

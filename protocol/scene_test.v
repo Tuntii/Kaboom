@@ -257,7 +257,7 @@ fn test_load_errors_leave_world_untouched() {
 		['broken.vscene', '{"format":"vscene","version":1,"entities":[', '-32602'],
 		// yanlış format ve sürüm
 		['format.vscene', '{"format":"json","version":1,"entities":[]}', '-32602'],
-		['version.vscene', '{"format":"vscene","version":2,"entities":[]}', '-32602'],
+		['version.vscene', '{"format":"vscene","version":3,"entities":[]}', '-32602'],
 		// bilinmeyen bileşen
 		['unknown.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Nope":{}}}]}', '1002'],
 		// readonly alan (prev_x)
@@ -550,4 +550,131 @@ fn test_scripts_survive_reset_and_scene_load() {
 		assert pick(lst.at(1) or { null_val() }, 'name').str() == 'rule'
 		assert pick(lst.at(1) or { null_val() }, 'source_hash').str().len > 0
 	}
+}
+
+const scene_health_fields = '[{"name":"hp","type":"f32","min":0,"max":100,"unit":"hp \\"x\\"","desc":"can"},{"name":"armor","type":"i32"},{"name":"alive","type":"bool"},{"name":"target","type":"entity"},{"name":"kind","type":"symbol","readonly":true}]'
+
+fn health_scene_server() Server {
+	mut s := new_scene_server()
+	r := scene_call(mut s, '{"jsonrpc":"2.0","id":1,"method":"component.define","params":{"name":"Health","fields":${scene_health_fields}}}')
+	assert error_code(r) == -1
+	scene_call(mut s, '{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":1},"Health":{"hp":12.5,"armor":-3,"alive":true,"target":null}}}}')
+	scene_call(mut s, '{"jsonrpc":"2.0","id":3,"method":"entity.spawn","params":{"components":{"Health":{"hp":100,"armor":2147483647,"alive":false,"target":0}}}}')
+	return s
+}
+
+fn scene_get(mut s Server, e int) string {
+	return s.handle('{"jsonrpc":"2.0","id":4,"method":"entity.get","params":{"entity":${e}}}') or { panic('yanıt yok') }
+}
+
+fn test_save_non_f32_no_longer_asserts() {
+	mut s := health_scene_server()
+	defer {
+		s.close()
+	}
+	text := scene_text(s.world(), s.registry())
+	assert text.starts_with('{"format":"vscene","version":2,"capacity":64,"components":[{"name":"Health","fields":[{"name":"hp","type":"f32","min":0,"max":100,"unit":"hp \\"x\\"","desc":"can"},{"name":"armor","type":"i32"}')
+	assert text.contains('"armor":-3,"alive":true,"target":null}')
+	assert text.contains('"armor":2147483647,"alive":false,"target":0}')
+}
+
+fn test_v2_scene_defines_components_and_round_trips() {
+	dir := scene_load_dir()
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut a := health_scene_server()
+	defer {
+		a.close()
+	}
+	path_a := write_scene_file('v2a.vscene', scene_text(a.world(), a.registry()))
+	mut b := new_scene_server()
+	defer {
+		b.close()
+	}
+	assert b.registry().count() == 6
+	reply := load_reply(mut b, path_a)
+	assert error_code(reply) == -1
+	assert pick(scene_result(reply), 'entities').len() == 2
+	assert b.registry().count() == 7
+	assert scene_get(mut b, 0) == scene_get(mut a, 0)
+	assert scene_get(mut b, 1) == scene_get(mut a, 1)
+	assert scene_text(b.world(), b.registry()) == scene_text(a.world(), a.registry())
+	// Aynı dosya yeniden yüklenir: şema zaten aynı düzende.
+	assert error_code(load_reply(mut b, path_a)) == -1
+	assert b.registry().count() == 7
+}
+
+fn test_v2_conflict_keeps_world() {
+	dir := scene_load_dir()
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut a := health_scene_server()
+	defer {
+		a.close()
+	}
+	path_a := write_scene_file('v2c.vscene', scene_text(a.world(), a.registry()))
+	mut b := new_scene_server()
+	defer {
+		b.close()
+	}
+	scene_call(mut b, '{"jsonrpc":"2.0","id":1,"method":"component.define","params":{"name":"Health","fields":[{"name":"hp","type":"f32"}]}}')
+	scene_call(mut b, '{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Health":{"hp":3}}}}')
+	before := b.handle('{"jsonrpc":"2.0","id":5,"method":"schema.components"}') or { panic('yanıt yok') }
+	hash := b.engine.state_hash()
+	reply := load_reply(mut b, path_a)
+	assert error_code(reply) == 1016
+	assert pick(pick(pick(reply, 'error'), 'data'), 'component').str() == 'Health'
+	assert b.world().alive_count() == 1
+	assert b.engine.state_hash() == hash
+	assert (b.handle('{"jsonrpc":"2.0","id":5,"method":"schema.components"}') or { panic('yanıt yok') }) == before
+}
+
+fn test_v2_bad_schema_rejected() {
+	dir := scene_load_dir()
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut b := new_scene_server()
+	defer {
+		b.close()
+	}
+	spawn_one(mut b)
+	hash := b.engine.state_hash()
+	head := '{"format":"vscene","version":2,"capacity":64,'
+	bad := [
+		head + '"components":[{"name":"H","fields":[{"name":"a","type":"quat"}]}],"entities":[]}',
+		head + '"components":[{"name":"H","fields":[{"name":"a","type":"i32"}]},{"name":"H","fields":[{"name":"a","type":"i32"}]}],"entities":[]}',
+		head + '"components":[{"name":"H","fields":[{"name":"a","type":"i32"}]}],"entities":[{"components":{"H":{"a":"x"}}}]}',
+		head + '"components":[{"name":"H","fields":[{"name":"a","type":"i32","min":-1e10}]}],"entities":[]}',
+		head + '"components":{"H":1},"entities":[]}',
+	]
+	for i, text in bad {
+		path := write_scene_file('bad${i}.vscene', text)
+		assert error_code(load_reply(mut b, path)) == -32602, text
+		assert b.registry().count() == 6, text
+		assert b.engine.state_hash() == hash, text
+	}
+}
+
+fn test_v1_loader_still_works() {
+	dir := scene_load_dir()
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut s := new_scene_server()
+	defer {
+		s.close()
+	}
+	path := write_scene_file('v1.vscene', '{"format":"vscene","version":1,"capacity":64,"entities":[{"components":{"Transform":{"x":1}}}]}')
+	assert error_code(load_reply(mut s, path)) == -1
+	assert s.world().alive_count() == 1
+	undef := write_scene_file('v1u.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Health":{"hp":1}}}]}')
+	assert error_code(load_reply(mut s, undef)) == 1002
+	assert s.world().alive_count() == 1
 }
