@@ -217,6 +217,13 @@ pub fn (mut r Registry) define(name string, fields []FieldSchema) !u16 {
 		r.defined = true
 	}
 	id := u16(r.comps.len)
+	// Büyüme eski tamponu bırakmaz (V, GC'siz sızdırır): elle büyütülür.
+	if r.comps.len == r.comps.cap {
+		mut bigger := []ComponentSchema{cap: r.comps.cap * 2 + 4}
+		bigger << r.comps
+		unsafe { r.comps.free() }
+		r.comps = bigger
+	}
 	r.comps << ComponentSchema{
 		id:     id
 		name:   name

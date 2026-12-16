@@ -170,6 +170,17 @@ fn write_scene_schema(mut b strings.Builder, reg &ecs.Registry) {
 	b.write_u8(`]`)
 }
 
+// e'nin dosyadaki sırası: kendisinden önceki canlı varlıkların sayısı (shortcut: O(n) tarama; çok başvurulu büyük sahnede indeks tablosuna geçilir).
+fn scene_ordinal(alloc &ecs.EntityAllocator, e ecs.EntityID) int {
+	mut k := 0
+	for i in u32(0) .. e.index() {
+		if _ := alloc.handle_at(i) {
+			k++
+		}
+	}
+	return k
+}
+
 // .vscene metni: canlı varlıklar index sırasıyla, bileşenler kayıt sırasıyla, alanlar şema sırasıyla.
 // readonly alanlar (prev_*) yazılmaz: sistem her kare yeniden hesaplar. Yalnız f32 alanlar yazılır (entity.get ile aynı).
 pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
@@ -244,13 +255,15 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 					.i32_ { b.write_decimal(i64(i32(u32(bits)))) }
 					.bool_ { b.write_string(if u32(bits) != 0 { 'true' } else { 'false' }) }
 					.entity {
-						if bits == u64(ecs.null_entity) {
-							b.write_string('null')
-						} else {
-							b.write_decimal(i64(bits))
-						}
+					// Dosyada varlık sırası: canlı olmayan başvuru null olur (yükleme dünyayı baştan kurar).
+					ref := ecs.EntityID(bits)
+					if bits == u64(ecs.null_entity) || !alloc.is_alive(ref) {
+						b.write_string('null')
+					} else {
+						b.write_decimal(i64(scene_ordinal(alloc, ref)))
 					}
-					.symbol { b.write_decimal(i64(u32(bits))) }
+				}
+				.symbol { b.write_decimal(i64(u32(bits))) }
 				}
 			}
 			b.write_u8(`}`)

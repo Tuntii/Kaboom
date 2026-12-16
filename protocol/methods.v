@@ -16,7 +16,8 @@ const symbol_limit = 4294967296.0
 // Doğrulanmış bir bileşen yazımı: alan indeksi ve f32 bit deseni.
 struct FieldWrite {
 	field u16
-	bits  u64
+mut:
+	bits u64
 }
 
 // Bir bileşen ve yazimlari; spawn ve component.add bunu kuyruga çevirir.
@@ -150,12 +151,12 @@ const command_docs = [
 	CommandDoc{
 		method: 'scene.save'
 		params: '{"path": string}'
-		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; hata io_error (1010) ve eski dosya yerinde kalır; ${root_rule}'
+		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; betik bileşeni varsa sürüm 2 ve "components" şeması yazılır; entity alanları dosyada varlık sırasıdır (entities dizisindeki 0 tabanlı konum), canlı olmayan ya da null başvuru null yazılır; hata io_error (1010) ve eski dosya yerinde kalır; ${root_rule}'
 	},
 	CommandDoc{
 		method: 'scene.load'
 		params: '{"path": string}'
-		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; hatalar: -32602 (biçim, aralık, sonlu olmayan sayı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error, 1014 path_outside_root; yol kuralı: ${root_rule}; kök verilmişken 1024 bayt sınırı mutlak yola uygulanır; doğrulama hataları dünyayı değiştirmez'
+		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; dosyadaki entity alanları varlık sırasıdır (entities dizisindeki 0 tabanlı konum) ya da null; sürüm 2 dosyası betik bileşenlerini kendisi tanımlar (aynı ad aynı düzenle yeniden tanım no-op, farklı düzen ya da statik ad 1016, 64 bileşen sınırı ya da bileşen arenası 1015); hatalar: -32602 (biçim, aralık, sonlu olmayan sayı, varlık sırası aralık dışı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error, 1014 path_outside_root; yol kuralı: ${root_rule}; kök verilmişken 1024 bayt sınırı mutlak yola uygulanır; doğrulama hataları dünyayı değiştirmez'
 	},
 		CommandDoc{
 			method: 'script.load'
@@ -539,6 +540,10 @@ fn (mut s Server) sim_reset_with(reg &ecs.Registry) ! {
 	mut a := memory.LinearArena.new(region, need)
 	mut engine := sim.Sim.new(mut a, reg, s.cfg) or {
 		_ = memory.release(region)
+		// Betik bileşeni varken tek makul neden: depoları script_component_bytes'a sığmadı.
+		if reg.static_count() < reg.count() {
+			return rpc_error(code_component_budget, 'component budget', hint_data('script components do not fit script_component_bytes (${s.cfg.script_component_bytes}); the previous world is kept'))
+		}
 		return internal_error('sim.reset could not build the simulation; the previous world is kept')
 	}
 	for i, n in names {
@@ -879,6 +884,10 @@ fn (mut s Server) scene_load(p Val) !Val {
 	for i in 0 .. n {
 		ent := ents.at(i) or { break }
 		plans := s.scene_entity_plans(s.reg(), ent, i)!
+		resolve_entity_refs(s.reg(), plans, n) or {
+			free_plans(plans)
+			return err
+		}
 		e := s.spawn_planned(plans) or {
 			free_plans(plans)
 			return err
@@ -929,6 +938,13 @@ fn (mut sr SceneRegistry) release(kept bool) {
 fn (mut sr SceneRegistry) own(s string) string {
 	c := s.clone()
 	if c.len > 0 {
+		// Büyüme eski tamponu bırakmaz (V, GC'siz sızdırır): elle büyütülür.
+		if sr.owned.len == sr.owned.cap {
+			mut bigger := []voidptr{cap: sr.owned.cap * 2 + 16}
+			bigger << sr.owned
+			unsafe { sr.owned.free() }
+			sr.owned = bigger
+		}
 		sr.owned << voidptr(c.str)
 	}
 	return c
@@ -993,6 +1009,10 @@ fn (s &Server) scene_validate(doc Val) !(Val, SceneRegistry) {
 	for i in 0 .. ents.len() {
 		ent := ents.at(i) or { break }
 		plans := s.scene_entity_plans(&sr.reg, ent, i)!
+		resolve_entity_refs(&sr.reg, plans, ents.len()) or {
+			free_plans(plans)
+			return scene_error(i, err)
+		}
 		free_plans(plans)
 	}
 	ok = true
@@ -1043,12 +1063,15 @@ fn (mut sr SceneRegistry) define_one(c Val, mut seen []string) ! {
 			name:   name
 			fields: fields
 		}
-		if !ecs.same_layout(old, cand) {
-			d := hint_data('scene defines component ${name} with a layout that differs from the registered one; components are never redefined: load into a fresh server or rename it')
+		if !old.script || !ecs.same_layout(old, cand) {
+			d := hint_data('scene defines component ${name} with a layout that differs from the registered one (or the name belongs to a built-in component); components are never redefined: load into a fresh server or rename it')
 			d.set('component', str_val(name))
 			return rpc_error(code_component_conflict, 'component conflict', d)
 		}
 		return
+	}
+	if sr.reg.count() >= ecs.max_components {
+		return rpc_error(code_component_budget, 'component budget', hint_data('scene needs more than ${ecs.max_components} components in total; script components are limited by the 64-component cap'))
 	}
 	cname := sr.own(name)
 	mut cf := fields.clone()
@@ -1061,6 +1084,28 @@ fn (mut sr SceneRegistry) define_one(c Val, mut seen []string) ! {
 		cf[i].desc = sr.own(cf[i].desc)
 	}
 	sr.reg.define(cname, cf) or { return invalid_params(err.msg()) }
+}
+
+// .vscene'de entity alanı dosyadaki varlık sırasıdır (0 <= k < n) ya da null. Yükleme taze dünyada sırayla spawn eder
+// (id = indeks, nesil 0): sıra, o varlığın id'sine çevrilir. Aralık dışı sıra -32602.
+fn resolve_entity_refs(reg &ecs.Registry, plans []Plan, n int) ! {
+	for pl in plans {
+		schema := reg.component(pl.comp) or { continue }
+		for i in 0 .. pl.writes.len {
+			if schema.fields[pl.writes[i].field].typ != .entity || pl.writes[i].bits == u64(ecs.null_entity) {
+				continue
+			}
+			k := pl.writes[i].bits
+			if k >= u64(n) {
+				d := component_field_ref(schema.name, schema.fields[pl.writes[i].field].name)
+				d.set('hint', str_val('entity fields in a .vscene are the 0-based position of an entity in the file (0..${n - 1}) or null'))
+				return rpc_error(code_invalid_params, 'invalid params', d)
+			}
+			unsafe {
+				pl.writes[i].bits = u64(ecs.make_entity(u32(k), 0))
+			}
+		}
+	}
 }
 
 // Tek varlığın planları; dünyaya dokunmaz. Hata, varlık indeksini taşır.

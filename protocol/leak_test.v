@@ -200,3 +200,49 @@ fn test_v2_scene_load_does_not_grow_live_heap() {
 	growth := memory.heap_live_count() - before
 	assert growth <= 16, 'v2 scene.save/load canli tahsis artisi: ${growth}'
 }
+
+// Yeni bileşen tanımlayıp varlık değerinde başarısız olan v2 dosyası: geçici kayıt ve V heap dizeleri her seferinde bırakılmalı.
+fn test_v2_failed_load_does_not_grow_live_heap() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		return
+	}
+	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	defer {
+		s.close()
+	}
+	path := os.join_path(os.temp_dir(), 'vcore_leak_scene_v2_fail.vscene').replace('\\', '/')
+	defer {
+		os.rm(path) or {}
+	}
+	os.write_file(path, '{"format":"vscene","version":2,"capacity":64,"components":[{"name":"X","fields":[{"name":"a","type":"i32","unit":"u","desc":"d"},{"name":"b","type":"f32","min":0,"max":1}]}],"entities":[{"components":{"X":{"a":"x"}}}]}') or {
+		panic(err)
+	}
+	v1_path := os.join_path(os.temp_dir(), 'vcore_leak_scene_v1_fail.vscene').replace('\\', '/')
+	defer {
+		os.rm(v1_path) or {}
+	}
+	os.write_file(v1_path, '{"format":"vscene","version":1,"entities":[{"components":{"Transform":{"x":"a"}}}]}') or {
+		panic(err)
+	}
+	// Hata yolunun kendi tahsisleri (IError kutulama, ${} ipuçları) v1 hatasında da vardır: v2 şema yolu bunun üstüne ekleme yapmamalı.
+	growth_v1 := failed_load_growth(mut s, v1_path)
+	growth_v2 := failed_load_growth(mut s, path)
+	assert s.registry().count() == 6
+	assert growth_v2 <= growth_v1 + 16, 'basarisiz v2 scene.load canli tahsis artisi: ${growth_v2} (v1 hatasi: ${growth_v1})'
+}
+
+fn failed_load_growth(mut s Server, path string) i64 {
+	load_line := '{"jsonrpc":"2.0","id":6,"method":"scene.load","params":{"path":"${path}"}}'
+	for _ in 0 .. 10 {
+		r := s.handle(load_line) or { panic('yanıt yok') }
+		assert r.contains('"error"'), r
+	}
+	before := memory.heap_live_count()
+	for _ in 0 .. 1000 {
+		_ = s.handle(load_line) or { panic('yanıt yok') }
+	}
+	return i64(memory.heap_live_count()) - i64(before)
+}

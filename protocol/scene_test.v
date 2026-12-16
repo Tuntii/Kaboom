@@ -633,6 +633,145 @@ fn test_v2_conflict_keeps_world() {
 	assert (b.handle('{"jsonrpc":"2.0","id":5,"method":"schema.components"}') or { panic('yanıt yok') }) == before
 }
 
+// Statik bileşen adı v2 şemasında (tam statik düzenle bile) 1016: component.define ile aynı kural.
+fn test_v2_static_component_name_conflicts() {
+	dir := scene_load_dir()
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut b := new_scene_server()
+	defer {
+		b.close()
+	}
+	spawn_one(mut b)
+	hash := b.engine.state_hash()
+	tr := b.registry().component(ecs.transform_id) or { panic('Transform yok') }
+	mut fs := []string{}
+	for f in tr.fields {
+		mut o := '{"name":"${f.name}","type":"${f.typ.name()}"'
+		if f.ranged {
+			o += ',"min":${f.min},"max":${f.max}'
+		}
+		if f.unit.len > 0 {
+			o += ',"unit":"${f.unit}"'
+		}
+		if f.desc.len > 0 {
+			o += ',"desc":"${f.desc}"'
+		}
+		if f.readonly {
+			o += ',"readonly":true'
+		}
+		fs << o + '}'
+	}
+	head := '{"format":"vscene","version":2,"capacity":64,"components":[{"name":"Transform","fields":'
+	for i, fields in ['[{"name":"x","type":"f32"}]', '[' + fs.join(',') + ']'] {
+		path := write_scene_file('static${i}.vscene', head + fields + '}],"entities":[]}')
+		reply := load_reply(mut b, path)
+		assert error_code(reply) == 1016, fields
+		assert pick(pick(pick(reply, 'error'), 'data'), 'component').str() == 'Transform'
+		assert b.world().alive_count() == 1
+		assert b.engine.state_hash() == hash
+		assert b.registry().count() == 6
+	}
+}
+
+fn spawn_health(mut s Server, fields string) {
+	r := scene_call(mut s, '{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Health":{${fields}}}}}')
+	assert error_code(r) == -1
+}
+
+// Entity alanı dosyada varlık sırasıdır: delikli ve slotu yeniden kullanılmış dünya doğru başvuruyla yüklenir.
+fn test_v2_entity_refs_are_file_ordinals() {
+	dir := scene_load_dir()
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut a := new_scene_server()
+	defer {
+		a.close()
+	}
+	scene_call(mut a, '{"jsonrpc":"2.0","id":1,"method":"component.define","params":{"name":"Health","fields":${scene_health_fields}}}')
+	spawn_health(mut a, '"hp":1')
+	spawn_health(mut a, '"hp":2,"target":2')
+	spawn_health(mut a, '"hp":3,"target":0')
+	scene_call(mut a, '{"jsonrpc":"2.0","id":3,"method":"entity.despawn","params":{"entity":0}}')
+	spawn_health(mut a, '"hp":4')
+	// Dosya sırası: slot 0'a yeniden verilen varlık, 1, 2. Ölü hedef (0, nesil 0) null olur.
+	text := scene_text(a.world(), a.registry())
+	assert text.contains('"hp":2,"armor":0,"alive":false,"target":2}')
+	assert text.contains('"hp":3,"armor":0,"alive":false,"target":null}')
+	path := write_scene_file('refs.vscene', text)
+	mut b := new_scene_server()
+	defer {
+		b.close()
+	}
+	assert error_code(load_reply(mut b, path)) == -1
+	e1 := ecs.make_entity(1, 0)
+	e2 := ecs.make_entity(2, 0)
+	assert (b.world().get_field(e1, 6, 3) or { panic('alan yok') }) == u64(e2)
+	assert (b.world().get_field(e2, 6, 3) or { panic('alan yok') }) == u64(ecs.null_entity)
+	assert scene_text(b.world(), b.registry()) == text
+	// Aralık dışı sıra -32602, dünya değişmez.
+	hash := b.engine.state_hash()
+	bad := write_scene_file('refs_bad.vscene', text.replace('"target":2}', '"target":9}'))
+	assert error_code(load_reply(mut b, bad)) == -32602
+	assert b.engine.state_hash() == hash
+}
+
+fn test_v2_component_cap_is_1015() {
+	dir := scene_load_dir()
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut b := new_scene_server()
+	defer {
+		b.close()
+	}
+	spawn_one(mut b)
+	hash := b.engine.state_hash()
+	mut cs := []string{}
+	for i in 0 .. 59 {
+		cs << '{"name":"C${i}","fields":[{"name":"a","type":"i32"}]}'
+	}
+	path := write_scene_file('cap.vscene', '{"format":"vscene","version":2,"capacity":64,"components":[${cs.join(',')}],"entities":[]}')
+	assert error_code(load_reply(mut b, path)) == 1015
+	assert b.world().alive_count() == 1
+	assert b.engine.state_hash() == hash
+	assert b.registry().count() == 6
+}
+
+// Betik depoları script_component_bytes'a sığmazsa 1015 ve eski dünya kalır (internal_error değil).
+fn test_v2_script_budget_is_1015() {
+	dir := scene_load_dir()
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut a := health_scene_server()
+	defer {
+		a.close()
+	}
+	path := write_scene_file('budget.vscene', scene_text(a.world(), a.registry()))
+	mut b := Server.new(sim.Config{
+		capacity:               64
+		queue_capacity:         64
+		record_capacity:        1024
+		script_component_bytes: 1024
+	}) or { panic(err) }
+	defer {
+		b.close()
+	}
+	spawn_one(mut b)
+	hash := b.engine.state_hash()
+	assert error_code(load_reply(mut b, path)) == 1015
+	assert b.world().alive_count() == 1
+	assert b.engine.state_hash() == hash
+	assert b.registry().count() == 6
+}
+
 fn test_v2_bad_schema_rejected() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
