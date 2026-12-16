@@ -219,6 +219,19 @@ pub fn (mut r Registry) define(name string, fields []FieldSchema) !u16 {
 	return id
 }
 
+// Yalnız geri alma içindir: define'ın hemen ardından başarısız olan depo ekleme sonrası kaydı n bileşene indirir.
+// n statik sayıya düşerse define bilgisi de sıfırlanır.
+pub fn (mut r Registry) truncate(n u16) {
+	if int(n) >= r.comps.len {
+		return
+	}
+	r.comps = r.comps[..n].clone()
+	if r.defined && n <= r.static_n {
+		r.defined = false
+		r.static_n = 0
+	}
+}
+
 // Alanlar dahil tam bağımsız kopya: kopyaya yapılan tanım orijinali değiştirmez.
 pub fn (r &Registry) clone() Registry {
 	mut out := Registry{

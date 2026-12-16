@@ -559,3 +559,49 @@ fn test_request_group_capture_does_not_allocate() {
 	assert memory.heap_alloc_count() == before
 	h.end_group()
 }
+
+// Betik bileşeni 16 alana kadar çıkabilir; despawn'ın ters bloğu scratch üst sınırına sığmalı.
+fn test_despawn_undo_with_wide_script_component() {
+	mut reg := ecs.core_registry() or { panic('registry basarisiz') }
+	mut fields := []ecs.FieldSchema{}
+	for i in 0 .. ecs.max_fields {
+		typ := match i % 4 {
+			0 { ecs.FieldType.f32_ }
+			1 { ecs.FieldType.i32_ }
+			2 { ecs.FieldType.bool_ }
+			else { ecs.FieldType.entity }
+		}
+		fields << ecs.default_field('f${i}', typ)
+	}
+	cid := reg.define('Wide', fields) or { panic(err) }
+	region := memory.reserve(4 << 20) or { panic('reserve basarisiz') }
+	defer {
+		memory.release(region)
+	}
+	mut a := memory.LinearArena.new(region, 4 << 20)
+	mut w := ecs.World.new(mut a, &reg, 16) or { panic('World.new none') }
+	assert (w.add_store(mut a, fields.map(it.typ)) or { panic(err) }) == cid
+	mut h := History.new(mut a, &reg, 64, 8) or { panic('History.new none') }
+	e := w.spawn() or { panic('spawn') }
+	assert w.add_component(e, cid) == .ok
+	for i in 0 .. ecs.max_fields {
+		assert w.set_field(e, cid, u16(i), u64(100 + i)) == .ok
+	}
+	assert hist_step(mut h, mut w, Command{
+		kind:   .despawn
+		source: .agent
+		entity: e
+	}).status == .ok
+	g := h.pop_undo() or { panic('pop') }
+	b := g.block(0)
+	assert b.len == 2 + ecs.max_fields
+	mut seen := 0
+	for c in b {
+		if c.kind == .set_field {
+			assert c.comp == cid
+			assert c.value == u64(100 + int(c.field))
+			seen++
+		}
+	}
+	assert seen == ecs.max_fields
+}
