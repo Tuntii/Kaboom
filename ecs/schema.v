@@ -201,6 +201,13 @@ pub fn (mut r Registry) define(name string, fields []FieldSchema) !u16 {
 		if f.ranged && f.typ != .f32_ && f.typ != .i32_ {
 			return error('aralık yalnız f32 ve i32 alanda olabilir: ${name}.${f.name}')
 		}
+		// Sınırlar tipin değer aralığında ve sonlu olmalı (NaN de elenir): depolama kesilmesin.
+		lim := if f.typ == .i32_ { 2147483648.0 } else { default_range }
+		lo_ok := f.min >= -lim && f.min <= (if f.typ == .i32_ { 2147483647.0 } else { default_range })
+		hi_ok := f.max >= -lim && f.max <= (if f.typ == .i32_ { 2147483647.0 } else { default_range })
+		if (f.typ == .f32_ || f.typ == .i32_) && !(lo_ok && hi_ok) {
+			return error('min/max ${f.typ.name()} aralığı dışında: ${name}.${f.name}')
+		}
 		if f.min > f.max {
 			return error('min max değerinden büyük: ${name}.${f.name}')
 		}

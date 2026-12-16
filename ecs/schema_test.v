@@ -113,8 +113,32 @@ fn test_define_rejects() {
 	if _ := r.define('Inverted', [inverted]) {
 		assert false
 	}
-	assert r.count() == 7
-	for i in 0 .. 57 {
+	// Sınır tip aralığı dışında ya da sonsuz.
+	for typ in [FieldType.f32_, FieldType.i32_] {
+		// f32 için 1e10 geçerlidir; yalnız f32 aralığını aşan değerler reddedilir.
+		for bound in [1e39, -1e39, 1e400, -1e400, 1e10, -1e10] {
+			if typ == .f32_ && (bound == 1e10 || bound == -1e10) {
+				continue
+			}
+			mut hi := default_field('h', typ)
+			hi.max = bound
+			hi.ranged = true
+			if _ := r.define('BadMax', [hi]) {
+				assert false
+			}
+			mut lo := default_field('l', typ)
+			lo.min = bound
+			lo.ranged = true
+			if _ := r.define('BadMin', [lo]) {
+				assert false
+			}
+		}
+	}
+	mut edge := default_field('e', .i32_)
+	edge.ranged = true
+	r.define('I32Edge', [edge])!
+	assert r.count() == 8
+	for i in 0 .. 56 {
 		r.define('C${i}', one)!
 	}
 	assert r.count() == 64

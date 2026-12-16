@@ -1071,7 +1071,8 @@ fn (s &Server) field_write(name string, schema ecs.ComponentSchema, fname string
 			if x != math.floor(x) {
 				return type_error(name, fname, 'an integer')
 			}
-			if x < f.min || x > f.max {
+			// Bildirilen sınırdan bağımsız: i32 dışı değer sessizce kesilmez.
+			if x < f.min || x > f.max || x < -2147483648.0 || x > 2147483647.0 {
 				return range_error(name, fname, f)
 			}
 			return FieldWrite{

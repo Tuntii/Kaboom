@@ -1606,3 +1606,28 @@ fn test_command_docs_mention_define() {
 	}
 	assert found
 }
+
+fn test_i32_bounds_never_truncate() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	// Tip aralığı dışı sınırlar tanım hatasıdır.
+	for b in ['1e10', '-1e10', '1e400'] {
+		r := rpc(mut s, 'component.define', '{"name":"W","fields":[{"name":"a","type":"i32","min":-1e10,"max":${b}}]}')
+		assert error_code(r) == code_invalid_params, b
+	}
+	for b in ['1e39', '-1e39', '1e400'] {
+		r2 := rpc(mut s, 'component.define', '{"name":"W","fields":[{"name":"a","type":"f32","max":${b}}]}')
+		assert error_code(r2) == code_invalid_params, b
+	}
+	assert int(s.reg().count()) == 6
+	assert error_code(rpc(mut s, 'component.define', '{"name":"W","fields":[{"name":"a","type":"i32"}]}')) == -1
+	_ = rpc(mut s, 'entity.spawn', '{"components":{"W":{"a":7}}}')
+	before := print(pick(result_of(rpc(mut s, 'entity.get', '{"entity":0}')), 'components')).clone()
+	for v in ['-5000000000', '5000000000', '2147483648', '-2147483649'] {
+		assert error_code(rpc(mut s, 'component.set', '{"entity":0,"component":"W","field":"a","value":${v}}')) == code_invalid_params, v
+		assert error_code(rpc(mut s, 'entity.spawn', '{"components":{"W":{"a":${v}}}}')) == code_invalid_params, v
+	}
+	assert print(pick(result_of(rpc(mut s, 'entity.get', '{"entity":0}')), 'components')) == before
+}
