@@ -146,6 +146,31 @@ const command_docs = [
 		params: '{"path": string}'
 		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; hatalar: -32602 (biçim, aralık, sonlu olmayan sayı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error; doğrulama hataları dünyayı değiştirmez'
 	},
+		CommandDoc{
+			method: 'script.load'
+			params: '{"name": string, "source": string | "path": string}'
+			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}]}; derleme hatasında ok false ve önceki sürüm (varsa) yüklü kalır; aynı ad yerinde değişir ve script_id korunur (yükleme sırası indeksi); path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, okunamazsa io_error 1010); yükleme tick dışında olur. Editör karşılığı (Betik paneli) M6c\'de gelir'
+		},
+		CommandDoc{
+			method: 'script.unload'
+			params: '{"name": string}'
+			result: '{}; yüklü olmayan ad -32602'
+		},
+		CommandDoc{
+			method: 'script.list'
+			params: 'none'
+			result: '{"scripts": [{"script_id": n, "name", "handlers": ["on_tick", ...], "source_hash": "0x<16 hex>"}]}; yükleme sırasıyla; source_hash kaynağın 64 bit FNV-1a değeridir'
+		},
+		CommandDoc{
+			method: 'script.errors'
+			params: '{"since_tick"?: n}'
+			result: '{"errors": [{"tick", "script", "kind": "error"|"info", "line", "col", "entity", "code"?, "message", "value"?}], "dropped": n}; kind error kayıtlarında code (E_FUEL gibi), log kayıtlarında (info) value (sayı, bool, null ya da varlık id) bulunur; eskiden yeniye'
+		},
+		CommandDoc{
+			method: 'schema.script'
+			params: 'none'
+			result: '{"events", "statements", "expressions", "types", "builtins": [{"id", "name", "arity", "args", "ret", "desc"}], "error_codes": [{"code", "template", "desc"}], "opcodes": [{"name", "value", "format", "meaning"}]}; docs/vscript.md ile aynı tablolardan (vscript/reference.v)'
+		},
 ]
 
 fn (mut s Server) entity_spawn(p Val) !Val {

@@ -1133,3 +1133,80 @@ fn test_spawn_returns_new_id_with_script_pending() {
 		'{"jsonrpc":"2.0","id":4,"method":"entity.get","params":{"entity":1}}'))
 	assert pick(pick(pick(g, 'components'), 'Body'), 'vx').f64() == 2
 }
+
+fn script_load_call(mut s Server, name string, src string) Val {
+	// src JSON metni olarak elle kaçırılır (testte yalnız \n ve " kullanılır).
+	esc := src.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+	return result_of(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"${name}","source":"${esc}"}}'))
+}
+
+fn test_failed_reload_keeps_old() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	good := '@event on_tick(e) with Body, Sprite {\n e.Sprite.g = 0.5\n}\n'
+	r := script_load_call(mut s, 'rule', good)
+	assert at(r, 'ok').as_bool()
+	id := int(at(r, 'script_id').f64())
+	h1 := str_of(at(items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"script.list"}')), 'scripts'))[0],
+		'source_hash'))
+	bad := script_load_call(mut s, 'rule', '@event on_tick(e) with Nope {\n}\n')
+	assert !at(bad, 'ok').as_bool()
+	assert items(at(bad, 'errors')).len == 1
+	assert str_of(at(items(at(bad, 'errors'))[0], 'file')) == 'rule'
+	lst := items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"script.list"}')), 'scripts'))
+	assert lst.len == 1
+	assert str_of(at(lst[0], 'source_hash')) == h1
+	assert int(at(lst[0], 'script_id').f64()) == id
+	assert items(at(lst[0], 'handlers')).map(str_of(it)) == ['on_tick']
+	// Eski sürüm çalışmaya devam eder.
+	call(mut s, '{"jsonrpc":"2.0","id":4,"method":"entity.spawn","params":{"components":{"Transform":{},"Body":{},"Sprite":{"size":1}}}}')
+	call(mut s, '{"jsonrpc":"2.0","id":5,"method":"sim.step","params":{"n":2}}')
+	g := at(at(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"entity.get","params":{"entity":0}}')),
+		'components'), 'Sprite'), 'g').f64()
+	assert g == 0.5
+	// Geçerli yeniden yükleme yerinde değiştirir: aynı script_id.
+	r2 := script_load_call(mut s, 'rule', '@event on_tick(e) with Body {\n}\n')
+	assert int(at(r2, 'script_id').f64()) == id
+}
+
+fn test_path_outside_root_rejected() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	// scene.load ile aynı yol kuralı: kök kısıtı yok; okunamayan yol io_error (1010), aşırı uzun yol -32602.
+	missing := os.join_path(os.temp_dir(), 'vcore_no_such_dir', '..', '..', 'nope.vs').replace('\\', '/')
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"x","path":"${missing}"}}')) == 1010
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"scene.load","params":{"path":"${missing}"}}')) == 1010
+	long := 'a'.repeat(2000)
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"script.load","params":{"name":"x","path":"${long}"}}')) == -32602
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":4,"method":"script.load","params":{"name":"x"}}')) == -32602
+	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"script.list"}')), 'scripts')).len == 0
+}
+
+fn test_schema_script_and_unload_and_errors() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	sc := result_of(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"schema.script"}'))
+	assert items(at(sc, 'builtins')).len == vscript.builtins.len
+	assert items(at(sc, 'error_codes')).len == vscript.error_docs.len
+	assert items(at(sc, 'opcodes')).len == vscript.opcode_docs.len
+	assert items(at(sc, 'events')).len == vscript.event_docs.len
+	assert items(at(sc, 'statements')).len == vscript.stmt_docs.len
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"script.unload","params":{"name":"zzz"}}')) == -32602
+	script_load_call(mut s, 'lg', '@event on_tick(e) with Body {\n log(7)\n}\n')
+	call(mut s, '{"jsonrpc":"2.0","id":3,"method":"entity.spawn","params":{"components":{"Body":{}}}}')
+	call(mut s, '{"jsonrpc":"2.0","id":4,"method":"sim.step","params":{"n":2}}')
+	er := result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"script.errors","params":{"since_tick":0}}'))
+	l := items(at(er, 'errors'))
+	assert l.len >= 1
+	assert str_of(at(l[0], 'kind')) == 'info'
+	assert at(l[0], 'value').f64() == 7
+	assert at(er, 'dropped').f64() == 0
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"script.unload","params":{"name":"lg"}}')) == -1
+	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":7,"method":"script.list"}')), 'scripts')).len == 0
+}
