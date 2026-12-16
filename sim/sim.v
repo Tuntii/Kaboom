@@ -25,6 +25,7 @@ pub:
 	static_capacity  u32 = 1024
 	simd             kernels.Simd = .auto
 	// Betikler (M6a): tick başına çarpışma olayı tamponu, handler çağrısı başına buyruk bütçesi, hata halkası.
+	// Bu tamponlar bytes_needed'a girmez: ilk load_script kendi bölgesini ayırır (B2).
 	event_capacity u32 = 65_536
 	script_fuel    u32 = 10_000
 	error_ring     u32 = 256
@@ -59,7 +60,6 @@ pub fn (c Config) bytes_needed(reg &ecs.Registry) u64 {
 	// Geçmiş kendi ayırma payını (7 tahsis) içinde hesaplar.
 	total += cmd.History.bytes_needed(reg, c.history_capacity, c.history_groups)
 	total += physics.Physics.bytes_needed(c.capacity, c.contact_cap(), c.static_capacity)
-	total += scripts_bytes_needed(c)
 	return total + allocs * 64
 }
 
@@ -81,6 +81,9 @@ mut:
 	phys      physics.Physics
 	iterations u32
 	simd       kernels.Simd
+	// Betik çalışma zamanı ilk load_script'te bu ayarlarla kurulur; registry alan tiplerini doğrular.
+	cfg        Config
+	reg        ecs.Registry
 	rt         ScriptRt
 	// Betik aşaması süresi (ns); script_timing açıkken son tick için doldurulur.
 	script_timing bool
@@ -115,10 +118,6 @@ pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Si
 		parent.rewind(m)
 		return none
 	}
-	rt := ScriptRt.new(mut parent, cfg) or {
-		parent.rewind(m)
-		return none
-	}
 	return Sim{
 		world:      world
 		queue:      queue
@@ -131,13 +130,16 @@ pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Si
 		phys:       phys
 		iterations: cfg.iterations
 		simd:       cfg.simd
-		rt:         rt
+		cfg:        cfg
+		reg:        *reg
 	}
 }
 
-// Motorun V heap'teki ayırmalarını (dünya bileşen dizisi) serbest bırakır; geri kalan bellek parent arenadadır.
+// Motorun V heap'teki ayırmalarını (dünya bileşen dizisi) ve betik bölgesini serbest bırakır; geri kalan bellek
+// parent arenadadır. Yüklü chunk'lar bırakılmaz (sim.reset onları yeni motora taşır). İkinci çağrı bölgeyi yeniden bırakmaz.
 pub fn (mut s Sim) free() {
 	s.world.free()
+	s.rt.release()
 	// Açık kaydın dünya görüntüsü de bırakılır; sunucu kayıt ortasında kapanabilir.
 	s.recorder.stop()
 }
@@ -147,10 +149,11 @@ pub fn (mut s Sim) push(c cmd.Command) cmd.PushResult {
 }
 
 // Kuyruğu o anki tick numarasıyla uygular.
-// Uygulanan spawn'lar on_spawn için biriktirilir (P8: önceki adımın betik aşamasından beri).
+// Uygulanan spawn'lar on_spawn için biriktirilir (P8: önceki adımın betik aşamasından beri); betik çalışma
+// zamanı ilk load_script'te kurulduğundan, ondan önceki flush'ların spawn'ları toplanmaz (B2).
 pub fn (mut s Sim) flush() u32 {
 	ok := s.queue.flush(mut s.world, s.current_tick, mut s.recorder, mut s.history)
-	if ok > 0 {
+	if ok > 0 && s.rt.ready() {
 		s.note_spawns()
 	}
 	return ok

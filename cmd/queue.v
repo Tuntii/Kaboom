@@ -91,7 +91,9 @@ pub fn (mut q CommandQueue) flush(mut w ecs.World, tick u64, mut rec Recorder, m
 				hist.capture_before(&w, c)
 			}
 			r := apply(mut w, c)
-			hist.commit_capture(r)
+			if c.source != .script {
+				hist.commit_capture(r)
+			}
 			unsafe {
 				q.results[i] = r
 			}

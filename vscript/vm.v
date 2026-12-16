@@ -33,8 +33,9 @@ pub:
 // dt ve tick, run'dan önce çağıran tarafından yazılır.
 pub struct Vm {
 mut:
-	regs    &Value
-	log_buf &LogEntry
+	// Sıfır değerli Vm (betik çalışma zamanı henüz kurulmamış Sim) için nil; run'dan önce Vm.new ile kurulur.
+	regs    &Value    = unsafe { nil }
+	log_buf &LogEntry = unsafe { nil }
 	log_cap u32
 	fault   ecs.EntityID // builtin hatasında ilgili varlık
 pub mut:
@@ -80,12 +81,13 @@ pub fn (mut vm Vm) clear_log() {
 
 fn err_message(code ErrCode) string {
 	return match code {
-		.e_type { 'işlenen tipi uygun değil' }
-		.e_div_zero { 'sıfıra bölme' }
-		.e_missing_component { 'varlıkta bileşen yok' }
-		.e_dead_entity { 'varlık canlı değil' }
-		.e_fuel { 'buyruk bütçesi bitti' }
-		.e_queue_full { 'komut kuyruğu dolu' }
+		.e_type { msg_rt_type }
+		.e_div_zero { msg_rt_div_zero }
+		.e_missing_component { msg_rt_missing_component }
+		.e_dead_entity { msg_rt_dead_entity }
+		.e_fuel { msg_rt_fuel }
+		.e_queue_full { msg_rt_queue_full }
+		.e_bad_pc { msg_rt_bad_pc }
 		else { 'çalışma zamanı hatası' }
 	}
 }
@@ -406,10 +408,9 @@ pub fn (mut vm Vm) run(ch &Chunk, h &Handler, args []Value, w &ecs.World, mut q 
 	mut left := fuel
 	null_e := ecs.null_entity
 	for {
+		// Derleyici her handler'ı ret ile bitirir; kod dışına çıkmak bozuk chunk demektir.
 		if pc < 0 || pc >= ch.code.len {
-			return RunResult{
-				ok: true
-			}
+			return fail(mut q, mark, ch, pc, .e_bad_pc, null_e)
 		}
 		if left == 0 {
 			return fail(mut q, mark, ch, pc, .e_fuel, null_e)

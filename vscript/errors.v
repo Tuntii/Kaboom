@@ -25,6 +25,7 @@ pub enum ErrCode as u8 {
 	e_dead_entity
 	e_fuel
 	e_queue_full
+	e_bad_pc
 }
 
 // Ajana giden ad: E_SYNTAX gibi.
@@ -90,6 +91,16 @@ const msg_jump_too_far = 'atlama çok uzun (en çok 32768 buyruk); bloğu küç�
 const msg_loop_too_long = 'döngü gövdesi çok uzun (en çok 32767 buyruk)'
 const msg_block_too_deep = 'blok iç içeliği sınırı aşıldı ({sinir})'
 const msg_expr_too_deep = 'ifade iç içeliği sınırı aşıldı ({sinir})'
+
+// ---- Çalışma zamanı mesajları ----
+// Yer tutucusuz sabitler (tick yolu tahsis yapmaz); vm.v err_message ve reference.v ErrDoc.template kullanır.
+const msg_rt_type = 'işlenen tipi uygun değil'
+const msg_rt_div_zero = 'sıfıra bölme'
+const msg_rt_missing_component = 'varlıkta bileşen yok'
+const msg_rt_dead_entity = 'varlık canlı değil'
+const msg_rt_fuel = 'buyruk bütçesi bitti'
+const msg_rt_queue_full = 'komut kuyruğu dolu'
+const msg_rt_bad_pc = 'buyruk sayacı kodun dışında (bozuk chunk)'
 
 struct MsgTmpl {
 	code ErrCode

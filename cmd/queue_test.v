@@ -39,6 +39,20 @@ fn test_flush_captures_external_only() {
 	assert hist.undo_len() == 1
 }
 
+// Script komutu commit_capture'a da girmez: geçmişte hazır bekleyen yakalama script sonucuyla işlenmemeli.
+fn test_flush_script_skips_commit_capture() {
+	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
+	defer {
+		memory.release(region)
+	}
+	e := w.spawn() or { panic('spawn') }
+	assert w.add_component(e, ecs.transform_id) == .ok
+	hist.capture_before(&w, Command{ kind: .set_field, source: .agent, entity: e, comp: 0, field: 0, value: bits(5.0) })
+	q.push(Command{ kind: .set_field, source: .script, entity: e, comp: 0, field: 0, value: bits(2.0) })
+	assert q.flush(mut w, 0, mut rec, mut hist) == 1
+	assert hist.undo_len() == 0
+}
+
 fn test_flush_applies_by_source_class_then_push_order() {
 	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
 	defer {

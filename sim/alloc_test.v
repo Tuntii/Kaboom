@@ -169,3 +169,42 @@ fn test_scripted_step_zero_heap_allocs() {
 	assert s.recorder.len() > 0
 	assert s.runtime_errors(0).len > 0
 }
+
+// unload ve aynı adla yeniden yükleme eski chunk'ın dizilerini bırakır; halka kaydının betik adı yaşar.
+fn test_unload_and_reload_free_chunk() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap ile calistir')
+		return
+	}
+	mut s, region := open_sim(Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+	})
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	reg := ecs.core_registry() or { panic(err) }
+	e := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e, ecs.sprite_id)
+	src := '@event on_tick(e) with Sprite {\n\tlog(e.Sprite.r)\n}\n'
+	r1 := vscript.compile('a', src, &reg)
+	s.load_script('a', r1.chunk or { panic('derleme') }) or { panic(err) }
+	s.step()
+	r2 := vscript.compile('a', src, &reg)
+	ch2 := r2.chunk or { panic('derleme') }
+	live0 := memory.heap_live_count()
+	s.load_script('a', ch2) or { panic(err) }
+	assert memory.heap_live_count() < live0
+	// Aynı chunk yeniden yüklenince hiçbir şey bırakılmaz.
+	live1 := memory.heap_live_count()
+	s.load_script('a', ch2) or { panic(err) }
+	assert memory.heap_live_count() == live1
+	s.step()
+	assert s.unload_script('a')
+	assert memory.heap_live_count() < live1
+	errs := s.runtime_errors(0)
+	assert errs.len == 2
+	assert errs[0].script == 'a' && errs[1].script == 'a'
+}

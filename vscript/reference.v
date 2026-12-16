@@ -201,33 +201,38 @@ pub const error_docs = [
 	},
 	ErrDoc{
 		code:     .e_type
-		template: 'işlenen tipi uygun değil'
+		template: msg_rt_type
 		desc:     'Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı).'
 	},
 	ErrDoc{
 		code:     .e_div_zero
-		template: 'sıfıra bölme'
+		template: msg_rt_div_zero
 		desc:     'Çalışma zamanı. Yalnız iki i32 işlenenle `/` ve `%`; f64 bölme IEEE kurallarıyla çalışır.'
 	},
 	ErrDoc{
 		code:     .e_missing_component
-		template: 'varlıkta bileşen yok'
+		template: msg_rt_missing_component
 		desc:     'Çalışma zamanı. Okunan ya da yazılan alanın bileşeni varlıkta yok.'
 	},
 	ErrDoc{
 		code:     .e_dead_entity
-		template: 'varlık canlı değil'
+		template: msg_rt_dead_entity
 		desc:     'Çalışma zamanı. Alan erişimi ya da `despawn`, `add`, `remove` canlı olmayan varlığa yapıldı.'
 	},
 	ErrDoc{
 		code:     .e_fuel
-		template: 'buyruk bütçesi bitti'
+		template: msg_rt_fuel
 		desc:     'Çalışma zamanı. Handler çağrısı bütçesindeki buyruk sayısını aştı (her buyruk 1). Sonsuz döngü bu hatayı verir.'
 	},
 	ErrDoc{
 		code:     .e_queue_full
-		template: 'komut kuyruğu dolu'
+		template: msg_rt_queue_full
 		desc:     'Çalışma zamanı. Komut kuyruğu kapasitesi doldu; handler geri alınır.'
+	},
+	ErrDoc{
+		code:     .e_bad_pc
+		template: msg_rt_bad_pc
+		desc:     'Çalışma zamanı. Buyruk sayacı kodun dışına çıktı (`ret` olmadan biten ya da dışarı atlayan elle yapılmış chunk); derleyici çıktısında görülmez. Handler geri alınır.'
 	},
 ]
 

@@ -35,6 +35,20 @@ fn test_every_error_code_has_row() {
 	assert error_docs.len == n, 'hata tablosunda fazla ya da çift satır var'
 }
 
+// Çalışma zamanı kodlarının satırı VM'in ürettiği mesajı gösterir (aynı msg_rt_ sabiti).
+fn test_runtime_rows_match_vm_messages() {
+	mut n := 0
+	for d in error_docs {
+		if d.code == .e_type || u8(d.code) > u8(ErrCode.e_type) {
+			assert d.template != '' && d.template == err_message(d.code), '${d.code.name()}: şablon VM mesajıyla uyuşmuyor'
+			n++
+		} else {
+			assert d.template == '', '${d.code.name()}: derleme kodunun şablonu compile_msgs\'ten gelir'
+		}
+	}
+	assert n == 7
+}
+
 fn test_every_builtin_has_row() {
 	for b in builtins {
 		d := builtin_doc(b.name) or { panic('yerleşik tabloda yok: ${b.name}') }
@@ -107,7 +121,7 @@ fn test_every_diagnostic_call_uses_declared_template() {
 	errs_src := os.read_file(os.join_path(dir, 'errors.v')) or { panic(err) }
 	mut names := []string{}
 	for l in errs_src.split_into_lines() {
-		if l.starts_with('const msg_') {
+		if l.starts_with('const msg_') && !l.starts_with('const msg_rt_') {
 			names << l.all_after('const ').all_before(' ')
 		}
 	}

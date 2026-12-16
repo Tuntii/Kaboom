@@ -407,6 +407,7 @@ fn test_vm_no_alloc() {
 }
 
 // 254 yerel varken dt()/tick() çağrı tabanı 255'e düşer; regs[256] okunmamalı.
+// Taşan okuma davranışla yakalanamaz (dt/tick işleneni kullanmaz); bu yalnız doğruluk testidir (B3).
 fn test_builtin_at_top_register() {
 	mut en := new_env()
 	defer { en.close() }
@@ -421,4 +422,30 @@ fn test_builtin_at_top_register() {
 	assert en.q.len() == 2
 	assert en.q.command(0).value == u64(math.f32_bits(f32(0.25)))
 	assert en.q.command(1).value == u64(math.f32_bits(f32(42)))
+}
+
+// Bozuk chunk: ret'siz biten kod, kod dışı giriş ve dışarı atlama E_BAD_PC verir; kuyruk geri alınır.
+fn test_pc_out_of_range_is_error() {
+	mut en := new_env()
+	defer { en.close() }
+	e := en.spawn_full()
+	ends := mk_chunk([encode_abx(.loadk, 0, 0)], [val_f64(1)])
+	r := en.go(&ends, [val_entity(e)], 100)
+	assert !r.ok
+	err := r.err or { panic('hata yok') }
+	assert err.code == .e_bad_pc
+	assert err.message == msg_rt_bad_pc
+	assert err.line == 0
+	mut entry := mk_chunk([encode_abc(.ret, 0, 0, 0)], []Value{})
+	entry.handlers = [Handler{
+		entry: 5
+		nregs: 8
+	}]
+	assert (en.go(&entry, []Value{}, 100).err or { panic('hata yok') }).code == .e_bad_pc
+	before := en.q.len()
+	jump := mk_chunk([encode_abc(.call_builtin, 0, u8(b_despawn), 1), encode_asbx(.jmp, 0, 10)],
+		[]Value{})
+	rj := en.go(&jump, [val_nil, val_entity(e)], 100)
+	assert (rj.err or { panic('hata yok') }).code == .e_bad_pc
+	assert en.q.len() == before
 }

@@ -423,3 +423,74 @@ fn test_replay_matches_with_flush_between_ticks() {
 	assert r.hash == s.state_hash()
 	assert error_count(&s) == 0
 }
+
+// B2: betik tamponları Sim arenasına girmez; betik yüklemeyen Sim için bölge yoktur.
+fn test_script_runtime_is_lazy() {
+	reg := ecs.core_registry() or { panic(err) }
+	cfg := small_cfg()
+	bare := Config{
+		...cfg
+		event_capacity: 0
+		script_fuel:    0
+		error_ring:     0
+	}
+	assert cfg.bytes_needed(&reg) == bare.bytes_needed(&reg)
+	need := cfg.bytes_needed(&reg)
+	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	defer { memory.release(region) }
+	mut a := memory.LinearArena.new(region, need)
+	mut s := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
+	used := a.used()
+	assert !s.rt.ready()
+	// Çalışma zamanı yokken sayaçlar ve halka boş; spawn'lar toplanmaz.
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.step()
+	assert s.spawn_events_dropped() == 0 && s.runtime_errors_dropped() == 0
+	assert s.runtime_errors(0).len == 0
+	load(mut s, 'lg', '@event on_tick(e) {\n\tlog(1)\n}\n')
+	assert s.rt.ready()
+	assert a.used() == used
+	s.step()
+	assert logged(&s, 'lg', 0).len == 1
+	s.free()
+	assert !s.rt.ready()
+	s.free() // ikinci free bölgeyi yeniden bırakmaz
+	assert s.runtime_errors(0).len == 0
+	assert s.scripts() == ['lg']
+}
+
+// load_script her FieldRef'i registry'ye karşı doğrular: bileşen, alan indeksi ve tip.
+fn test_load_script_validates_fields() {
+	mut s, region := open_sim(small_cfg())
+	defer { memory.release(region) }
+	reg := ecs.core_registry() or { panic(err) }
+	res := vscript.compile('f', '@event on_tick(e) {\n\te.Transform.x = 1\n}\n', &reg)
+	good := res.chunk or { panic('derleme hatasi') }
+	f0 := good.fields[0]
+	bad_idx := vscript.Chunk{
+		...good
+		fields: [vscript.FieldRef{ comp: f0.comp, field: 200, typ: f0.typ }]
+	}
+	mut m_bad_idx := ''
+	s.load_script('f', bad_idx) or { m_bad_idx = err.msg() }
+	assert m_bad_idx.contains('alan 200'), m_bad_idx
+	bad_typ := vscript.Chunk{
+		...good
+		fields: [vscript.FieldRef{ comp: f0.comp, field: f0.field, typ: .entity }]
+	}
+	mut m_bad_typ := ''
+	s.load_script('f', bad_typ) or { m_bad_typ = err.msg() }
+	assert m_bad_typ.contains('tipi'), m_bad_typ
+	bad_comp := vscript.Chunk{
+		...good
+		fields: [vscript.FieldRef{ comp: 999, field: 0, typ: .f32_ }]
+	}
+	mut m_bad_comp := ''
+	s.load_script('f', bad_comp) or { m_bad_comp = err.msg() }
+	assert m_bad_comp.contains('999'), m_bad_comp
+	assert s.scripts().len == 0
+	// Reddedilen yükleme çalışma zamanını kurmaz.
+	assert !s.rt.ready()
+	s.load_script('f', good) or { panic(err) }
+	assert s.scripts() == ['f']
+}
