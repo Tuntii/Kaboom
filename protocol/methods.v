@@ -33,7 +33,7 @@ struct CommandDoc {
 }
 
 // Yol alan altı metodun (scene.load, scene.save, script.load {path}, record.stop, replay.run, capture.screenshot) ortak kuralı.
-const root_rule = '--root verilmişse path kökün içinde olmalı (mutlak ya da düz göreli, .. çözülmüş, Windows\'ta büyük/küçük harf duyarsız), yoksa 1014 path_outside_root; reddedilenler: sürücüye göreli yol (C:x), sürücüsüz kök-göreli yol (\\x; geçerli sürücüye çözülür, kökün içine düşmedikçe reddedilir), Windows\'ta ayrılmış aygıt adları (CON, NUL, COM1 ...) ve ilk iki karakterden sonra ":" içeren yol; sembolik bağlar ve birleşim noktaları çözülmez; dönen ya da echo edilen path (io_error data.path ve derleme hatası file dahil) normal mutlak yoldur; kök yoksa kısıt yok'
+const root_rule = '--root verilmişse path kökün içinde olmalı (mutlak ya da düz göreli, .. çözülmüş, Windows\'ta büyük/küçük harf duyarsız), yoksa 1014 path_outside_root; reddedilenler: sürücüye göreli yol (C:x), sürücüsüz kök-göreli yol (\\x; geçerli sürücüye çözülür, kökün içine düşmedikçe reddedilir), Windows\'ta ayrılmış aygıt adları (CON, NUL, COM1 ...) ve ilk iki karakterden sonra ":" içeren yol; sembolik bağlar ve birleşim noktaları çözülmez; başarılı sonuçta dönen path, io_error data.path ve derleme hatası file normal mutlak yoldur (1014 data.path gönderilen ham yolu gösterir); kök yoksa kısıt yok'
 
 const command_docs = [
 	CommandDoc{
