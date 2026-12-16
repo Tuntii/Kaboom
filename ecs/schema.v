@@ -219,13 +219,26 @@ pub fn (mut r Registry) define(name string, fields []FieldSchema) !u16 {
 	return id
 }
 
+// clone'un ya da define'ların V heap'teki dizilerini bırakır; ikinci çağrı zararsızdır.
+pub fn (mut r Registry) free() {
+	for i in 0 .. r.comps.len {
+		unsafe { r.comps[i].fields.free() }
+	}
+	unsafe { r.comps.free() }
+	r.static_n = 0
+	r.defined = false
+}
+
 // Yalnız geri alma içindir: define'ın hemen ardından başarısız olan depo ekleme sonrası kaydı n bileşene indirir.
 // n statik sayıya düşerse define bilgisi de sıfırlanır.
 pub fn (mut r Registry) truncate(n u16) {
 	if int(n) >= r.comps.len {
 		return
 	}
-	r.comps = r.comps[..n].clone()
+	for i in int(n) .. r.comps.len {
+		unsafe { r.comps[i].fields.free() }
+	}
+	r.comps.trim(int(n))
 	if r.defined && n <= r.static_n {
 		r.defined = false
 		r.static_n = 0
@@ -235,6 +248,7 @@ pub fn (mut r Registry) truncate(n u16) {
 // Alanlar dahil tam bağımsız kopya: kopyaya yapılan tanım orijinali değiştirmez.
 pub fn (r &Registry) clone() Registry {
 	mut out := Registry{
+		comps:    []ComponentSchema{cap: r.comps.len}
 		static_n: r.static_n
 		defined:  r.defined
 	}

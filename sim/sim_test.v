@@ -181,6 +181,27 @@ fn test_define_identical_is_noop_and_conflict() {
 	assert false
 }
 
+fn test_define_max_components_is_budget_error() {
+	cfg := Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	for i in int(s.reg.count()) .. ecs.max_components {
+		s.define_component('C${i}', health_fields())!
+	}
+	s.define_component('Extra', health_fields()) or {
+		assert err.code() == err_component_budget
+		return
+	}
+	assert false
+}
+
 fn test_define_budget() {
 	cfg := Config{
 		capacity:               1000

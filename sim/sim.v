@@ -132,18 +132,23 @@ pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Si
 	mut comp_arena := memory.LinearArena.new(unsafe { nil }, 0)
 	if my_reg.static_count() < my_reg.count() {
 		comp_region = memory.reserve(cfg.script_component_bytes) or {
+			my_reg.free()
 			parent.rewind(m)
 			return none
 		}
 		comp_arena = memory.LinearArena.new(comp_region, cfg.script_component_bytes)
 		for id in my_reg.static_count() .. my_reg.count() {
 			schema := my_reg.component(id) or { break }
-			world2.add_store(mut comp_arena, field_types(schema.fields)) or {
+			mut types := field_types(schema.fields)
+			world2.add_store(mut comp_arena, types) or {
+				unsafe { types.free() }
+				my_reg.free()
 				world2.free()
 				memory.release(comp_region)
 				parent.rewind(m)
 				return none
 			}
+			unsafe { types.free() }
 		}
 	}
 	return Sim{
@@ -170,6 +175,7 @@ pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Si
 pub fn (mut s Sim) free() {
 	s.world.free()
 	s.rt.release()
+	s.reg.free()
 	if s.comp_region != unsafe { nil } {
 		memory.release(s.comp_region)
 		s.comp_region = unsafe { nil }
@@ -314,8 +320,15 @@ pub fn (mut s Sim) define_component(name string, fields []ecs.FieldSchema) !u16 
 	}
 	m := s.comp_arena.mark()
 	n := s.reg.count()
+	if n >= ecs.max_components {
+		return error_with_code('bileşen üst sınırı aşıldı: ${ecs.max_components}', err_component_budget)
+	}
 	id := s.reg.define(name, fields)!
-	s.world.add_store(mut s.comp_arena, field_types(fields)) or {
+	mut types := field_types(fields)
+	defer {
+		unsafe { types.free() }
+	}
+	s.world.add_store(mut s.comp_arena, types) or {
 		s.comp_arena.rewind(m)
 		s.reg.truncate(n)
 		return error_with_code('bileşen ${name} deposu betik arenasına sığmadı', err_component_budget)
