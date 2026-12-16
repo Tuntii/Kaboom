@@ -1,0 +1,28 @@
+handler on_tick with=[] entry=0 nregs=6 line=1
+0000 LOADK        R1 K0 ; 1.0
+0001 LOADK        R2 K1 ; 2.0
+0002 LOADK        R3 K2 ; 3.0
+0003 MUL          R2 R2 R3
+0004 ADD          R1 R1 R2
+0005 LOADK        R2 K3 ; 4.0
+0006 SUB          R2 R1 R2
+0007 LOADK        R3 K1 ; 2.0
+0008 DIV          R2 R2 R3
+0009 LOADK        R3 K2 ; 3.0
+0010 MOD          R2 R2 R3
+0011 NEG          R3 R1
+0012 LT           R4 R1 R2
+0013 TEST         R4 +4 -> 0018
+0014 LOADK        R5 K4 ; 0.0
+0015 LE           R5 R5 R3
+0016 NOT          R5 R5
+0017 MOVE         R4 R5
+0018 NOT          R5 R4
+0019 TEST         R5 +2 -> 0022
+0020 EQ           R5 R2 R1
+0021 MOVE         R4 R5
+0022 LOADBOOL     R5 false
+0023 EQ           R5 R4 R5
+0024 NOT          R5 R5
+0025 MOVE         R1 R5
+0026 RET

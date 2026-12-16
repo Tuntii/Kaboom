@@ -194,25 +194,23 @@ fn test_load_rejects_checksum_mismatch() {
 	assert false
 }
 
-fn test_load_rejects_script_source_with_index() {
+// Script komutları kayda girer (spec §9); yükleyici onları kabul eder.
+fn test_load_accepts_script_source() {
 	region, mut rec := recorder_env(4)
 	defer {
 		memory.release(region)
 	}
 	rec.start([]u8{}, 0)
 	rec.append(1, Command{ kind: .spawn, source: .agent })
-	rec.append(2, Command{ kind: .spawn, source: .script })
+	rec.append(2, Command{ kind: .despawn, source: .script })
 	path := temp_record_path('script_source')
 	defer {
 		os.rm(path) or {}
 	}
 	rec.save(path, 100, 2) or { panic(err) }
-	load_recording(path) or {
-		assert err.msg().contains('kayit 1')
-		assert err.msg().contains('script')
-		return
-	}
-	assert false
+	got := load_recording(path) or { panic(err) }
+	assert got.entries.len == 2
+	assert got.entries[1].cmd.source == .script
 }
 
 fn test_load_rejects_non_monotonic_ticks_with_index() {

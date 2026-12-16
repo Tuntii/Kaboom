@@ -5,6 +5,7 @@ import sim
 import cmd
 import ecs
 import memory
+import vscript
 
 fn new_server() Server {
 	return Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
@@ -1099,6 +1100,9 @@ fn test_physics_stats_method() {
 	assert pick(st, 'contacts').f64() == 1
 	assert pick(st, 'dynamic').f64() == 2
 	assert pick(st, 'dropped_contacts').f64() == 0
+	assert pick(st, 'dropped_events').f64() == 0
+	assert pick(st, 'dropped_spawn_events').f64() == 0
+	assert pick(st, 'dropped_runtime_errors').f64() == 0
 	assert pick(st, 'walls').f64() == 0
 	assert pick(st, 'cell_size').f64() > 0
 	cmds := items(pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":4,"method":"schema.commands"}')),
@@ -1110,4 +1114,298 @@ fn test_physics_stats_method() {
 		}
 	}
 	assert found
+}
+
+// Betik yüklüyken adım kuyrukta script komutu bırakır; entity.spawn yine de yeni varlığın id'sini dönmeli.
+fn test_spawn_returns_new_id_with_script_pending() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	_ = call(mut s,
+		'{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Sprite":{}}}}')
+	res := vscript.compile('r', '@event on_tick(e) with Sprite {\n\te.Sprite.r = e.Sprite.r + 1\n}\n',
+		&s.reg)
+	ch := res.chunk or { panic('derleme hatasi') }
+	s.engine.load_script('r', ch) or { panic(err) }
+	_ = call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.step","params":{"n":1}}')
+	r := call(mut s,
+		'{"jsonrpc":"2.0","id":3,"method":"entity.spawn","params":{"components":{"Body":{"vx":2}}}}')
+	assert pick(result_of(r), 'entity').f64() == 1
+	g := result_of(call(mut s,
+		'{"jsonrpc":"2.0","id":4,"method":"entity.get","params":{"entity":1}}'))
+	assert pick(pick(pick(g, 'components'), 'Body'), 'vx').f64() == 2
+}
+
+fn script_load_call(mut s Server, name string, src string) Val {
+	// src JSON metni olarak elle kaçırılır (testte yalnız \n ve " kullanılır).
+	esc := src.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+	return result_of(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"${name}","source":"${esc}"}}'))
+}
+
+fn test_failed_reload_keeps_old() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	good := '@event on_tick(e) with Body, Sprite {\n e.Sprite.g = 0.5\n}\n'
+	r := script_load_call(mut s, 'rule', good)
+	assert at(r, 'ok').as_bool()
+	id := int(at(r, 'script_id').f64())
+	h1 := str_of(at(items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"script.list"}')), 'scripts'))[0],
+		'source_hash'))
+	bad := script_load_call(mut s, 'rule', '@event on_tick(e) with Nope {\n}\n')
+	assert !at(bad, 'ok').as_bool()
+	assert items(at(bad, 'errors')).len == 1
+	assert str_of(at(items(at(bad, 'errors'))[0], 'file')) == 'rule'
+	lst := items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"script.list"}')), 'scripts'))
+	assert lst.len == 1
+	assert str_of(at(lst[0], 'source_hash')) == h1
+	assert int(at(lst[0], 'script_id').f64()) == id
+	assert items(at(lst[0], 'handlers')).map(str_of(it)) == ['on_tick']
+	// Eski sürüm çalışmaya devam eder.
+	call(mut s, '{"jsonrpc":"2.0","id":4,"method":"entity.spawn","params":{"components":{"Transform":{},"Body":{},"Sprite":{"size":1}}}}')
+	call(mut s, '{"jsonrpc":"2.0","id":5,"method":"sim.step","params":{"n":2}}')
+	g := at(at(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"entity.get","params":{"entity":0}}')),
+		'components'), 'Sprite'), 'g').f64()
+	assert g == 0.5
+}
+
+// Geçerli yeniden yükleme yerinde değiştirir: aynı script_id, liste uzunluğu değişmez.
+fn test_same_name_reload_keeps_id() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	r0 := script_load_call(mut s, 'other', '@event on_tick(e) with Body {\n}\n')
+	assert at(r0, 'ok').as_bool()
+	r := script_load_call(mut s, 'rule', '@event on_tick(e) with Body, Sprite {\n e.Sprite.g = 0.5\n}\n')
+	id := int(at(r, 'script_id').f64())
+	r2 := script_load_call(mut s, 'rule', '@event on_tick(e) with Body {\n}\n')
+	assert at(r2, 'ok').as_bool()
+	assert int(at(r2, 'script_id').f64()) == id
+	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"script.list"}')), 'scripts')).len == 2
+}
+
+fn test_script_path_follows_scene_load_rule() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	// scene.load ile aynı yol kuralı: kök kısıtı yok; okunamayan yol io_error (1010), aşırı uzun yol -32602.
+	missing := os.join_path(os.temp_dir(), 'vcore_no_such_dir', '..', '..', 'nope.vs').replace('\\', '/')
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"x","path":"${missing}"}}')) == 1010
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"scene.load","params":{"path":"${missing}"}}')) == 1010
+	long := 'a'.repeat(2000)
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"script.load","params":{"name":"x","path":"${long}"}}')) == -32602
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":4,"method":"script.load","params":{"name":"x"}}')) == -32602
+	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"script.list"}')), 'scripts')).len == 0
+}
+
+fn test_schema_script_and_unload_and_errors() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	sc := result_of(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"schema.script"}'))
+	assert items(at(sc, 'builtins')).len == vscript.builtins.len
+	assert items(at(sc, 'error_codes')).len == vscript.error_docs.len
+	assert items(at(sc, 'opcodes')).len == vscript.opcode_docs.len
+	assert items(at(sc, 'events')).len == vscript.event_docs.len
+	assert items(at(sc, 'statements')).len == vscript.stmt_docs.len
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"script.unload","params":{"name":"zzz"}}')) == -32602
+	script_load_call(mut s, 'lg', '@event on_tick(e) with Body {\n log(7)\n}\n')
+	call(mut s, '{"jsonrpc":"2.0","id":3,"method":"entity.spawn","params":{"components":{"Body":{}}}}')
+	call(mut s, '{"jsonrpc":"2.0","id":4,"method":"sim.step","params":{"n":2}}')
+	er := result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"script.errors","params":{"since_tick":0}}'))
+	l := items(at(er, 'errors'))
+	assert l.len >= 1
+	assert str_of(at(l[0], 'kind')) == 'info'
+	assert at(l[0], 'value').f64() == 7
+	assert at(er, 'dropped').f64() == 0
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"script.unload","params":{"name":"lg"}}')) == -1
+	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":7,"method":"script.list"}')), 'scripts')).len == 0
+}
+
+// Betikler kuyruğu doldursa da protokol yazmaları (ajan spawn'ı) bekleyen script komutlarını önce uygular.
+fn test_script_full_queue_does_not_lock_writes() {
+	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 4, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	defer {
+		s.close()
+	}
+	script_load_call(mut s, 'fill', '@event on_tick(e) with Sprite {\n e.Sprite.g = 0.5\n}\n')
+	for i in 0 .. 4 {
+		r := call(mut s, '{"jsonrpc":"2.0","id":${i + 1},"method":"entity.spawn","params":{"components":{"Sprite":{}}}}')
+		assert error_code(r) == -1
+	}
+	call(mut s, '{"jsonrpc":"2.0","id":10,"method":"sim.step","params":{"n":1}}')
+	assert s.engine.queue.len() == 4
+	r := call(mut s, '{"jsonrpc":"2.0","id":11,"method":"entity.spawn","params":{"components":{"Body":{}}}}')
+	assert error_code(r) == -1
+}
+
+// --- Task 3: yol kökü, ön flush, değişim sayacı, B6 ---
+
+fn root_dir() string {
+	return os.join_path(os.temp_dir(), 'vcore_root_test').replace('\\', '/')
+}
+
+fn test_resolve_in_root_rules() {
+	r := os.join_path(os.temp_dir(), 'vcore_rt_a')
+	assert resolve_in_root(r, os.join_path(r, 'x.vscene')) != none
+	assert resolve_in_root(r, r) != none
+	assert resolve_in_root(r, r + 'b/x.vscene') == none, 'önek hilesi'
+	assert resolve_in_root(r, os.join_path(r, '..', 'x.vscene')) == none
+	assert resolve_in_root(r, os.join_path(r, 'sub', '..', 'x.vscene')) != none
+	// Dönen yol normal ve mutlaktır (.. çözülmüş): açılan yol denetlenen yoldur.
+	got := resolve_in_root(r, os.join_path(r, 'sub', '..', 'x.vscene')) or { '' }
+	assert !got.contains('..')
+	$if windows {
+		assert resolve_in_root(r.to_upper(), os.join_path(r.to_lower(), 'X.vscene')) != none
+		drive := os.getwd()[..2]
+		assert resolve_in_root(r, drive + '..\\x') == none, 'sürücüye göreli'
+		assert resolve_in_root(r, drive + 'x') == none
+		assert resolve_in_root(r, drive) == none
+		assert resolve_in_root(r, '\\x') == none, 'sürücüsüz kök-göreli kökün dışına düşer'
+		for bad in ['CON', 'nul.txt', 'sub\\COM1', 'x/Lpt9.log', 'aux. ', 'PRN..'] {
+			assert resolve_in_root(r, os.join_path(r, bad)) == none, bad
+		}
+		assert resolve_in_root(r, os.join_path(r, 'com10.txt')) != none
+		assert resolve_in_root(r, os.join_path(r, 'console.vscene')) != none
+		assert resolve_in_root(r, os.join_path(r, 'a.txt:stream')) == none, 'alternatif veri akışı'
+	}
+}
+
+fn test_set_root_rejects_bad_roots() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	s.set_root('') or { panic(err) }
+	if _ := s.set_root(os.join_path(os.temp_dir(), 'vcore_no_such_root_dir')) {
+		assert false, 'var olmayan dizin kök olamaz'
+	}
+	assert s.root == ''
+	$if windows {
+		drive := os.getwd()[..2]
+		for bad in [drive, drive + 'x', drive + '..\\x'] {
+			if _ := s.set_root(bad) {
+				assert false, 'sürücüye göreli kök: ${bad}'
+			}
+		}
+	}
+	s.set_root(os.temp_dir()) or { panic(err) }
+	assert s.root != ''
+}
+
+fn test_root_unset_allows_any_path() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	dir := root_dir()
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	p := '${dir}/free.vscene'
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"scene.save","params":{"path":"${p}"}}')) == -1
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"scene.load","params":{"path":"${p}"}}')) == -1
+}
+
+fn test_root_confines_scene_and_script_paths() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	dir := root_dir()
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir + '/in') or { panic(err) }
+	os.mkdir_all(dir + 'b') or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+		os.rmdir_all(dir + 'b') or {}
+	}
+	os.write_file(dir + '/in/a.vs', '@event on_tick(e) with Body {\n}\n') or { panic(err) }
+	os.write_file(dir + 'b/a.vs', '@event on_tick(e) with Body {\n}\n') or { panic(err) }
+	s.set_root(dir + '/in') or { panic(err) }
+	inside := '${dir}/in/s.vscene'
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"scene.save","params":{"path":"${inside}"}}')) == -1
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"scene.load","params":{"path":"${inside}"}}')) == -1
+	r := call(mut s, '{"jsonrpc":"2.0","id":3,"method":"script.load","params":{"name":"a","path":"${dir}/in/a.vs"}}')
+	assert at(result_of(r), 'ok').as_bool()
+	escapes := ['${dir}/out.vscene', '${dir}/in/../out.vscene', '${dir}b/out.vscene']
+	for esc in escapes {
+		assert error_code(call(mut s, '{"jsonrpc":"2.0","id":4,"method":"scene.save","params":{"path":"${esc}"}}')) == 1014
+		assert error_code(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"scene.load","params":{"path":"${esc}"}}')) == 1014
+		assert error_code(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"script.load","params":{"name":"b","path":"${esc}"}}')) == 1014
+	}
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":7,"method":"script.load","params":{"name":"b","path":"${dir}b/a.vs"}}')) == 1014
+	// Her yol alan metot kökü uygular (capture.screenshot denetimi pencere kancasından önce yapılır).
+	for m in ['record.stop', 'replay.run', 'capture.screenshot'] {
+		assert error_code(call(mut s, '{"jsonrpc":"2.0","id":9,"method":"${m}","params":{"path":"${dir}/out.bin"}}')) == 1014, m
+	}
+	$if windows {
+		drive := os.getwd()[..2]
+		for esc in ['${drive}..\\\\out.vscene', '${drive}out.vscene'] {
+			assert error_code(call(mut s, '{"jsonrpc":"2.0","id":10,"method":"scene.save","params":{"path":"${esc}"}}')) == 1014
+			assert error_code(call(mut s, '{"jsonrpc":"2.0","id":11,"method":"scene.load","params":{"path":"${esc}"}}')) == 1014
+			assert error_code(call(mut s, '{"jsonrpc":"2.0","id":12,"method":"script.load","params":{"name":"b","path":"${esc}"}}')) == 1014
+		}
+	}
+	assert !os.exists('${dir}/out.vscene')
+	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":8,"method":"script.list"}')), 'scripts')).len == 1
+}
+
+// Script komutlarıyla dolu kuyruk: commit_one (component.set) ve history.undo (apply_blocks) kilitlenmez.
+fn test_script_filled_queue_does_not_lock_commit_one_and_undo() {
+	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 4, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	defer {
+		s.close()
+	}
+	script_load_call(mut s, 'fill', '@event on_tick(e) with Sprite {\n e.Sprite.g = 0.5\n}\n')
+	for i in 0 .. 4 {
+		call(mut s, '{"jsonrpc":"2.0","id":${i + 1},"method":"entity.spawn","params":{"components":{"Sprite":{}}}}')
+	}
+	call(mut s, '{"jsonrpc":"2.0","id":10,"method":"sim.step","params":{"n":1}}')
+	assert s.engine.queue.len() == 4
+	r := call(mut s, '{"jsonrpc":"2.0","id":11,"method":"component.set","params":{"entity":0,"component":"Sprite","field":"r","value":0.25}}')
+	assert error_code(r) == -1
+	call(mut s, '{"jsonrpc":"2.0","id":12,"method":"sim.step","params":{"n":1}}')
+	assert s.engine.queue.len() == 4
+	u := result_of(call(mut s, '{"jsonrpc":"2.0","id":13,"method":"history.undo"}'))
+	assert at(u, 'applied').as_bool()
+}
+
+// Ön flush script komutlarını uyguladıysa istek sonradan hata verse bile değişim sayacı artar.
+fn test_commit_counts_flushed_script_changes() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Sprite":{}}}}')
+	script_load_call(mut s, 'w', '@event on_tick(e) with Sprite {\n e.Sprite.g = 0.5\n}\n')
+	call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.step","params":{"n":1}}')
+	before := s.change_count()
+	r := call(mut s, '{"jsonrpc":"2.0","id":3,"method":"component.set","params":{"entity":0,"component":"Body","field":"vx","value":1}}')
+	assert error_code(r) != -1
+	assert s.change_count() > before
+}
+
+// B6: sonlu olmayan f64 log değeri "inf", "-inf", "nan" metni olur; nil null kalır.
+fn test_script_errors_nonfinite_values() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	script_load_call(mut s, 'nf', '@event on_tick(e) with Body {\n log(1.0 / 0.0)\n log(-1.0 / 0.0)\n log(0.0 / 0.0)\n}\n')
+	call(mut s, '{"jsonrpc":"2.0","id":3,"method":"entity.spawn","params":{"components":{"Body":{}}}}')
+	call(mut s, '{"jsonrpc":"2.0","id":4,"method":"sim.step","params":{"n":1}}')
+	er := result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"script.errors","params":{"since_tick":0}}'))
+	vals := items(at(er, 'errors')).filter(str_of(at(it, 'kind')) == 'info').map(str_of(at(it, 'value')))
+	assert vals == ['inf', '-inf', 'nan']
 }

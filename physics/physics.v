@@ -17,6 +17,8 @@ pub:
 	walls            u32
 	dropped_statics  u32
 	cell_size        f32
+	// collision_events kapasitesini aşan temaslar (olay üretimi açıkken).
+	dropped_events u32
 }
 
 // Bileşen alan indeksleri, kurulumda kayıt defterinden bir kez çözülür.
@@ -104,11 +106,11 @@ fn take_u8(mut a memory.LinearArena, n u32) ?&u8 {
 	return unsafe { &u8(p) }
 }
 
-// Üst sınır: ızgara + gövde başına 53 bayt (10 f32, u8, iki satır u32, varlık u32) + temas + statik dizileri; her tahsis 64 bayt payı.
+// Üst sınır: ızgara + gövde başına 53 bayt (10 f32, u8, iki satır u32, varlık u32) + temas + statik dizileri (8 f32, 2 u32); her tahsis 64 bayt payı.
 pub fn Physics.bytes_needed(cap u32, contact_cap u32, static_cap u32) u64 {
 	c := u64(cap)
 	return Grid.bytes_needed(cap) + c * 53 + 2 * u64(contact_cap) * u64(sizeof(Contact)) +
-		u64(static_cap) * 32 + 24 * 64
+		u64(static_cap) * 40 + 26 * 64
 }
 
 pub fn Physics.new(mut a memory.LinearArena, reg &ecs.Registry, cap u32, contact_cap u32, static_cap u32) ?Physics {
@@ -146,6 +148,8 @@ fn alloc_physics(mut a memory.LinearArena, f Fields, cap u32, contact_cap u32, s
 		wy:    take_f32(mut a, static_cap)?
 		whx:   take_f32(mut a, static_cap)?
 		why:   take_f32(mut a, static_cap)?
+		sent:  take_u32(mut a, static_cap)?
+		went:  take_u32(mut a, static_cap)?
 	}
 	cp := a.alloc_aligned(u64(contact_cap) * u64(sizeof(Contact)), 64)?
 	pv := a.alloc_aligned(u64(contact_cap) * u64(sizeof(Contact)), 64)?
@@ -270,6 +274,7 @@ pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, 
 			p.statics.sy[ns] = ty[tr_row]
 			p.statics.sr[ns] = cr[row]
 			p.statics.srest[ns] = crest[row]
+			p.statics.sent[ns] = e
 		}
 		rad := unsafe { cr[row] }
 		if rad > maxr {
@@ -289,6 +294,7 @@ pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, 
 			p.statics.wy[nw] = ty[tr_row]
 			p.statics.whx[nw] = whx[row]
 			p.statics.why[nw] = why[row]
+			p.statics.went[nw] = e
 		}
 		nw++
 	}
@@ -369,5 +375,75 @@ pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, 
 		walls:            nw
 		dropped_statics:  dropped
 		cell_size:        cell
+	}
+}
+
+// Çarpışma olayları (spec §8): son adımın temas listesinden varlık indeks çiftleri, anahtar (min << 32 | max),
+// artan ve tekil. Kapasiteyi aşan temaslar temas sırasıyla düşer (ilk cap tutulur), dropped_events'e yazılır.
+// out ve tmp en az cap elemanlıdır. Tahsis yapmaz; fizik durumunu değiştirmez.
+pub fn (mut p Physics) collision_events(out &u64, tmp &u64, cap u32) u32 {
+	mut n := u32(0)
+	mut dropped := u32(0)
+	for i in 0 .. p.prev_n {
+		c := unsafe { p.prev[i] }
+		if n >= cap {
+			dropped++
+			continue
+		}
+		eb := match c.kind {
+			0 { c.eb }
+			1 { unsafe { p.statics.sent[c.eb] } }
+			else { unsafe { p.statics.went[c.eb] } }
+		}
+		lo := if c.ea < eb { c.ea } else { eb }
+		hi := if c.ea < eb { eb } else { c.ea }
+		unsafe {
+			out[n] = (u64(lo) << 32) | u64(hi)
+		}
+		n++
+	}
+	radix_sort_u64(out, tmp, n)
+	// Tekilleştirme: aynı varlık hem statik daire hem duvarsa çift iki kez gelir.
+	mut m := u32(0)
+	for i in 0 .. n {
+		k := unsafe { out[i] }
+		if m == 0 || unsafe { out[m - 1] } != k {
+			unsafe {
+				out[m] = k
+			}
+			m++
+		}
+	}
+	p.last = Stats{
+		...p.last
+		dropped_events: dropped
+	}
+	return m
+}
+
+// LSD taban sıralaması, 8 geçiş × 8 bit; kararlı ve deterministik. Sonuç a'dadır; tmp n elemanlık karalama.
+pub fn radix_sort_u64(a &u64, tmp &u64, n u32) {
+	if n < 2 {
+		return
+	}
+	mut src := unsafe { a }
+	mut dst := unsafe { tmp }
+	for shift := u64(0); shift < 64; shift += 8 {
+		mut count := [257]u32{}
+		for i in 0 .. n {
+			count[((unsafe { src[i] } >> shift) & 0xFF) + 1]++
+		}
+		for d in 0 .. 256 {
+			count[d + 1] += count[d]
+		}
+		for i in 0 .. n {
+			k := unsafe { src[i] }
+			d := (k >> shift) & 0xFF
+			unsafe {
+				dst[count[d]] = k
+			}
+			count[d]++
+		}
+		src, dst = dst, src
 	}
 }

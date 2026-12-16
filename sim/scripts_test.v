@@ -1,0 +1,597 @@
+module sim
+
+import os
+import ecs
+import cmd
+import memory
+import math
+import vscript
+
+fn open_sim(cfg Config) (Sim, &u8) {
+	reg := ecs.core_registry() or { panic(err) }
+	need := cfg.bytes_needed(&reg)
+	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	mut a := memory.LinearArena.new(region, need)
+	s := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
+	return s, region
+}
+
+fn small_cfg() Config {
+	return Config{
+		capacity:        64
+		queue_capacity:  4096
+		record_capacity: 65_536
+	}
+}
+
+fn load(mut s Sim, name string, src string) {
+	reg := ecs.core_registry() or { panic(err) }
+	res := vscript.compile(name, src, &reg)
+	ch := res.chunk or { panic('derleme hatasi: ${res.errors}') }
+	s.load_script(name, ch) or { panic(err) }
+}
+
+fn read_f32(s &Sim, e ecs.EntityID, comp u16, field u16) f32 {
+	bits := s.world.get_field(e, comp, field) or { panic('get_field none') }
+	return math.f32_from_bits(u32(bits))
+}
+
+fn set_f32(mut s Sim, e ecs.EntityID, comp u16, field u16, v f32) {
+	s.world.set_field(e, comp, field, u64(math.f32_bits(v)))
+}
+
+fn add_disc(mut s Sim, x f32, y f32, r f32) ecs.EntityID {
+	e := s.world.spawn() or { panic('spawn none') }
+	for c in [ecs.transform_id, ecs.body_id, ecs.collider_id, ecs.dynamics_id] {
+		s.world.add_component(e, c)
+	}
+	set_f32(mut s, e, ecs.transform_id, 0, x)
+	set_f32(mut s, e, ecs.transform_id, 1, y)
+	set_f32(mut s, e, ecs.collider_id, 0, r)
+	set_f32(mut s, e, ecs.collider_id, 1, 0.2)
+	set_f32(mut s, e, ecs.dynamics_id, 1, -9.81)
+	return e
+}
+
+fn add_wall(mut s Sim, cx f32, cy f32, hx f32, hy f32) ecs.EntityID {
+	e := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e, ecs.transform_id)
+	s.world.add_component(e, ecs.wall_id)
+	set_f32(mut s, e, ecs.transform_id, 0, cx)
+	set_f32(mut s, e, ecs.transform_id, 1, cy)
+	set_f32(mut s, e, ecs.wall_id, 0, hx)
+	set_f32(mut s, e, ecs.wall_id, 1, hy)
+	return e
+}
+
+// Betiğin log(varlık) kayıtlarının indeksleri, ring sırasıyla.
+fn logged(s &Sim, script string, since u64) []u32 {
+	mut out := []u32{}
+	for r in s.runtime_errors(since) {
+		if r.kind == .info && r.script == script {
+			out << vscript.as_entity(r.value).index()
+		}
+	}
+	return out
+}
+
+fn error_count(s &Sim) int {
+	return s.runtime_errors(0).filter(it.kind == .error).len
+}
+
+// Sprite.r: alan 1 (size, r, g, b, h, shape).
+fn test_tick_rule_applies_next_tick() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	e := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e, ecs.sprite_id)
+	load(mut s, 'r', '@event on_tick(e) with Sprite {\n\te.Sprite.r = e.Sprite.r + 1\n}\n')
+	s.step()
+	assert read_f32(&s, e, ecs.sprite_id, 1) == 0
+	assert s.queue.len() == 1
+	s.step()
+	assert read_f32(&s, e, ecs.sprite_id, 1) == 1
+	s.step()
+	assert read_f32(&s, e, ecs.sprite_id, 1) == 2
+	assert error_count(&s) == 0
+}
+
+fn test_spawn_event_once() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	load(mut s, 'sp', '@event on_spawn(e) {\n\tlog(e)\n}\n')
+	for _ in 0 .. 3 {
+		s.push(cmd.Command{ kind: .spawn, source: .agent })
+	}
+	s.step()
+	assert logged(&s, 'sp', 0) == [u32(0), 1, 2]
+	s.step()
+	assert logged(&s, 'sp', 1).len == 0
+	// LIFO boş liste: 0 sonra 2 silinir; yeni spawn'lar 2, 0 sırasıyla gelir, olay 0, 2 sırasıyla.
+	s.world.despawn(ecs.make_entity(0, 0))
+	s.world.despawn(ecs.make_entity(2, 0))
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	t := s.tick()
+	s.step()
+	assert logged(&s, 'sp', t) == [u32(0), 2]
+	s.step()
+	assert logged(&s, 'sp', t + 1).len == 0
+}
+
+// Betik içinde handler'lar dosya sırasıyla çalışır (olay türüne göre gruplanmaz): on_tick önce yazılmışsa
+// on_spawn'dan önce çalışır, bariyerde son yazan dosya sırasındaki sonuncu olur.
+fn test_handlers_run_in_file_order() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	load(mut s, 'order', '@event on_tick(e) with Sprite {\n\te.Sprite.r = 1\n}\n@event on_spawn(e) with Sprite {\n\te.Sprite.r = 2\n}\n')
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	e := ecs.make_entity(0, 0)
+	s.push(cmd.Command{ kind: .add_component, source: .agent, comp: ecs.sprite_id, entity: e })
+	s.step()
+	assert error_count(&s) == 0
+	s.step()
+	assert read_f32(&s, e, ecs.sprite_id, 1) == 2
+}
+
+// Varlıklar: 0, 1 disk; 2 duvar (statik dizin 0 → varlık 2, P1). Olaylar (0,1), (0,2), (1,2).
+fn test_collision_both_orders() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	add_disc(mut s, 0, 0.05, 0.1)
+	add_disc(mut s, 0.15, 0.05, 0.1)
+	add_wall(mut s, 0, -0.5, 2, 0.5)
+	load(mut s, 'all', '@event on_collision(a, b) {\n\tlog(a)\n\tlog(b)\n}\n')
+	load(mut s, 'col', '@event on_collision(a, b) with Collider {\n\tlog(a)\n\tlog(b)\n}\n')
+	s.step()
+	assert logged(&s, 'all', 0) == [u32(0), 1, 1, 0, 0, 2, 2, 0, 1, 2, 2, 1]
+	assert logged(&s, 'col', 0) == [u32(0), 1, 1, 0, 0, 2, 1, 2]
+	// Yükleme sırası: 'all' kayıtlarının hepsi 'col'dan önce.
+	all := s.runtime_errors(0)
+	assert all[0].script == 'all' && all[all.len - 1].script == 'col'
+	assert s.physics_stats().dropped_events == 0
+}
+
+fn overflow_logs() ([]u32, u32, u32) {
+	mut s, region := open_sim(Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+		event_capacity:  2
+	})
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	for i in 0 .. 10 {
+		add_disc(mut s, f32(i) * 0.05, 0, 0.1)
+	}
+	load(mut s, 'c', '@event on_collision(a, b) {\n\tlog(a)\n}\n')
+	s.step()
+	st := s.physics_stats()
+	return logged(&s, 'c', 0), st.dropped_events, st.contacts
+}
+
+// 10 iç içe disk, olay kapasitesi 2: ilk 2 temas tutulur, kalanı düşer ve sayılır; iki yönde 4 çağrı.
+fn test_event_overflow_counted() {
+	l1, d1, c1 := overflow_logs()
+	l2, d2, _ := overflow_logs()
+	assert c1 > 2
+	assert d1 == c1 - 2 && d2 == d1
+	assert l1.len == 4
+	assert l1 == l2
+}
+
+fn test_write_after_despawn() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	e := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e, ecs.sprite_id)
+	load(mut s, 'd', '@event on_tick(e) with Sprite {\n\tdespawn(e)\n\te.Sprite.r = 1\n}\n')
+	s.step()
+	assert s.queue.len() == 2
+	s.step()
+	assert !s.world.is_alive(e)
+	assert s.queue.result(0).status == .ok
+	assert s.queue.result(1).status == .dead_entity
+	assert s.script_rejected() == 1
+	assert error_count(&s) == 0
+}
+
+const det_src = '@event on_collision(a, b) with Body {
+	a.Body.vy = a.Body.vy + 0.5
+}
+@event on_tick(e) with Body, Transform {
+	if e.Transform.y > 3 {
+		e.Body.vx = e.Body.vx * 0.5
+	}
+}
+'
+
+// İç ölçü 4 × 6 m kutu ve n disk (sabit yerleşim).
+fn build_scene(mut s Sim, n int) {
+	add_wall(mut s, 0, -0.5, 2.5, 0.5)
+	add_wall(mut s, 0, 6.5, 2.5, 0.5)
+	add_wall(mut s, -2.5, 3, 0.5, 3.5)
+	add_wall(mut s, 2.5, 3, 0.5, 3.5)
+	for i in 0 .. n {
+		add_disc(mut s, f32(-1.8) + f32(0.3) * f32(i % 12), f32(0.15) + f32(0.3) * f32(i / 12),
+			f32(0.12))
+	}
+}
+
+fn scene_hash(with_scripts bool, ticks int) u64 {
+	mut s, region := open_sim(Config{
+		capacity:        128
+		queue_capacity:  4096
+		record_capacity: 64
+	})
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	build_scene(mut s, 60)
+	if with_scripts {
+		load(mut s, 'det', det_src)
+	}
+	for _ in 0 .. ticks {
+		s.step()
+	}
+	assert error_count(&s) == 0
+	return s.state_hash()
+}
+
+fn test_script_determinism() {
+	h1 := scene_hash(true, 300)
+	h2 := scene_hash(true, 300)
+	assert h1 == h2
+	// Betik gerçekten etkili olmalı.
+	assert h1 != scene_hash(false, 300)
+}
+
+fn test_replay_without_scripts_matches() {
+	reg := ecs.core_registry() or { panic(err) }
+	path := os.join_path(os.temp_dir(), 'vcore_sim_scripts_replay.vcrc')
+	defer { os.rm(path) or {} }
+	cfg := Config{
+		capacity:        128
+		queue_capacity:  4096
+		record_capacity: 1_048_576
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	build_scene(mut s, 60)
+	load(mut s, 'det', det_src)
+	s.start_recording()
+	for _ in 0 .. 200 {
+		s.step()
+	}
+	assert s.recorder.len() > 0
+	assert !s.recorder.overflowed()
+	s.recorder.save(path, cfg.capacity, s.tick()) or { panic(err) }
+	s.recorder.stop()
+	rec := cmd.load_recording(path) or { panic(err) }
+	assert rec.entries.any(it.cmd.source == .script)
+	r := replay(rec, &reg) or { panic(err) }
+	assert r.end_tick == s.tick()
+	assert r.hash == s.state_hash()
+}
+
+// M2 senaryosu: betik yüklenip kaldırılınca hash değişmez. Etkisiz on_collision fizik hash'ini değiştirmez.
+fn test_goldens_unchanged_without_scripts() {
+	mut s, region := open_sim(Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+	})
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	load(mut s, 'x', det_src)
+	assert s.scripts() == ['x']
+	assert s.unload_script('x')
+	assert s.scripts().len == 0
+	e0 := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e0, ecs.transform_id)
+	s.world.add_component(e0, ecs.body_id)
+	set_f32(mut s, e0, ecs.body_id, 0, 1)
+	set_f32(mut s, e0, ecs.body_id, 1, 0.5)
+	e1 := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e1, ecs.transform_id)
+	set_f32(mut s, e1, ecs.transform_id, 0, 10)
+	set_f32(mut s, e1, ecs.transform_id, 1, 10)
+	e2 := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e2, ecs.transform_id)
+	s.world.add_component(e2, ecs.body_id)
+	set_f32(mut s, e2, ecs.body_id, 0, -2)
+	for _ in 0 .. 1000 {
+		s.step()
+	}
+	s.world.despawn(e2)
+	assert s.state_hash() == u64(0x295ef060ea709c48)
+
+	mut a, ra := open_sim(Config{ capacity: 128, queue_capacity: 64, record_capacity: 64 })
+	defer {
+		a.free()
+		memory.release(ra)
+	}
+	mut b, rb := open_sim(Config{ capacity: 128, queue_capacity: 64, record_capacity: 64 })
+	defer {
+		b.free()
+		memory.release(rb)
+	}
+	build_scene(mut a, 60)
+	build_scene(mut b, 60)
+	load(mut b, 'noop', '@event on_collision(a, b) {\n\tx := 1\n}\n')
+	for _ in 0 .. 200 {
+		a.step()
+		b.step()
+	}
+	assert a.state_hash() == b.state_hash()
+	assert a.physics_stats().contacts == b.physics_stats().contacts
+}
+
+// Aynı adla yükleme yerinde değiştirir (sıra korunur).
+fn test_load_replaces_in_place() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	load(mut s, 'a', det_src)
+	load(mut s, 'b', det_src)
+	load(mut s, 'a', '@event on_tick(e) {\n\tx := 1\n}\n')
+	assert s.scripts() == ['a', 'b']
+}
+
+// Hiçbir handler çalışmayan tick'te kuyruk 'applied' kalır; sonraki tick aynı spawn'ları yeniden toplamamalı.
+fn test_spawn_event_not_repeated_after_idle_tick() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	load(mut s, 'sp', '@event on_spawn(e) with Sprite {\n\tlog(e)\n}\n')
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.step()
+	assert logged(&s, 'sp', 0).len == 0
+	s.world.add_component(ecs.make_entity(0, 0), ecs.sprite_id)
+	s.step()
+	assert logged(&s, 'sp', 0).len == 0
+}
+
+// Betikli adımdan sonra kuyrukta o tick'in script komutları bekler; dış çağıran sonuçları mark() tabanından okur.
+fn test_result_index_after_scripted_step() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	e := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(e, ecs.sprite_id)
+	load(mut s, 'r', '@event on_tick(e) with Sprite {\n\te.Sprite.r = e.Sprite.r + 1\n}\n')
+	s.step()
+	base := s.queue.mark()
+	assert base == 1
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.flush()
+	assert s.queue.len() == 2
+	r := s.queue.result(base)
+	assert r.status == .ok
+	assert r.entity.index() == 1
+	// Bekleyen script yazımı da bu flush'ta uygulandı.
+	assert read_f32(&s, e, ecs.sprite_id, 1) == 1
+}
+
+// (a) Betik yokken uygulanan spawn, sonradan yüklenen on_spawn'a sızmaz.
+fn test_spawn_event_no_stale_pickup() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.step()
+	load(mut s, 'sp', '@event on_spawn(e) {\n\tlog(e)\n}\n')
+	s.step()
+	assert logged(&s, 'sp', 0).len == 0
+}
+
+// (b) Tick'ler arası birden çok flush: spawn'dan sonraki push sonuçları silse de on_spawn bir kez gelir.
+fn test_spawn_event_survives_later_flush() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	load(mut s, 'sp', '@event on_spawn(e) with Sprite {\n\tlog(e)\n}\n')
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.flush()
+	e := s.queue.result(0).entity
+	s.push(cmd.Command{ kind: .add_component, source: .agent, comp: ecs.sprite_id, entity: e })
+	s.flush()
+	s.step()
+	assert logged(&s, 'sp', 0) == [u32(0)]
+	s.step()
+	assert logged(&s, 'sp', 0).len == 1
+}
+
+// Tick'ler arası dış flush bekleyen script komutlarını o tick'le uygular ve kaydeder; replay yine canlı hash'i verir.
+fn test_replay_matches_with_flush_between_ticks() {
+	reg := ecs.core_registry() or { panic(err) }
+	path := os.join_path(os.temp_dir(), 'vcore_sim_scripts_replay_flush.vcrc')
+	defer { os.rm(path) or {} }
+	cfg := Config{
+		capacity:        128
+		queue_capacity:  4096
+		record_capacity: 1_048_576
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	build_scene(mut s, 60)
+	load(mut s, 'det', det_src)
+	load(mut s, 'sp', '@event on_spawn(e) {\n\tadd(e, Sprite)\n}\n')
+	s.start_recording()
+	mut pending := u32(0)
+	for t in 0 .. 200 {
+		s.step()
+		if t % 25 == 0 {
+			base := s.queue.mark()
+			pending += base
+			s.push(cmd.Command{ kind: .spawn, source: .agent })
+			s.flush()
+			assert s.queue.result(base).status == .ok
+		}
+	}
+	// Dış flush gerçekten bekleyen script komutlarını uygulamış olmalı.
+	assert pending > 0
+	s.recorder.save(path, cfg.capacity, s.tick()) or { panic(err) }
+	s.recorder.stop()
+	rec := cmd.load_recording(path) or { panic(err) }
+	r := replay(rec, &reg) or { panic(err) }
+	assert r.hash == s.state_hash()
+	assert error_count(&s) == 0
+}
+
+// B2: betik tamponları Sim arenasına girmez; betik yüklemeyen Sim için bölge yoktur.
+fn test_script_runtime_is_lazy() {
+	reg := ecs.core_registry() or { panic(err) }
+	cfg := small_cfg()
+	bare := Config{
+		...cfg
+		event_capacity: 0
+		script_fuel:    0
+		error_ring:     0
+	}
+	assert cfg.bytes_needed(&reg) == bare.bytes_needed(&reg)
+	need := cfg.bytes_needed(&reg)
+	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	defer { memory.release(region) }
+	mut a := memory.LinearArena.new(region, need)
+	mut s := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
+	used := a.used()
+	assert !s.rt.ready()
+	// Çalışma zamanı yokken sayaçlar ve halka boş; spawn'lar toplanmaz.
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.step()
+	assert s.spawn_events_dropped() == 0 && s.runtime_errors_dropped() == 0
+	assert s.runtime_errors(0).len == 0
+	load(mut s, 'lg', '@event on_tick(e) {\n\tlog(1)\n}\n')
+	assert s.rt.ready()
+	assert a.used() == used
+	s.step()
+	assert logged(&s, 'lg', 0).len == 1
+	s.free()
+	assert !s.rt.ready()
+	s.free() // ikinci free bölgeyi yeniden bırakmaz
+	assert s.runtime_errors(0).len == 0
+	assert s.scripts() == ['lg']
+}
+
+// load_script her FieldRef'i registry'ye karşı doğrular: bileşen, alan indeksi ve tip.
+fn test_load_script_validates_fields() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	reg := ecs.core_registry() or { panic(err) }
+	res := vscript.compile('f', '@event on_tick(e) {\n\te.Transform.x = 1\n}\n', &reg)
+	good := res.chunk or { panic('derleme hatasi') }
+	f0 := good.fields[0]
+	bad_idx := vscript.Chunk{
+		...good
+		fields: [vscript.FieldRef{ comp: f0.comp, field: 200, typ: f0.typ }]
+	}
+	mut m_bad_idx := ''
+	s.load_script('f', bad_idx) or { m_bad_idx = err.msg() }
+	assert m_bad_idx.contains('alan 200'), m_bad_idx
+	bad_typ := vscript.Chunk{
+		...good
+		fields: [vscript.FieldRef{ comp: f0.comp, field: f0.field, typ: .entity }]
+	}
+	mut m_bad_typ := ''
+	s.load_script('f', bad_typ) or { m_bad_typ = err.msg() }
+	assert m_bad_typ.contains('tipi'), m_bad_typ
+	bad_comp := vscript.Chunk{
+		...good
+		fields: [vscript.FieldRef{ comp: 999, field: 0, typ: .f32_ }]
+	}
+	mut m_bad_comp := ''
+	s.load_script('f', bad_comp) or { m_bad_comp = err.msg() }
+	assert m_bad_comp.contains('999'), m_bad_comp
+	assert s.scripts().len == 0
+	// Reddedilen yükleme çalışma zamanını kurmaz.
+	assert !s.rt.ready()
+	s.load_script('f', good) or { panic(err) }
+	assert s.scripts() == ['f']
+}
+
+// Betik çalışma zamanı kurulmadan itilen spawn sonradan yüklenen betiğe olay olmaz; sonraki spawn olur.
+fn test_spawn_before_first_load() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.step()
+	assert !s.rt.ready()
+	load(mut s, 'sp', '@event on_spawn(e) {\n\tlog(1)\n}\n')
+	s.step()
+	assert logged(&s, 'sp', 0).len == 0
+	s.push(cmd.Command{ kind: .spawn, source: .agent })
+	s.step()
+	assert logged(&s, 'sp', 0).len == 1
+}
+
+// Bir chunk tek ad, tek Sim: başka adla yüklenen aynı chunk reddedilir; ortak diziler çift bırakılmaz.
+fn test_load_script_rejects_shared_chunk() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	reg := ecs.core_registry() or { panic(err) }
+	res := vscript.compile('a', '@event on_tick(e) {\n\tlog(1)\n}\n', &reg)
+	ch := res.chunk or { panic('derleme hatasi') }
+	s.load_script('a', ch) or { panic(err) }
+	mut msg := ''
+	s.load_script('b', ch) or { msg = err.msg() }
+	assert msg.contains('zaten'), msg
+	assert s.scripts() == ['a']
+	// Aynı adla aynı chunk: yerinde değiştirme, hiçbir şey bırakılmaz (çift bırakma olmaz).
+	s.load_script('a', ch) or { panic(err) }
+	// Yalnız bir dizisi ortak yeni chunk: ortak dizi bırakılmaz, diğerleri bırakılır.
+	res2 := vscript.compile('a', '@event on_tick(e) {\n\tlog(2)\n}\n', &reg)
+	ch2 := res2.chunk or { panic('derleme hatasi') }
+	mixed := vscript.Chunk{
+		...ch2
+		lines: ch.lines
+	}
+	s.load_script('a', mixed) or { panic(err) }
+	assert s.script_chunk('a') or { panic('yok') }.lines.data == ch.lines.data
+	assert s.unload_script('a')
+}

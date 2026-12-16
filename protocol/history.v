@@ -88,6 +88,10 @@ pub fn (mut s Server) history_cancel_group() ! {
 // Blokları sırayla uygular. Başarısız komut sayılır ve yürütme sürer. Spawn'ın eski id'si yeni id ile
 // değişir: geçmiş yığınları ve bu blokların kalan komutları yeniden eşlenir.
 fn (mut s Server) apply_blocks(mut blocks [][]cmd.Command) (u32, u32, []IdPair) {
+	// Bekleyen script komutları önce uygulanır (kuyruk dolu kalıp geri almayı kilitlemesin; geçmişe girmezler).
+	if s.engine.flush() > 0 {
+		s.changes++
+	}
 	mut ok := u32(0)
 	mut failed := u32(0)
 	mut total := 0
@@ -100,12 +104,14 @@ fn (mut s Server) apply_blocks(mut blocks [][]cmd.Command) (u32, u32, []IdPair) 
 		s.engine.history.begin_block()
 		for ci in 0 .. blocks[bi].len {
 			c := blocks[bi][ci]
-			if !s.engine.push(c) {
+			// Bekleyen script komutları kuyruğun başında olabilir: sonuç mark() tabanında.
+			base := s.engine.queue.mark()
+			if s.engine.push(c) != .ok {
 				failed++
 				continue
 			}
 			_ = s.engine.flush()
-			r := s.engine.queue.result(0)
+			r := s.engine.queue.result(base)
 			if r.status != .ok {
 				failed++
 				continue

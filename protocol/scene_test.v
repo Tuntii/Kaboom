@@ -511,3 +511,43 @@ fn test_scene_load_without_new_fields() {
 	assert pick(scene_result(reply), 'entities').len() == 1
 	assert scene_text(s.world(), s.registry()).contains('"Sprite":{"size":1,"r":0.5,"g":0,"b":1,"h":0,"shape":0}')
 }
+
+// sim.reset ve scene.load yüklü betikleri korur (aynı sıra); betik yeni dünyayı etkilemeyi sürdürür.
+fn test_scripts_survive_reset_and_scene_load() {
+	dir := scene_load_dir()
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut s := new_scene_server()
+	defer {
+		s.close()
+	}
+	for sc in [['first', '@event on_tick(e) with Sprite {\n log(1)\n}\n'],
+		['rule', '@event on_tick(e) with Sprite {\n e.Sprite.g = 0.5\n}\n']] {
+		esc := sc[1].replace('\n', '\\n')
+		r := scene_call(mut s, '{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"${sc[0]}","source":"${esc}"}}')
+		assert pick(scene_result(r), 'ok').as_bool()
+	}
+	spawn_sprite := '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{},"Body":{},"Sprite":{"size":1}}}}'
+	scene_call(mut s, spawn_sprite)
+	path := write_scene_file('keep.vscene', scene_text(s.world(), s.registry()))
+	for how in ['sim.reset', 'scene.load'] {
+		if how == 'sim.reset' {
+			scene_call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.reset"}')
+			scene_call(mut s, spawn_sprite)
+		} else {
+			assert error_code(scene_call(mut s, '{"jsonrpc":"2.0","id":2,"method":"scene.load","params":{"path":"${path}"}}')) == -1
+		}
+		assert s.engine.scripts() == ['first', 'rule']
+		assert s.engine.runtime_errors(0).len == 0
+		scene_call(mut s, '{"jsonrpc":"2.0","id":5,"method":"sim.step","params":{"n":2}}')
+		bits := s.engine.world.get_field(ecs.make_entity(0, 0), ecs.sprite_id, 2) or { panic('alan yok') }
+		assert math.f32_from_bits(u32(bits)) == 0.5
+		lst := pick(pick(scene_call(mut s, '{"jsonrpc":"2.0","id":6,"method":"script.list"}'), 'result'), 'scripts')
+		assert lst.len() == 2
+		assert pick(lst.at(0) or { null_val() }, 'name').str() == 'first'
+		assert pick(lst.at(1) or { null_val() }, 'name').str() == 'rule'
+		assert pick(lst.at(1) or { null_val() }, 'source_hash').str().len > 0
+	}
+}

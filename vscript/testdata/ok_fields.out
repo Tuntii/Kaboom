@@ -1,0 +1,21 @@
+handler on_tick with=[6, 2] entry=0 nregs=4 line=2
+handler on_collision with=[6] entry=14 nregs=4 line=12
+0000 GET_FIELD    R1 R0 F0 ; comp=6 field=0 f32
+0001 LOADK        R2 K0 ; 0.0
+0002 LE           R2 R1 R2
+0003 TEST         R2 +3 -> 0007
+0004 MOVE         R3 R0
+0005 CALL_BUILTIN R2 fn=8 argc=1
+0006 RET
+0007 LOADK        R2 K1 ; 100.0
+0008 DIV          R2 R1 R2
+0009 SET_FIELD    R0 F1 R2 ; comp=2 field=2 f32
+0010 LOADK        R2 K1 ; 100.0
+0011 DIV          R2 R1 R2
+0012 SET_FIELD    R0 F2 R2 ; comp=2 field=3 f32
+0013 RET
+0014 GET_FIELD    R2 R0 F0 ; comp=6 field=0 f32
+0015 LOADK        R3 K2 ; 10.0
+0016 SUB          R2 R2 R3
+0017 SET_FIELD    R0 F0 R2 ; comp=6 field=0 f32
+0018 RET

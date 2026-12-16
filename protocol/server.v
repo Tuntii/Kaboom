@@ -76,6 +76,10 @@ mut:
 	// Son başarılı scene.load yolu (editör ajan yüklemesini benimser). Sabit tampon: yükleme yolu en fazla last_path_cap bayt.
 	last_path     [last_path_cap]u8
 	last_path_len int
+	// script.load ile yüklenen betiklerin kaynak hash'i ve handler adları (ada göre).
+	script_meta map[string]ScriptMeta
+	// Yol kökü (set_root): boş değilse scene.load, scene.save, script.load {path}, record.stop, replay.run ve capture.screenshot bu dizinin içinde kalmalıdır.
+	root string
 }
 
 // Yol tamponu (MAX_PATH'in üzerinde): daha uzun scene.load yolu reddedilir, böylece son yol hiç kırpılmaz.
@@ -304,6 +308,11 @@ fn (mut s Server) dispatch(method string, p Val) !Val {
 		'replay.run' { return s.replay_run(p) }
 		'scene.save' { return s.scene_save(p) }
 		'scene.load' { return s.scene_load(p) }
+		'script.load' { return s.script_load(p) }
+		'script.unload' { return s.script_unload(p) }
+		'script.list' { return s.script_list() }
+		'script.errors' { return s.script_errors(p) }
+		'schema.script' { return schema_script() }
 		else {}
 	}
 

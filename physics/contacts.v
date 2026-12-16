@@ -35,6 +35,9 @@ pub mut:
 	wy        &f32
 	whx       &f32
 	why       &f32
+	// Varlık indeksleri (P1): sent statik daire, went duvar; toplamada doldurulur, olay üretimi kullanır.
+	sent &u32
+	went &u32
 }
 
 // kind 0 dinamik-dinamik (b = j), 1 dinamik-statik daire (b = daire, q = merkez), 2 dinamik-duvar (b = duvar, q = kutu üstündeki nokta).

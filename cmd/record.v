@@ -201,9 +201,6 @@ pub fn load_recording(path string) !Recording {
 		if e.cmd.pad != 0 {
 			return error('kayit ${i}: pad sifir degil')
 		}
-		if e.cmd.source == .script {
-			return error('kayit ${i}: script kaynakli komut kayda girmez')
-		}
 		if e.tick < prev_tick {
 			return error('kayit ${i}: tick geriye gidiyor (${e.tick} < ${prev_tick})')
 		}

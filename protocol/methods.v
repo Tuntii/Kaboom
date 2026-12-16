@@ -4,7 +4,9 @@ import math
 import ecs
 import cmd
 import memory
+import os
 import sim
+import vscript
 
 // Entity id JSON'da tamsayıdır ve 2^48 altında kalir (index 32 bit, nesil 16 bit).
 const entity_id_limit = 281474976710656.0
@@ -29,6 +31,9 @@ struct CommandDoc {
 	params string
 	result string
 }
+
+// Yol alan altı metodun (scene.load, scene.save, script.load {path}, record.stop, replay.run, capture.screenshot) ortak kuralı.
+const root_rule = '--root verilmişse path kökün içinde olmalı (mutlak ya da düz göreli, .. çözülmüş, Windows\'ta büyük/küçük harf duyarsız), yoksa 1014 path_outside_root; reddedilenler: sürücüye göreli yol (C:x), sürücüsüz kök-göreli yol (\\x; geçerli sürücüye çözülür, kökün içine düşmedikçe reddedilir), Windows\'ta ayrılmış aygıt adları (CON, NUL, COM1 ...) ve ilk iki karakterden sonra ":" içeren yol; sembolik bağlar ve birleşim noktaları çözülmez; başarılı sonuçta dönen path, io_error data.path ve derleme hatası file normal mutlak yoldur (1014 data.path gönderilen ham yolu gösterir); kök yoksa kısıt yok'
 
 const command_docs = [
 	CommandDoc{
@@ -84,7 +89,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'sim.reset'
 		params: 'none'
-		result: '{}; dünyayı, kuyruğu, kaydı ve geçmişi sıfırlar; id değerleri yalnız mevcut dünya için geçerlidir, sıfırlamadan sonra eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; aktif kayıt varken 1008'
+		result: '{}; dünyayı, kuyruğu, kaydı ve geçmişi sıfırlar; yüklü betikler aynı yükleme sırasıyla korunur (script_id değişmez), çalışma zamanı hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, sıfırlamadan sonra eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; aktif kayıt varken 1008'
 	},
 	CommandDoc{
 		method: 'sim.state_hash'
@@ -94,7 +99,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'sim.physics_stats'
 		params: 'none'
-		result: '{"contacts", "dropped_contacts", "dynamic", "static_circles", "walls", "dropped_statics", "cell_size"}; son sim.step tick için sayaçlar'
+		result: '{"contacts", "dropped_contacts", "dynamic", "static_circles", "walls", "dropped_statics", "dropped_events" (on_collision olay tamponuna sığmayan temaslar), "dropped_spawn_events", "dropped_runtime_errors", "cell_size"}; son sim.step tick için sayaçlar (dropped_spawn_events ve dropped_runtime_errors birikimlidir)'
 	},
 	CommandDoc{
 		method: 'sim.pause'
@@ -109,7 +114,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'capture.screenshot'
 		params: '{"path": string}'
-		result: '{"path", "width", "height"}; yalnız pencereli çalışmada (vcore run); headless modda 1013'
+		result: '{"path", "width", "height"}; yalnız pencereli çalışmada (vcore run); headless modda 1013; ${root_rule}'
 	},
 	CommandDoc{
 		method: 'history.undo'
@@ -129,23 +134,48 @@ const command_docs = [
 	CommandDoc{
 		method: 'record.stop'
 		params: '{"path": string}'
-		result: '{"path", "commands", "end_tick", "hash"}'
+		result: '{"path", "commands", "end_tick", "hash"}; ${root_rule}'
 	},
 	CommandDoc{
 		method: 'replay.run'
 		params: '{"path": string}'
-		result: '{"end_tick", "hash"}; kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010)'
+		result: '{"end_tick", "hash"}; kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010); ${root_rule}'
 	},
 	CommandDoc{
 		method: 'scene.save'
 		params: '{"path": string}'
-		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; hata io_error (1010) ve eski dosya yerinde kalır'
+		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; hata io_error (1010) ve eski dosya yerinde kalır; ${root_rule}'
 	},
 	CommandDoc{
 		method: 'scene.load'
 		params: '{"path": string}'
-		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; hatalar: -32602 (biçim, aralık, sonlu olmayan sayı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error; doğrulama hataları dünyayı değiştirmez'
+		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; hatalar: -32602 (biçim, aralık, sonlu olmayan sayı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error, 1014 path_outside_root; yol kuralı: ${root_rule}; kök verilmişken 1024 bayt sınırı mutlak yola uygulanır; doğrulama hataları dünyayı değiştirmez'
 	},
+		CommandDoc{
+			method: 'script.load'
+			params: '{"name": string, "source": string | "path": string}'
+			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}]}; derleme hatasında ok false ve önceki sürüm (varsa) yüklü kalır; aynı ad yerinde değişir ve script_id korunur (yükleme sırası indeksi); path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, kök verilmişken mutlak yola uygulanır; okunamazsa io_error 1010); yol kuralı: ${root_rule}; yükleme tick dışında olur. Editör karşılığı (Betik paneli) M6c\'de gelir'
+		},
+		CommandDoc{
+			method: 'script.unload'
+			params: '{"name": string}'
+			result: '{}; yüklü olmayan ad -32602'
+		},
+		CommandDoc{
+			method: 'script.list'
+			params: 'none'
+			result: '{"scripts": [{"script_id": n, "name", "handlers": ["on_tick", ...], "source_hash": "0x<16 hex>"}]}; yükleme sırasıyla; source_hash kaynağın 64 bit FNV-1a değeridir'
+		},
+		CommandDoc{
+			method: 'script.errors'
+			params: '{"since_tick"?: n}'
+			result: '{"errors": [{"tick", "script", "kind": "error"|"info", "line", "col", "entity", "code"?, "message", "value"?}], "dropped": n}; kind error kayıtlarında code (E_FUEL gibi), log kayıtlarında (info) value (sayı, bool, null ya da varlık id) bulunur; sonlu olmayan f64 değerler "inf", "-inf" ve "nan" metni olarak döner (null yalnız nil değeridir); eskiden yeniye'
+		},
+		CommandDoc{
+			method: 'schema.script'
+			params: 'none'
+			result: '{"events", "statements", "expressions", "types", "builtins": [{"id", "name", "arity", "args", "ret", "desc"}], "error_codes": [{"code", "template", "desc"}], "opcodes": [{"name", "value", "format", "meaning"}]}; docs/vscript.md ile aynı tablolardan (vscript/reference.v)'
+		},
 ]
 
 fn (mut s Server) entity_spawn(p Val) !Val {
@@ -208,11 +238,10 @@ fn (mut s Server) spawn_planned(plans []Plan) !ecs.EntityID {
 		s.engine.history.end_block()
 	}
 	// Tek komut: dizi literali (heap) ayrılmadan commit_one.
-	s.commit_one(cmd.Command{
+	e := s.commit_one(cmd.Command{
 		kind:   .spawn
 		source: s.source
-	})!
-	e := s.engine.queue.result(0).entity
+	})!.entity
 	// Kapasite önceden: büyüyen dizi yeniden ayırır (tahsis sayacı bunu sızıntı sayar).
 	mut slots := 0
 	for pl in plans {
@@ -475,24 +504,40 @@ fn (mut s Server) sim_step(p Val) !Val {
 	return kv('tick', num(f64(u64(s.engine.tick()))))
 }
 
-// Bölgeyi serbest birakip tazesini ayırır. Yeniden ayırma başarısızsa sunucu kapalı kalır.
+// Yeni motoru eskisi bırakılmadan kurar; hata olursa eski motor yerinde kalır. Tepe bellek kısa süre iki Sim bölgesi (+betik bölgeleri).
 fn (mut s Server) sim_reset() !Val {
 	// Kayıt, dünya görüntüsüyle başladığı için ortasında dünya değişemez.
 	if s.engine.recorder.is_active() {
 		return record_error('a recording is active; call record.stop before sim.reset')
 	}
-	s.engine.free()
-	_ = memory.release(s.region)
-	s.region = unsafe { nil }
+	// Yüklü betikler yeni motorda korunur (aynı yükleme sırası); chunk'lar V heap'tedir. Ad ve chunk dizileri
+	// birlikte kurulur (hizalı kalır). Yeni motor eskisi bırakılmadan kurulur: hata olursa eski motor yerinde kalır.
+	// Sim.free chunk bırakmaz, bu yüzden iki Sim kısa süre aynı chunk dizilerine bakabilir.
+	mut names := []string{}
+	mut chunks := []vscript.Chunk{}
+	for n in s.engine.scripts() {
+		ch := s.engine.script_chunk(n) or { continue }
+		names << n
+		chunks << ch
+	}
 	need := s.cfg.bytes_needed(&s.reg)
 	region := memory.reserve(need) or {
-		return internal_error('sim.reset could not reserve ${need} bytes; restart the server')
+		return internal_error('sim.reset could not reserve ${need} bytes; the previous world is kept')
 	}
 	mut a := memory.LinearArena.new(region, need)
-	engine := sim.Sim.new(mut a, &s.reg, s.cfg) or {
+	mut engine := sim.Sim.new(mut a, &s.reg, s.cfg) or {
 		_ = memory.release(region)
-		return internal_error('sim.reset could not build the simulation; restart the server')
+		return internal_error('sim.reset could not build the simulation; the previous world is kept')
 	}
+	for i, n in names {
+		engine.load_script(n, chunks[i]) or {
+			engine.free()
+			_ = memory.release(region)
+			return internal_error('sim.reset could not reload script ${n}: ${err.msg()}; the previous world is kept')
+		}
+	}
+	s.engine.free()
+	_ = memory.release(s.region)
 	s.region = region
 	s.engine = engine
 	// Yeni motorun geçmişi boş ve derinliği 0: açık editör grubu da artık yok.
@@ -514,7 +559,7 @@ fn (mut s Server) sim_resume() Val {
 
 // Kanca pencereden gelir; headless modda yoktur ve 1013 döner.
 fn (s &Server) capture_screenshot(p Val) !Val {
-	path := string_param(p, 'path')!
+	path := s.path_param(p)!
 	hook := s.capture or {
 		return rpc_error(code_no_renderer, 'no renderer', hint_data('screenshots need a window: start vcore run'))
 	}
@@ -542,6 +587,9 @@ fn (s &Server) sim_physics_stats() Val {
 	res.set('static_circles', num(f64(st.static_circles)))
 	res.set('walls', num(f64(st.walls)))
 	res.set('dropped_statics', num(f64(st.dropped_statics)))
+	res.set('dropped_events', num(f64(st.dropped_events)))
+	res.set('dropped_spawn_events', num(f64(s.engine.spawn_events_dropped())))
+	res.set('dropped_runtime_errors', num(f64(s.engine.runtime_errors_dropped())))
 	res.set('cell_size', num(f64(st.cell_size)))
 	return res
 }
@@ -555,7 +603,7 @@ fn (mut s Server) record_start() !Val {
 }
 
 fn (mut s Server) record_stop(p Val) !Val {
-	path := string_param(p, 'path')!
+	path := s.path_param(p)!
 	if !s.engine.recorder.is_active() {
 		return record_error('no recording is active; call record.start first')
 	}
@@ -579,7 +627,7 @@ fn (mut s Server) record_stop(p Val) !Val {
 }
 
 fn (s &Server) replay_run(p Val) !Val {
-	path := string_param(p, 'path')!
+	path := s.path_param(p)!
 	rec := cmd.load_recording(path) or {
 		return io_error(path, 'recording could not be read or is malformed; record it again with record.start and record.stop')
 	}
@@ -609,7 +657,7 @@ fn (s &Server) replay_run(p Val) !Val {
 
 // Dünyayı .vscene metni olarak yazar; yazım atomiktir (scene.v). Sim durumuna dokunmaz, tick dışındadır.
 fn (s &Server) scene_save(p Val) !Val {
-	path := string_param(p, 'path')!
+	path := s.path_param(p)!
 	text := scene_text(s.world(), s.registry())
 	defer {
 		unsafe { text.free() }
@@ -628,7 +676,7 @@ fn (s &Server) scene_save(p Val) !Val {
 // Ayrıştırma ve doğrulama dosya boyutuna göre ayrılan kendi arenasında yapılır; istek arenası sonuç dizisini tutar.
 // Sonuç dizisi dünya sıfırlanmadan önce kurulur: sıfırlamadan sonra yetmezlik olmaz.
 fn (mut s Server) scene_load(p Val) !Val {
-	path := string_param(p, 'path')!
+	path := s.path_param(p)!
 	if path.len > last_path_cap {
 		return invalid_params('scene path is longer than ${last_path_cap} bytes')
 	}
@@ -903,44 +951,68 @@ fn scene_nonfinite(v Val) ?f64 {
 
 // Komutları kuyruğa koyar ve tek flush ile uygular. Sonuçların ilk ok olmayanı hata olur.
 // Kapasite komutlardan önce denetlenir: yarım kalmış bir kuyruk sonraki isteğe sızmaz.
+// Başta bekleyen script komutları flush edilir; mark() tabanı yine de okunur (0 olur ama doğru kalır).
 fn (mut s Server) commit(cmds []cmd.Command) ! {
-	if cmds.len > int(s.cfg.queue_capacity) {
-		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs ${cmds.len} queue slots but queue_capacity is ${s.cfg.queue_capacity}'))
+	// Bekleyen script komutları önce uygulanır (zaten ilk uygulananlardır): kuyruk dolu kalıp yazmaları kilitlemesin.
+	if s.engine.flush() > 0 {
+		s.changes++
+	}
+	base := s.engine.queue.mark()
+	if i64(cmds.len) > i64(s.cfg.queue_capacity) - i64(base) {
+		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs ${cmds.len} queue slots but queue_capacity is ${s.cfg.queue_capacity} (${base} pending script commands)'))
 	}
 	for c in cmds {
-		if !s.engine.push(c) {
-			return rpc_error(code_queue_full, 'command queue is full', hint_data('command queue rejected a command; retry the request'))
+		match s.engine.push(c) {
+			.ok {}
+			.full {
+				return rpc_error(code_queue_full, 'command queue is full', hint_data('command queue rejected a command; retry the request'))
+			}
+			.bad_source {
+				return rpc_error(code_invalid_command, 'invalid command', hint_data('command source is not valid'))
+			}
 		}
 	}
 	_ = s.engine.flush()
 	// Kuyruk her komutu uygular: her başarılı sonuç sayılır, hata ilk hatalı komuttan döner.
 	mut first := -1
 	for i in 0 .. cmds.len {
-		if s.engine.queue.result(u32(i)).status == .ok {
+		if s.engine.queue.result(base + u32(i)).status == .ok {
 			s.changes++
 		} else if first < 0 {
 			first = i
 		}
 	}
 	if first >= 0 {
-		return s.cmd_error(s.engine.queue.result(u32(first)).status, cmds[first])
+		return s.cmd_error(s.engine.queue.result(base + u32(first)).status, cmds[first])
 	}
 }
 
-// commit'in tek komutluk hali: dizi tahsisi yapmaz, denetimler commit ile aynıdır.
-fn (mut s Server) commit_one(c cmd.Command) ! {
+// commit'in tek komutluk hali: dizi tahsisi yapmaz, denetimler commit ile aynıdır. Komutun sonucunu döner.
+fn (mut s Server) commit_one(c cmd.Command) !cmd.ApplyResult {
 	if 1 > int(s.cfg.queue_capacity) {
 		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs 1 queue slots but queue_capacity is ${s.cfg.queue_capacity}'))
 	}
-	if !s.engine.push(c) {
-		return rpc_error(code_queue_full, 'command queue is full', hint_data('command queue rejected a command; retry the request'))
+	// bkz. commit
+	if s.engine.flush() > 0 {
+		s.changes++
+	}
+	base := s.engine.queue.mark()
+	match s.engine.push(c) {
+		.ok {}
+		.full {
+			return rpc_error(code_queue_full, 'command queue is full', hint_data('command queue rejected a command; retry the request'))
+		}
+		.bad_source {
+			return rpc_error(code_invalid_command, 'invalid command', hint_data('command source is not valid'))
+		}
 	}
 	_ = s.engine.flush()
-	r := s.engine.queue.result(0)
+	r := s.engine.queue.result(base)
 	if r.status != .ok {
 		return s.cmd_error(r.status, c)
 	}
 	s.changes++
+	return r
 }
 
 // Komut hatasını entity, component ve field bağlamıyla kodlar.
@@ -1072,6 +1144,39 @@ fn component_field_ref(name string, fname string) Val {
 
 fn record_error(hint string) RpcError {
 	return rpc_error(code_record_state, 'record state', hint_data(hint))
+}
+
+// Yol kökünü ayarlar (boş: kısıt yok). Kök mutlak ve normal biçimde saklanır; bir kez çağrılır.
+// Sürücüye göreli ya da var olmayan dizin reddedilir (yanlış yazılmış kök sessizce her yolu 1014 yapmasın).
+pub fn (mut s Server) set_root(dir string) ! {
+	if dir == '' {
+		s.root = ''
+		return
+	}
+	if is_drive_relative(dir) {
+		return error('--root ${dir}: sürücüye göreli yol olamaz (C:x); mutlak ya da düz göreli yol verin')
+	}
+	abs := os.abs_path(dir)
+	if !os.is_dir(abs) {
+		return error('--root ${dir}: dizin yok')
+	}
+	s.root = abs
+}
+
+// Her yol alan metot için TEK yol okuyucu: "path" parametresini okur; kök yoksa olduğu gibi döner, varsa kökün içinde
+// olmalı ve dosya çağrısına NORMAL MUTLAK yol döner (denetlenen yol = açılan yol), aksi 1014.
+fn (s &Server) path_param(p Val) !string {
+	path := string_param(p, 'path')!
+	if s.root == '' {
+		return path
+	}
+	return resolve_in_root(s.root, path) or {
+		d := obj()
+		d.set('path', str_val(path))
+		d.set('root', str_val(s.root))
+		d.set('hint', str_val('path must be inside the server root as an absolute or plain relative path (not drive-relative like C:x or drive-less like \\x, no reserved device names, no colon after the drive); give a path under the root directory'))
+		return rpc_error(code_path_outside_root, 'path outside root', d)
+	}
 }
 
 // Dosya hatası: path ve bir hint.

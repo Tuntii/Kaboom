@@ -3,6 +3,7 @@ module protocol
 import math
 import strings
 import ecs
+import os
 import winfile
 
 // strtof std sınıfıdır, V sarmalayıcısı yoktur.
@@ -154,6 +155,55 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 	}
 	b.write_string(']}\n')
 	return b.str()
+}
+
+// C:x, C:..\x ve çıplak C: (sürücünün geçerli dizinine göre çözülür).
+fn is_drive_relative(path string) bool {
+	return path.len >= 2 && path[1] == `:` && (path.len == 2 || (path[2] != `/` && path[2] != `\\`))
+}
+
+// Windows ayrılmış aygıt adı: ilk '.' öncesi gövde (sondaki boşluk ve noktalar atılmış), büyük/küçük harf duyarsız.
+fn is_reserved_device(comp string) bool {
+	stem := comp.all_before('.').trim_right(' .').to_upper()
+	if stem in ['CON', 'PRN', 'AUX', 'NUL'] {
+		return true
+	}
+	return stem.len == 4 && (stem.starts_with('COM') || stem.starts_with('LPT')) && stem[3] >= `1` && stem[3] <= `9`
+}
+
+// path, root dizininin içinde mi; içindeyse dosya çağrısına verilecek normal mutlak yolu döner (denetlenen yol = açılan yol).
+// İkisi de mutlak ve normal (.. çözülmüş), Windows'ta büyük/küçük harf duyarsız. Önek hilesine karşı bileşen sınırı
+// denetlenir: kök C:\a, C:\ab\x yolunu kabul etmez. Sürücüye göreli yol (C:x, C:..\x) reddedilir: sürücünün geçerli
+// dizinine göre çözülür, denetim bunu göremez. Sembolik bağlar ve birleşim noktaları çözülmez.
+fn resolve_in_root(root string, path string) ?string {
+	if is_drive_relative(path) {
+		return none
+	}
+	$if windows {
+		// İlk iki karakterden sonra ':' alternatif veri akışıdır (a.txt:s); ayrılmış aygıt adları dosya değildir.
+		if path.len > 2 && path[2..].contains(':') {
+			return none
+		}
+		for comp in path.replace('\\', '/').split('/') {
+			if is_reserved_device(comp) {
+				return none
+			}
+		}
+	}
+	abs := os.abs_path(path)
+	mut r := os.abs_path(root).replace('\\', '/')
+	mut p := abs.replace('\\', '/')
+	$if windows {
+		r = r.to_lower()
+		p = p.to_lower()
+	}
+	if !r.ends_with('/') {
+		r += '/'
+	}
+	if p + '/' == r || p.starts_with(r) {
+		return abs
+	}
+	return none
 }
 
 // Dosyayı okur ve UTF-8 BOM'unu atar; CRLF satır sonları cJSON için boşluktur.

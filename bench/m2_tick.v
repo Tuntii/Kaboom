@@ -67,7 +67,7 @@ fn push_batched(mut s sim.Sim, cmds []cmd.Command) {
 	for start := 0; start < cmds.len; start += int(queue_capacity) {
 		end := if start + int(queue_capacity) < cmds.len { start + int(queue_capacity) } else { cmds.len }
 		for i in start .. end {
-			if !s.push(cmds[i]) {
+			if s.push(cmds[i]) != .ok {
 				panic('komut kuyruga sigmadi')
 			}
 		}
@@ -87,7 +87,7 @@ fn setup(mut s sim.Sim, mut rng Rng) []ecs.EntityID {
 			int(entity_count)
 		}
 		for _ in base .. end {
-			if !s.push(cmd.Command{ kind: .spawn, source: .editor }) {
+			if s.push(cmd.Command{ kind: .spawn, source: .editor }) != .ok {
 				panic('spawn kuyruga sigmadi')
 			}
 		}
@@ -186,7 +186,7 @@ fn main() {
 		mut m := unsafe { sp }
 		cs := unsafe { fp }
 		for i in 0 .. cs.len {
-			if !m.push(unsafe { cs[i] }) {
+			if m.push(unsafe { cs[i] }) != .ok {
 				panic('cmd_flush: push basarisiz')
 			}
 		}

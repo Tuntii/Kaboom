@@ -5,6 +5,7 @@ import cmd
 import memory
 import kernels
 import physics
+import time
 
 #flag -ffp-contract=off
 
@@ -23,6 +24,11 @@ pub:
 	contact_capacity u32
 	static_capacity  u32 = 1024
 	simd             kernels.Simd = .auto
+	// Betikler (M6a): tick başına çarpışma olayı tamponu, handler çağrısı başına buyruk bütçesi, hata halkası.
+	// Bu tamponlar bytes_needed'a girmez: ilk load_script kendi bölgesini ayırır (B2).
+	event_capacity u32 = 65_536
+	script_fuel    u32 = 10_000
+	error_ring     u32 = 256
 }
 
 fn (c Config) contact_cap() u32 {
@@ -75,6 +81,16 @@ mut:
 	phys      physics.Physics
 	iterations u32
 	simd       kernels.Simd
+	// Betik çalışma zamanı ilk load_script'te bu ayarlarla kurulur; registry alan tiplerini doğrular.
+	cfg        Config
+	reg        ecs.Registry
+	rt         ScriptRt
+	// Betik aşaması süresi (ns); script_timing açıkken son tick için doldurulur.
+	script_timing bool
+	script_ns     u64
+	// Bariyer (kuyruk uygulama) süresi (ns); flush_timing açıkken son tick için doldurulur.
+	flush_timing bool
+	flush_ns     u64
 }
 
 // Hata olursa parent başladığı konuma geri sarılır. Transform ya da Body alanı registry'de yoksa none.
@@ -117,28 +133,44 @@ pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Si
 		phys:       phys
 		iterations: cfg.iterations
 		simd:       cfg.simd
+		cfg:        cfg
+		reg:        *reg
 	}
 }
 
-// Motorun V heap'teki ayırmalarını (dünya bileşen dizisi) serbest bırakır; geri kalan bellek parent arenadadır.
+// Motorun V heap'teki ayırmalarını (dünya bileşen dizisi) ve betik bölgesini serbest bırakır; geri kalan bellek
+// parent arenadadır. Yüklü chunk'lar bırakılmaz (sim.reset onları yeni motora taşır). İkinci çağrı bölgeyi yeniden bırakmaz.
 pub fn (mut s Sim) free() {
 	s.world.free()
+	s.rt.release()
 	// Açık kaydın dünya görüntüsü de bırakılır; sunucu kayıt ortasında kapanabilir.
 	s.recorder.stop()
 }
 
-pub fn (mut s Sim) push(c cmd.Command) bool {
+pub fn (mut s Sim) push(c cmd.Command) cmd.PushResult {
 	return s.queue.push(c)
 }
 
 // Kuyruğu o anki tick numarasıyla uygular.
+// Uygulanan spawn'lar on_spawn için biriktirilir (P8: önceki adımın betik aşamasından beri); betik çalışma
+// zamanı ilk load_script'te kurulduğundan, ondan önceki flush'ların spawn'ları toplanmaz (B2).
 pub fn (mut s Sim) flush() u32 {
-	return s.queue.flush(mut s.world, s.current_tick, mut s.recorder, mut s.history)
+	ok := s.queue.flush(mut s.world, s.current_tick, mut s.recorder, mut s.history)
+	if ok > 0 && s.rt.ready() {
+		s.note_spawns()
+	}
+	return ok
 }
 
-// Sıra: komutlar, prev_* yazımı, fizik adımı, tick++.
+// Sıra (spec §7): komutlar, prev_* yazımı, fizik (+ çarpışma olayları), betikler, tick++.
 pub fn (mut s Sim) step() {
+	t1 := if s.flush_timing { time.sys_mono_now() } else { u64(0) }
 	s.flush()
+	if s.flush_timing {
+		s.flush_ns = time.sys_mono_now() - t1
+	}
+	scripted := s.rt.scripts.len > 0
+	nsp := if scripted && s.rt.has_spawn { s.sorted_spawns() } else { u32(0) }
 	tr := s.world.store(ecs.transform_id)
 	x := tr.column_f32(s.tr_x)
 	y := tr.column_f32(s.tr_y)
@@ -151,12 +183,47 @@ pub fn (mut s Sim) step() {
 		}
 	}
 	s.phys.step(mut s.world, s.simd, s.iterations, dt)
+	if scripted {
+		// Hiçbir betikte on_collision yoksa olay üretimi atlanır (M5 benchmark değişmez).
+		nev := if s.rt.has_coll {
+			s.phys.collision_events(s.rt.events, s.rt.scratch, s.rt.ev_cap)
+		} else {
+			u32(0)
+		}
+		t0 := if s.script_timing { time.sys_mono_now() } else { u64(0) }
+		s.run_scripts(nsp, nev)
+		if s.script_timing {
+			s.script_ns = time.sys_mono_now() - t0
+		}
+	}
+	// Betik olsun olmasın her adımda sıfırlanır: sonradan yüklenen on_spawn eski spawn'ları görmez.
+	s.rt.sp_n = 0
 	s.current_tick++
 }
 
 // Aşama zamanlayıcısını açar/kapatır (benchmark); kapalıyken maliyeti yoktur.
 pub fn (mut s Sim) set_physics_timing(on bool) {
 	s.phys.timing = on
+}
+
+// Betik aşaması zamanlayıcısını açar/kapatır (benchmark); kapalıyken maliyeti bir dal.
+pub fn (mut s Sim) set_script_timing(on bool) {
+	s.script_timing = on
+}
+
+// Son tick'in betik aşaması süresi (ns); set_script_timing açıkken.
+pub fn (s &Sim) script_phase_ns() u64 {
+	return s.script_ns
+}
+
+// Bariyer zamanlayıcısını açar/kapatır (benchmark); kapalıyken maliyeti bir dal.
+pub fn (mut s Sim) set_flush_timing(on bool) {
+	s.flush_timing = on
+}
+
+// Son tick'in bariyer (kuyruk uygulama) süresi (ns); set_flush_timing açıkken.
+pub fn (s &Sim) flush_phase_ns() u64 {
+	return s.flush_ns
 }
 
 // Son tick'in aşama süreleri (set_physics_timing açıkken).
