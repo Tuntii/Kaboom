@@ -89,7 +89,9 @@ pub fn (mut s Server) history_cancel_group() ! {
 // değişir: geçmiş yığınları ve bu blokların kalan komutları yeniden eşlenir.
 fn (mut s Server) apply_blocks(mut blocks [][]cmd.Command) (u32, u32, []IdPair) {
 	// Bekleyen script komutları önce uygulanır (kuyruk dolu kalıp geri almayı kilitlemesin; geçmişe girmezler).
-	_ = s.engine.flush()
+	if s.engine.flush() > 0 {
+		s.changes++
+	}
 	mut ok := u32(0)
 	mut failed := u32(0)
 	mut total := 0

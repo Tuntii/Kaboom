@@ -1,5 +1,6 @@
 module protocol
 
+import math
 import vscript
 
 // script.* ve schema.script. Yükleme yalnız tick dışında olur: sunucu istekleri tek tek, step'ten ayrı işler
@@ -53,10 +54,11 @@ fn (mut s Server) script_load(p Val) !Val {
 			return invalid_params('give either source or path, not both')
 		}
 		path := string_param(p, 'path')!
-		// scene.load ile aynı yol kuralı: uzunluk sınırı ve aynı okuyucu; kök kısıtı yoktur.
+		// scene.load ile aynı yol kuralı: uzunluk sınırı, kök denetimi ve aynı okuyucu.
 		if path.len > last_path_cap {
 			return invalid_params('script path is longer than ${last_path_cap} bytes')
 		}
+		s.check_root(path)!
 		src = load_scene_text(path) or {
 			return io_error(path,
 				'could not read file; check that the path exists and is readable, then retry script.load')
@@ -131,9 +133,23 @@ fn (s &Server) script_list() Val {
 	return kv('scripts', list)
 }
 
+// Sonlu olmayan sayı JSON'da yazılamaz: "inf", "-inf", "nan" metni (null yalnız nil).
+fn f64_val(x f64) Val {
+	if math.is_nan(x) {
+		return str_val('nan')
+	}
+	if math.is_inf(x, 1) {
+		return str_val('inf')
+	}
+	if math.is_inf(x, -1) {
+		return str_val('-inf')
+	}
+	return num(x)
+}
+
 fn script_value(v vscript.Value) Val {
 	return match vscript.tag(v) {
-		.f64_ { num(vscript.as_f64(v)) }
+		.f64_ { f64_val(vscript.as_f64(v)) }
 		.bool_ { bool_val(vscript.as_bool(v)) }
 		.i32_ { num(f64(vscript.as_i32(v))) }
 		.entity { num(f64(u64(vscript.as_entity(v)))) }

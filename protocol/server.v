@@ -78,6 +78,8 @@ mut:
 	last_path_len int
 	// script.load ile yüklenen betiklerin kaynak hash'i ve handler adları (ada göre).
 	script_meta map[string]ScriptMeta
+	// Yol kökü (set_root): boş değilse scene.load, scene.save ve script.load {path} bu dizinin içinde kalmalıdır.
+	root string
 }
 
 // Yol tamponu (MAX_PATH'in üzerinde): daha uzun scene.load yolu reddedilir, böylece son yol hiç kırpılmaz.

@@ -25,6 +25,8 @@ pub const code_replay_diverged = 1011
 pub const code_invalid_command = 1012
 // Pencere yok (headless): ekran görüntüsü alınamaz.
 pub const code_no_renderer = 1013
+// --root verilmişken yol kökün dışında: scene.load, scene.save ve script.load {path} reddedilir.
+pub const code_path_outside_root = 1014
 
 // Yapılandırılmış hata: ajan kendi hatasını düzeltebilsin diye kod, mesaj ve data taşır.
 // data bir nesne düğümüdür ve istek arenasında yaşar.

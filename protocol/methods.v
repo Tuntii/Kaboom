@@ -4,6 +4,7 @@ import math
 import ecs
 import cmd
 import memory
+import os
 import sim
 import vscript
 
@@ -140,17 +141,17 @@ const command_docs = [
 	CommandDoc{
 		method: 'scene.save'
 		params: '{"path": string}'
-		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; hata io_error (1010) ve eski dosya yerinde kalır'
+		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; hata io_error (1010) ve eski dosya yerinde kalır; --root verilmişse path kökün içinde olmalı (mutlak, .. çözülmüş, Windows üzerinde büyük/küçük harf duyarsız), yoksa 1014 path_outside_root; root yoksa kısıt yok'
 	},
 	CommandDoc{
 		method: 'scene.load'
 		params: '{"path": string}'
-		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; hatalar: -32602 (biçim, aralık, sonlu olmayan sayı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error; doğrulama hataları dünyayı değiştirmez'
+		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; hatalar: -32602 (biçim, aralık, sonlu olmayan sayı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error, 1014 path_outside_root (--root verilmişken path kökün dışında; scene.save ile aynı kural); doğrulama hataları dünyayı değiştirmez'
 	},
 		CommandDoc{
 			method: 'script.load'
 			params: '{"name": string, "source": string | "path": string}'
-			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}]}; derleme hatasında ok false ve önceki sürüm (varsa) yüklü kalır; aynı ad yerinde değişir ve script_id korunur (yükleme sırası indeksi); path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, okunamazsa io_error 1010); yükleme tick dışında olur. Editör karşılığı (Betik paneli) M6c\'de gelir'
+			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}]}; derleme hatasında ok false ve önceki sürüm (varsa) yüklü kalır; aynı ad yerinde değişir ve script_id korunur (yükleme sırası indeksi); path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, --root verilmişken kökün dışındaysa 1014, okunamazsa io_error 1010); yükleme tick dışında olur. Editör karşılığı (Betik paneli) M6c\'de gelir'
 		},
 		CommandDoc{
 			method: 'script.unload'
@@ -165,7 +166,7 @@ const command_docs = [
 		CommandDoc{
 			method: 'script.errors'
 			params: '{"since_tick"?: n}'
-			result: '{"errors": [{"tick", "script", "kind": "error"|"info", "line", "col", "entity", "code"?, "message", "value"?}], "dropped": n}; kind error kayıtlarında code (E_FUEL gibi), log kayıtlarında (info) value (sayı, bool, null ya da varlık id) bulunur; eskiden yeniye'
+			result: '{"errors": [{"tick", "script", "kind": "error"|"info", "line", "col", "entity", "code"?, "message", "value"?}], "dropped": n}; kind error kayıtlarında code (E_FUEL gibi), log kayıtlarında (info) value (sayı, bool, null ya da varlık id) bulunur; sonlu olmayan f64 değerler "inf", "-inf" ve "nan" metni olarak döner (null yalnız nil değeridir); eskiden yeniye'
 		},
 		CommandDoc{
 			method: 'schema.script'
@@ -506,29 +507,36 @@ fn (mut s Server) sim_reset() !Val {
 	if s.engine.recorder.is_active() {
 		return record_error('a recording is active; call record.stop before sim.reset')
 	}
-	// Yüklü betikler yeni motorda korunur (aynı yükleme sırası); chunk'lar V heap'tedir.
-	names := s.engine.scripts()
+	// Yüklü betikler yeni motorda korunur (aynı yükleme sırası); chunk'lar V heap'tedir. Ad ve chunk dizileri
+	// birlikte kurulur (hizalı kalır). Yeni motor eskisi bırakılmadan kurulur: hata olursa eski motor yerinde kalır.
+	// Sim.free chunk bırakmaz, bu yüzden iki Sim kısa süre aynı chunk dizilerine bakabilir.
+	mut names := []string{}
 	mut chunks := []vscript.Chunk{}
-	for n in names {
-		chunks << s.engine.script_chunk(n) or { continue }
+	for n in s.engine.scripts() {
+		ch := s.engine.script_chunk(n) or { continue }
+		names << n
+		chunks << ch
+	}
+	need := s.cfg.bytes_needed(&s.reg)
+	region := memory.reserve(need) or {
+		return internal_error('sim.reset could not reserve ${need} bytes; the previous world is kept')
+	}
+	mut a := memory.LinearArena.new(region, need)
+	mut engine := sim.Sim.new(mut a, &s.reg, s.cfg) or {
+		_ = memory.release(region)
+		return internal_error('sim.reset could not build the simulation; the previous world is kept')
+	}
+	for i, n in names {
+		engine.load_script(n, chunks[i]) or {
+			engine.free()
+			_ = memory.release(region)
+			return internal_error('sim.reset could not reload script ${n}: ${err.msg()}; the previous world is kept')
+		}
 	}
 	s.engine.free()
 	_ = memory.release(s.region)
-	s.region = unsafe { nil }
-	need := s.cfg.bytes_needed(&s.reg)
-	region := memory.reserve(need) or {
-		return internal_error('sim.reset could not reserve ${need} bytes; restart the server')
-	}
-	mut a := memory.LinearArena.new(region, need)
-	engine := sim.Sim.new(mut a, &s.reg, s.cfg) or {
-		_ = memory.release(region)
-		return internal_error('sim.reset could not build the simulation; restart the server')
-	}
 	s.region = region
 	s.engine = engine
-	for i, n in names {
-		s.engine.load_script(n, chunks[i]) or { return internal_error('sim.reset could not reload script ${n}: ${err.msg()}') }
-	}
 	// Yeni motorun geçmişi boş ve derinliği 0: açık editör grubu da artık yok.
 	s.editor_depth = 0
 	s.changes++
@@ -647,6 +655,7 @@ fn (s &Server) replay_run(p Val) !Val {
 // Dünyayı .vscene metni olarak yazar; yazım atomiktir (scene.v). Sim durumuna dokunmaz, tick dışındadır.
 fn (s &Server) scene_save(p Val) !Val {
 	path := string_param(p, 'path')!
+	s.check_root(path)!
 	text := scene_text(s.world(), s.registry())
 	defer {
 		unsafe { text.free() }
@@ -669,6 +678,7 @@ fn (mut s Server) scene_load(p Val) !Val {
 	if path.len > last_path_cap {
 		return invalid_params('scene path is longer than ${last_path_cap} bytes')
 	}
+	s.check_root(path)!
 	text := load_scene_text(path) or {
 		return io_error(path, 'could not read file; check that the path exists and is readable, then retry scene.load')
 	}
@@ -943,7 +953,9 @@ fn scene_nonfinite(v Val) ?f64 {
 // Başta bekleyen script komutları flush edilir; mark() tabanı yine de okunur (0 olur ama doğru kalır).
 fn (mut s Server) commit(cmds []cmd.Command) ! {
 	// Bekleyen script komutları önce uygulanır (zaten ilk uygulananlardır): kuyruk dolu kalıp yazmaları kilitlemesin.
-	_ = s.engine.flush()
+	if s.engine.flush() > 0 {
+		s.changes++
+	}
 	base := s.engine.queue.mark()
 	if i64(cmds.len) > i64(s.cfg.queue_capacity) - i64(base) {
 		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs ${cmds.len} queue slots but queue_capacity is ${s.cfg.queue_capacity} (${base} pending script commands)'))
@@ -979,7 +991,9 @@ fn (mut s Server) commit_one(c cmd.Command) !cmd.ApplyResult {
 	if 1 > int(s.cfg.queue_capacity) {
 		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs 1 queue slots but queue_capacity is ${s.cfg.queue_capacity}'))
 	}
-	_ = s.engine.flush() // bkz. commit
+	if s.engine.flush() > 0 {
+		s.changes++
+	} // bkz. commit
 	base := s.engine.queue.mark()
 	match s.engine.push(c) {
 		.ok {}
@@ -1128,6 +1142,23 @@ fn component_field_ref(name string, fname string) Val {
 
 fn record_error(hint string) RpcError {
 	return rpc_error(code_record_state, 'record state', hint_data(hint))
+}
+
+// Yol kökünü ayarlar (boş: kısıt yok). Kök mutlak ve normal biçimde saklanır; bir kez çağrılır.
+pub fn (mut s Server) set_root(dir string) {
+	s.root = if dir == '' { '' } else { os.abs_path(dir) }
+}
+
+// scene.load, scene.save ve script.load {path} için TEK yol denetimi: kök yoksa serbest, varsa path kökün içinde olmalı.
+fn (s &Server) check_root(path string) ! {
+	if s.root == '' || path_in_root(s.root, path) {
+		return
+	}
+	d := obj()
+	d.set('path', str_val(path))
+	d.set('root', str_val(s.root))
+	d.set('hint', str_val('path must be inside the server root; give a path under the root directory'))
+	return rpc_error(code_path_outside_root, 'path outside root', d)
 }
 
 // Dosya hatası: path ve bir hint.

@@ -21,6 +21,7 @@ mut:
 	height   int = 720
 	hidden   bool
 	paused   bool
+	root     string
 }
 
 // Pencere ve çizim durumu. Ekran görüntüsü kancası bu yapıya C static işaretçisi üzerinden erişir.
@@ -46,6 +47,11 @@ fn parse_run_opts(args []string) RunOpts {
 		if args[i] == '--paused' {
 			o.paused = true
 			i++
+			continue
+		}
+		if args[i] == '--root' && i + 1 < args.len {
+			o.root = args[i + 1]
+			i += 2
 			continue
 		}
 		if i + 1 >= args.len {
@@ -149,6 +155,7 @@ fn run_window(args []string) {
 	defer {
 		srv.close()
 	}
+	srv.set_root(o.root)
 	mut win := platform.Window.new(platform.WindowConfig{
 		width:   o.width
 		height:  o.height

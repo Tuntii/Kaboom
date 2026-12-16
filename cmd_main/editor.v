@@ -31,6 +31,7 @@ mut:
 	open_menu   bool     // Bileşen ekle menüsünü aç
 	dirty_strip bool     // kirlet ve Aç: kaydedilmemiş değişiklik şeridi
 	bad_value   bool     // Sprite.r alanına aralık dışı değer yaz (hata satırı)
+	root        string   // --root: yol kökü (boş: kısıt yok)
 }
 
 // Senaryo bayrakları için: negatif olmayan tamsayı; yoksa kullanım hatası.
@@ -90,6 +91,7 @@ fn parse_editor_opts(args []string) EditorOpts {
 				o.scale = s
 			}
 			'--screenshot' { o.screenshot = v }
+			'--root' { o.root = v }
 			else { usage() }
 		}
 		i += 2
@@ -125,6 +127,7 @@ fn run_editor(args []string) {
 	defer {
 		srv.close()
 	}
+	srv.set_root(o.root)
 	mut win := platform.Window.new(platform.WindowConfig{
 		title:     'vcore editor'
 		width:     phys_w

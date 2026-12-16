@@ -1245,3 +1245,119 @@ fn test_script_full_queue_does_not_lock_writes() {
 	r := call(mut s, '{"jsonrpc":"2.0","id":11,"method":"entity.spawn","params":{"components":{"Body":{}}}}')
 	assert error_code(r) == -1
 }
+
+// --- Task 3: yol kökü, ön flush, değişim sayacı, B6 ---
+
+fn root_dir() string {
+	return os.join_path(os.temp_dir(), 'vcore_root_test').replace('\\', '/')
+}
+
+fn test_path_in_root_rules() {
+	r := os.join_path(os.temp_dir(), 'vcore_rt_a')
+	assert path_in_root(r, os.join_path(r, 'x.vscene'))
+	assert path_in_root(r, r)
+	assert !path_in_root(r, r + 'b/x.vscene'), 'önek hilesi'
+	assert !path_in_root(r, os.join_path(r, '..', 'x.vscene'))
+	assert path_in_root(r, os.join_path(r, 'sub', '..', 'x.vscene'))
+	$if windows {
+		assert path_in_root(r.to_upper(), os.join_path(r.to_lower(), 'X.vscene'))
+	}
+}
+
+fn test_root_unset_allows_any_path() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	dir := root_dir()
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	p := '${dir}/free.vscene'
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"scene.save","params":{"path":"${p}"}}')) == -1
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"scene.load","params":{"path":"${p}"}}')) == -1
+}
+
+fn test_root_confines_scene_and_script_paths() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	dir := root_dir()
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir + '/in') or { panic(err) }
+	os.mkdir_all(dir + 'b') or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+		os.rmdir_all(dir + 'b') or {}
+	}
+	os.write_file(dir + '/in/a.vs', '@event on_tick(e) with Body {\n}\n') or { panic(err) }
+	os.write_file(dir + 'b/a.vs', '@event on_tick(e) with Body {\n}\n') or { panic(err) }
+	s.set_root(dir + '/in')
+	inside := '${dir}/in/s.vscene'
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"scene.save","params":{"path":"${inside}"}}')) == -1
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"scene.load","params":{"path":"${inside}"}}')) == -1
+	r := call(mut s, '{"jsonrpc":"2.0","id":3,"method":"script.load","params":{"name":"a","path":"${dir}/in/a.vs"}}')
+	assert at(result_of(r), 'ok').as_bool()
+	escapes := ['${dir}/out.vscene', '${dir}/in/../out.vscene', '${dir}b/out.vscene']
+	for esc in escapes {
+		assert error_code(call(mut s, '{"jsonrpc":"2.0","id":4,"method":"scene.save","params":{"path":"${esc}"}}')) == 1014
+		assert error_code(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"scene.load","params":{"path":"${esc}"}}')) == 1014
+		assert error_code(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"script.load","params":{"name":"b","path":"${esc}"}}')) == 1014
+	}
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":7,"method":"script.load","params":{"name":"b","path":"${dir}b/a.vs"}}')) == 1014
+	assert !os.exists('${dir}/out.vscene')
+	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":8,"method":"script.list"}')), 'scripts')).len == 1
+}
+
+// Script komutlarıyla dolu kuyruk: commit_one (component.set) ve history.undo (apply_blocks) kilitlenmez.
+fn test_script_filled_queue_does_not_lock_commit_one_and_undo() {
+	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 4, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	defer {
+		s.close()
+	}
+	script_load_call(mut s, 'fill', '@event on_tick(e) with Sprite {\n e.Sprite.g = 0.5\n}\n')
+	for i in 0 .. 4 {
+		call(mut s, '{"jsonrpc":"2.0","id":${i + 1},"method":"entity.spawn","params":{"components":{"Sprite":{}}}}')
+	}
+	call(mut s, '{"jsonrpc":"2.0","id":10,"method":"sim.step","params":{"n":1}}')
+	assert s.engine.queue.len() == 4
+	r := call(mut s, '{"jsonrpc":"2.0","id":11,"method":"component.set","params":{"entity":0,"component":"Sprite","field":"r","value":0.25}}')
+	assert error_code(r) == -1
+	call(mut s, '{"jsonrpc":"2.0","id":12,"method":"sim.step","params":{"n":1}}')
+	assert s.engine.queue.len() == 4
+	u := result_of(call(mut s, '{"jsonrpc":"2.0","id":13,"method":"history.undo"}'))
+	assert at(u, 'applied').as_bool()
+}
+
+// Ön flush script komutlarını uyguladıysa istek sonradan hata verse bile değişim sayacı artar.
+fn test_commit_counts_flushed_script_changes() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Sprite":{}}}}')
+	script_load_call(mut s, 'w', '@event on_tick(e) with Sprite {\n e.Sprite.g = 0.5\n}\n')
+	call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.step","params":{"n":1}}')
+	before := s.change_count()
+	r := call(mut s, '{"jsonrpc":"2.0","id":3,"method":"component.set","params":{"entity":0,"component":"Body","field":"vx","value":1}}')
+	assert error_code(r) != -1
+	assert s.change_count() > before
+}
+
+// B6: sonlu olmayan f64 log değeri "inf", "-inf", "nan" metni olur; nil null kalır.
+fn test_script_errors_nonfinite_values() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	script_load_call(mut s, 'nf', '@event on_tick(e) with Body {\n log(1.0 / 0.0)\n log(-1.0 / 0.0)\n log(0.0 / 0.0)\n}\n')
+	call(mut s, '{"jsonrpc":"2.0","id":3,"method":"entity.spawn","params":{"components":{"Body":{}}}}')
+	call(mut s, '{"jsonrpc":"2.0","id":4,"method":"sim.step","params":{"n":1}}')
+	er := result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"script.errors","params":{"since_tick":0}}'))
+	vals := items(at(er, 'errors')).filter(str_of(at(it, 'kind')) == 'info').map(str_of(at(it, 'value')))
+	assert vals == ['inf', '-inf', 'nan']
+}

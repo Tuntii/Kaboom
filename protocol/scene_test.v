@@ -4,7 +4,6 @@ import os
 import math
 import sim
 import ecs
-import vscript
 
 // Bu dosya kendi yardımcılarını taşır (server_test.v'deki yardımcılar görünmez).
 fn pick(v Val, key string) Val {
@@ -526,8 +525,9 @@ fn test_scripts_survive_reset_and_scene_load() {
 	}
 	for sc in [['first', '@event on_tick(e) with Sprite {\n log(1)\n}\n'],
 		['rule', '@event on_tick(e) with Sprite {\n e.Sprite.g = 0.5\n}\n']] {
-		res := vscript.compile(sc[0], sc[1], &s.reg)
-		s.engine.load_script(sc[0], res.chunk or { panic('derleme') }) or { panic(err) }
+		esc := sc[1].replace('\n', '\\n')
+		r := scene_call(mut s, '{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"${sc[0]}","source":"${esc}"}}')
+		assert pick(scene_result(r), 'ok').as_bool()
 	}
 	spawn_sprite := '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{},"Body":{},"Sprite":{"size":1}}}}'
 	scene_call(mut s, spawn_sprite)
@@ -544,6 +544,10 @@ fn test_scripts_survive_reset_and_scene_load() {
 		scene_call(mut s, '{"jsonrpc":"2.0","id":5,"method":"sim.step","params":{"n":2}}')
 		bits := s.engine.world.get_field(ecs.make_entity(0, 0), ecs.sprite_id, 2) or { panic('alan yok') }
 		assert math.f32_from_bits(u32(bits)) == 0.5
-		scene_call(mut s, '{"jsonrpc":"2.0","id":6,"method":"script.list"}')
+		lst := pick(pick(scene_call(mut s, '{"jsonrpc":"2.0","id":6,"method":"script.list"}'), 'result'), 'scripts')
+		assert lst.len() == 2
+		assert pick(lst.at(0) or { null_val() }, 'name').str() == 'first'
+		assert pick(lst.at(1) or { null_val() }, 'name').str() == 'rule'
+		assert pick(lst.at(1) or { null_val() }, 'source_hash').str().len > 0
 	}
 }

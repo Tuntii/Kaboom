@@ -3,6 +3,7 @@ module protocol
 import math
 import strings
 import ecs
+import os
 import winfile
 
 // strtof std sınıfıdır, V sarmalayıcısı yoktur.
@@ -154,6 +155,21 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 	}
 	b.write_string(']}\n')
 	return b.str()
+}
+
+// path, root dizininin içinde mi: ikisi de mutlak ve normal (.. çözülmüş), Windows'ta büyük/küçük harf duyarsız.
+// Önek hilesine karşı bileşen sınırı denetlenir: kök C:\a, C:\ab\x yolunu kabul etmez. Sembolik bağlar çözülmez.
+fn path_in_root(root string, path string) bool {
+	mut r := os.abs_path(root).replace('\\', '/')
+	mut p := os.abs_path(path).replace('\\', '/')
+	$if windows {
+		r = r.to_lower()
+		p = p.to_lower()
+	}
+	if !r.ends_with('/') {
+		r += '/'
+	}
+	return p + '/' == r || p.starts_with(r)
 }
 
 // Dosyayı okur ve UTF-8 BOM'unu atar; CRLF satır sonları cJSON için boşluktur.

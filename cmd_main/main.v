@@ -4,11 +4,12 @@ import os
 import protocol
 import sim
 
-const usage_text = 'kullanim: vcore headless [--capacity N]
-       vcore run [--capacity N] [--width W] [--height H] [--hidden] [--paused]
+const usage_text = 'kullanim: vcore headless [--capacity N] [--root DIR]
+       vcore run [--capacity N] [--width W] [--height H] [--hidden] [--paused] [--root DIR]
        vcore gallery [--page editor|widgets] [--width W] [--height H] [--scale S] [--hidden] [--frames N]
                      [--screenshot PATH] [--open-menu] [--hover-tooltip]
-       vcore editor [scene] [--width W] [--height H] [--scale S] [--hidden] [--frames N] [--screenshot PATH] [--screenshot-after-eof]
+       vcore editor [scene] [--width W] [--height H] [--scale S] [--hidden] [--frames N] [--screenshot PATH] [--screenshot-after-eof] [--root DIR]
+       (--root DIR: verilirse scene.load, scene.save ve script.load {path} yalnız DIR içinde çalışır, aksi 1014 path_outside_root; verilmezse yol kısıtı yoktur)
        (--scale S: pencere W*S x H*S fiziksel piksel, DPI-farkında değil; yakalama her makinede aynı)'
 
 // Girdi: vcore headless | vcore run. headless stdin'den satır okur, her yanıtı tek satır yazar.
@@ -29,8 +30,14 @@ fn main() {
 
 fn run_headless(args []string) {
 	mut capacity := u32(100_000)
+	mut root := ''
 	mut i := 0
 	for i < args.len {
+		if args[i] == '--root' && i + 1 < args.len {
+			root = args[i + 1]
+			i += 2
+			continue
+		}
 		if args[i] == '--capacity' && i + 1 < args.len {
 			n := args[i + 1].parse_uint(10, 32) or { usage() }
 			if n == 0 {
@@ -50,6 +57,7 @@ fn run_headless(args []string) {
 	defer {
 		srv.close()
 	}
+	srv.set_root(root)
 	for {
 		// get_raw_line satırı '\n' ile döner; boş satır ('\n') EOF değildir.
 		line := os.get_raw_line()
