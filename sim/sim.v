@@ -5,6 +5,7 @@ import cmd
 import memory
 import kernels
 import physics
+import time
 
 #flag -ffp-contract=off
 
@@ -81,6 +82,9 @@ mut:
 	iterations u32
 	simd       kernels.Simd
 	rt         ScriptRt
+	// Betik aşaması süresi (ns); script_timing açıkken son tick için doldurulur.
+	script_timing bool
+	script_ns     u64
 }
 
 // Hata olursa parent başladığı konuma geri sarılır. Transform ya da Body alanı registry'de yoksa none.
@@ -176,7 +180,11 @@ pub fn (mut s Sim) step() {
 		} else {
 			u32(0)
 		}
+		t0 := if s.script_timing { time.sys_mono_now() } else { u64(0) }
 		s.run_scripts(nsp, nev)
+		if s.script_timing {
+			s.script_ns = time.sys_mono_now() - t0
+		}
 	}
 	// Betik olsun olmasın her adımda sıfırlanır: sonradan yüklenen on_spawn eski spawn'ları görmez.
 	s.rt.sp_n = 0
@@ -186,6 +194,16 @@ pub fn (mut s Sim) step() {
 // Aşama zamanlayıcısını açar/kapatır (benchmark); kapalıyken maliyeti yoktur.
 pub fn (mut s Sim) set_physics_timing(on bool) {
 	s.phys.timing = on
+}
+
+// Betik aşaması zamanlayıcısını açar/kapatır (benchmark); kapalıyken maliyeti bir dal.
+pub fn (mut s Sim) set_script_timing(on bool) {
+	s.script_timing = on
+}
+
+// Son tick'in betik aşaması süresi (ns); set_script_timing açıkken.
+pub fn (s &Sim) script_phase_ns() u64 {
+	return s.script_ns
 }
 
 // Son tick'in aşama süreleri (set_physics_timing açıkken).
