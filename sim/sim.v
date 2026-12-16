@@ -88,6 +88,9 @@ mut:
 	// Betik aşaması süresi (ns); script_timing açıkken son tick için doldurulur.
 	script_timing bool
 	script_ns     u64
+	// Bariyer (kuyruk uygulama) süresi (ns); flush_timing açıkken son tick için doldurulur.
+	flush_timing bool
+	flush_ns     u64
 }
 
 // Hata olursa parent başladığı konuma geri sarılır. Transform ya da Body alanı registry'de yoksa none.
@@ -161,7 +164,11 @@ pub fn (mut s Sim) flush() u32 {
 
 // Sıra (spec §7): komutlar, prev_* yazımı, fizik (+ çarpışma olayları), betikler, tick++.
 pub fn (mut s Sim) step() {
+	t1 := if s.flush_timing { time.sys_mono_now() } else { u64(0) }
 	s.flush()
+	if s.flush_timing {
+		s.flush_ns = time.sys_mono_now() - t1
+	}
 	scripted := s.rt.scripts.len > 0
 	nsp := if scripted && s.rt.has_spawn { s.sorted_spawns() } else { u32(0) }
 	tr := s.world.store(ecs.transform_id)
@@ -207,6 +214,16 @@ pub fn (mut s Sim) set_script_timing(on bool) {
 // Son tick'in betik aşaması süresi (ns); set_script_timing açıkken.
 pub fn (s &Sim) script_phase_ns() u64 {
 	return s.script_ns
+}
+
+// Bariyer zamanlayıcısını açar/kapatır (benchmark); kapalıyken maliyeti bir dal.
+pub fn (mut s Sim) set_flush_timing(on bool) {
+	s.flush_timing = on
+}
+
+// Son tick'in bariyer (kuyruk uygulama) süresi (ns); set_flush_timing açıkken.
+pub fn (s &Sim) flush_phase_ns() u64 {
+	return s.flush_ns
 }
 
 // Son tick'in aşama süreleri (set_physics_timing açıkken).

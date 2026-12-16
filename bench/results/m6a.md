@@ -26,11 +26,36 @@ M5 ile karşılaştırma (aynı sahne; `2026-12-15-163005-m5_physics-local.json`
 
 Komut/tick: iki senaryoda da medyan 100 000 (betik her varlık için bir `Sprite.g` yazması üretir).
 
+## 5 tekrar (bariyer ölçümüyle)
+
+Bu bölüm bariyer (flush) süresini ayrı ölçmek için 5 koşu içerir. Koşular başka ağır bir uygulama (oyun) açıkken alındı; mutlak sayılar ana tablo ve M5 ile karşılaştırılamaz. Yalnız oranlar anlamlıdır. Temiz bir 5 koşu tekrarı bekliyor.
+
+Ham JSON (son koşu, bu oturumun ham kaydı): `bench/results/2026-12-16-131132-m6_vscript-local.json`. Her metrik için 5 koşunun medyanı; aralık en küçük–en büyük.
+
+| Senaryo / aşama | medyan (µs) | medyan aralığı | p99 medyan (µs) | p99 aralığı |
+|---|---|---|---|---|
+| A tick (toplam) | 14 740,3 | 14 474,8–17 683,9 | 19 258,8 | 18 862,6–24 492,2 |
+| A betik (on_tick) | 8 133,9 | 8 085,4–9 895,0 | 11 518,8 | 11 109,1–14 202,4 |
+| A bariyer (flush) | 2 281,4 | 2 213,5–2 917,7 | 3 858,0 | 3 569,4–5 438,3 |
+| B tick (toplam) | 76 079,8 | 74 067,0–90 786,2 | 155 593,9 | 136 059,2–171 393,2 |
+| B betik (on_tick) | 8 462,7 | 7 898,5–9 705,6 | 12 227,6 | 10 942,0–14 537,2 |
+| B bariyer (flush) | 2 439,0 | 2 203,6–2 924,6 | 4 739,8 | 3 909,4–5 470,3 |
+| B fizik (toplam) | 65 611,8 | 63 300,7–77 191,0 | 141 864,7 | 124 787,7–158 506,8 |
+
+Oran (bariyer / betik medyanı): senaryo A ≈ %28, senaryo B ≈ %29. Bariyer, betik aşamasının yaklaşık %28'i kadardır.
+
+## Zamanlayıcı kapsamları
+
+- **tick (toplam):** `sim.step()` çağrısının tamamı; bir önceki tick'in komut uygulaması (bariyer) dahil.
+- **bariyer (flush):** `step()` başındaki `flush()`: kuyruktaki komutların uygulanması ve doğan spawn'ların `on_spawn` için kaydı.
+- **betik (on_tick):** yalnız `run_scripts`; spawn sıralaması ve çarpışma olayı kurulumu dahil değildir.
+- Zamanlayıcılar opt-in'dir (`set_script_timing`, `set_flush_timing`); kapalıyken tek bir dal dışında maliyet yoktur.
+
 ## Notlar
 
 - Betik süresi `sim.script_phase_ns()` ile ölçülür; ölçülen aralık yalnız `run_scripts`'tir: spawn sıralaması ve çarpışma olayı kurulumu dahil değildir (bunlar tick toplamında görünür).
 - `set_script_timing` kapalıyken tek bir dal dışında maliyeti yoktur.
 - Tick toplamı, bir önceki tick'in 100 000 betik komutunun uygulanmasını (flush) da içerir.
 - `queue_capacity` 131 072: senaryo A'da bench'in kendi ayarı, senaryo B'de `m5scene` yapılandırmasından gelir (bench `cfg.queue_capacity` değerini çıktıya yazar). Varsayılan 65 536, tick başına 100 000 yazmayı tutamaz.
-- Tek koşu; ölçüm değişkenliği ayrıca ölçülmedi.
+- Tek koşu; ölçüm değişkenliği ayrıca ölçülmedi (yukarıdaki 5 tekrar bölümü dışında).
 - eşik yok (M7)

@@ -49,6 +49,7 @@ struct Run {
 	entities  int
 	total     benchkit.Stats
 	script    benchkit.Stats
+	barrier   benchkit.Stats
 	physics   ?benchkit.Stats
 	commands  benchkit.Stats
 	mem_bytes u64
@@ -169,8 +170,10 @@ fn run_scenario(reg &ecs.Registry, scene_b bool) Run {
 	}
 	s.set_physics_timing(true)
 	s.set_script_timing(true)
+	s.set_flush_timing(true)
 	mut total := []u64{cap: ticks}
 	mut script := []u64{cap: ticks}
+	mut barrier := []u64{cap: ticks}
 	mut phys := []u64{cap: ticks}
 	mut cmds := []u64{cap: ticks}
 	for _ in 0 .. ticks {
@@ -178,6 +181,7 @@ fn run_scenario(reg &ecs.Registry, scene_b bool) Run {
 		s.step()
 		total << time.sys_mono_now() - t0
 		script << s.script_phase_ns()
+		barrier << s.flush_phase_ns()
 		t := s.physics_timings()
 		phys << t.gather + t.velocity + t.grid + t.contacts + t.solve + t.position + t.baumgarte + t.scatter
 		cmds << u64(s.queue.len())
@@ -191,6 +195,7 @@ fn run_scenario(reg &ecs.Registry, scene_b bool) Run {
 		entities:  if scene_b { sc.discs } else { entity_count }
 		total:     benchkit.summarize(total) or { panic('ornek yok') }
 		script:    benchkit.summarize(script) or { panic('ornek yok') }
+		barrier:   benchkit.summarize(barrier) or { panic('ornek yok') }
 		physics:   if scene_b { benchkit.summarize(phys) or { panic('ornek yok') } } else { none }
 		commands:  benchkit.summarize(cmds) or { panic('ornek yok') }
 		mem_bytes: mem
@@ -207,6 +212,7 @@ fn print_run(r Run) {
 	println('asama                  min(us)  medyan(us)   p99(us)  medyan ns/varlik')
 	row('tick (toplam)', r.total, r.entities)
 	row('betik (on_tick)', r.script, r.entities)
+	row('bariyer (flush)', r.barrier, r.entities)
 	if p := r.physics {
 		row('fizik (toplam)', p, r.entities)
 	}
@@ -235,6 +241,14 @@ fn results_of(r Run) []benchkit.Result {
 		entities:       u32(r.entities)
 		ops_per_sample: 1
 		stats:          r.script
+		mem_bytes:      r.mem_bytes
+		seed:           seed
+	}
+	out << benchkit.Result{
+		name:           'bariyer_${r.name}'
+		entities:       u32(r.entities)
+		ops_per_sample: 1
+		stats:          r.barrier
 		mem_bytes:      r.mem_bytes
 		seed:           seed
 	}

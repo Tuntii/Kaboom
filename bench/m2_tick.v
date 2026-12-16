@@ -186,7 +186,7 @@ fn main() {
 		mut m := unsafe { sp }
 		cs := unsafe { fp }
 		for i in 0 .. cs.len {
-			if !m.push(unsafe { cs[i] }) {
+			if m.push(unsafe { cs[i] }) != .ok {
 				panic('cmd_flush: push basarisiz')
 			}
 		}
