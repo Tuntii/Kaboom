@@ -40,6 +40,8 @@ pub fn replay(rec cmd.Recording, reg &ecs.Registry) !ReplayResult {
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, need)
 	mut s := Sim.new(mut a, reg, cfg) or { return error('replay setup failed: Sim could not be created') }
+	// Sim.new kaydı klonlar ve dünya V heap'te kalır: her çıkışta bırakılır (defer'ler ters sırada: önce Sim, sonra bölge).
+	defer { s.free() }
 	if rec.snapshot.len > 0 {
 		s.world.restore(rec.snapshot) or { return error('replay snapshot rejected: ${err.msg()}') }
 		s.phys.clear_warm()
@@ -63,8 +65,9 @@ pub fn replay(rec cmd.Recording, reg &ecs.Registry) !ReplayResult {
 	for s.tick() < rec.end_tick {
 		s.step()
 	}
-	return ReplayResult{
+	res := ReplayResult{
 		end_tick: s.tick()
 		hash:     s.state_hash()
 	}
+	return res
 }

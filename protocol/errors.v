@@ -27,6 +27,10 @@ pub const code_invalid_command = 1012
 pub const code_no_renderer = 1013
 // --root verilmişken yol kökün dışında: scene.load, scene.save, script.load {path}, record.stop, replay.run ve capture.screenshot reddedilir.
 pub const code_path_outside_root = 1014
+// component.define: bileşen arenası ya da 64 bileşen sınırı doldu.
+pub const code_component_budget = 1015
+// component.define: aynı ad farklı düzenle (ya da statik bileşen adıyla) tanımlanmak istendi.
+pub const code_component_conflict = 1016
 
 // Yapılandırılmış hata: ajan kendi hatasını düzeltebilsin diye kod, mesaj ve data taşır.
 // data bir nesne düğümüdür ve istek arenasında yaşar.

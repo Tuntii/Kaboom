@@ -1125,7 +1125,7 @@ fn test_spawn_returns_new_id_with_script_pending() {
 	_ = call(mut s,
 		'{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Sprite":{}}}}')
 	res := vscript.compile('r', '@event on_tick(e) with Sprite {\n\te.Sprite.r = e.Sprite.r + 1\n}\n',
-		&s.reg)
+		s.reg())
 	ch := res.chunk or { panic('derleme hatasi') }
 	s.engine.load_script('r', ch) or { panic(err) }
 	_ = call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.step","params":{"n":1}}')
@@ -1408,4 +1408,201 @@ fn test_script_errors_nonfinite_values() {
 	er := result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"script.errors","params":{"since_tick":0}}'))
 	vals := items(at(er, 'errors')).filter(str_of(at(it, 'kind')) == 'info').map(str_of(at(it, 'value')))
 	assert vals == ['inf', '-inf', 'nan']
+}
+
+const health_def = '{"jsonrpc":"2.0","id":1,"method":"component.define","params":{"name":"Health","fields":[{"name":"hp","type":"f32","min":0,"max":100,"unit":"hp"},{"name":"armor","type":"i32"},{"name":"alive","type":"bool"},{"name":"target","type":"entity"},{"name":"kind","type":"symbol"}]}}'
+
+fn rpc(mut s Server, method string, params string) Val {
+	return call(mut s, '{"jsonrpc":"2.0","id":1,"method":"${method}","params":${params}}')
+}
+
+fn test_component_define() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	n := int(s.reg().count())
+	r := call(mut s, health_def)
+	assert pick(result_of(r), 'id').f64() == f64(n)
+	assert n == 6
+	sc := result_of(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"schema.components"}'))
+	comps := items(pick(sc, 'components'))
+	assert comps.len == n + 1
+	assert !pick(comps[0], 'script').as_bool()
+	h := comps[n]
+	assert str_of(pick(h, 'name')) == 'Health'
+	assert pick(h, 'script').as_bool()
+	fs := items(pick(h, 'fields'))
+	assert fs.len == 5
+	assert pick(fs[0], 'min').f64() == 0
+	assert pick(fs[0], 'max').f64() == 100
+	assert str_of(pick(fs[0], 'unit')) == 'hp'
+	assert pick(fs[1], 'min').f64() == -2147483648
+	assert pick(fs[1], 'max').f64() == 2147483647
+	for i in 2 .. 5 {
+		assert pick(fs[i], 'min').is_null()
+		assert pick(fs[i], 'max').is_null()
+	}
+	// Aynı düzenle yeniden tanım no-op: aynı id.
+	r2 := call(mut s, health_def)
+	assert pick(result_of(r2), 'id').f64() == f64(n)
+	assert s.reg().count() == u16(n + 1)
+	// hp i32 olursa farklı düzen: 1016.
+	r3 := rpc(mut s, 'component.define', '{"name":"Health","fields":[{"name":"hp","type":"i32"}]}')
+	assert error_code(r3) == code_component_conflict
+	// Statik ad da 1016.
+	r4 := rpc(mut s, 'component.define', '{"name":"Transform","fields":[{"name":"x","type":"f32"}]}')
+	assert error_code(r4) == code_component_conflict
+}
+
+fn test_component_define_errors() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	mut many := []string{}
+	for i in 0 .. 17 {
+		many << '{"name":"f${i}","type":"f32"}'
+	}
+	bad := [
+		'{"name":"A","fields":[{"name":"x","type":"vec3"}]}',
+		'{"fields":[{"name":"x","type":"f32"}]}',
+		'{"name":"A","fields":[{"name":"x","type":"bool","min":0}]}',
+		'{"name":"A","fields":[{"name":"x","type":"f32","bogus":1}]}',
+		'{"name":"A","fields":[{"name":"x","type":"f32"}],"extra":1}',
+		'{"name":"A","fields":[]}',
+		'{"name":"A","fields":[{"name":"x"}]}',
+		'{"name":"A","fields":[{"name":"x","type":"f32","min":"0"}]}',
+		'{"name":"A","fields":{"name":"x","type":"f32"}}',
+		'{"name":"A","fields":[{"name":"x","type":"f32"},{"name":"x","type":"f32"}]}',
+		'{"name":"1A","fields":[{"name":"x","type":"f32"}]}',
+		'{"name":"A","fields":[${many.join(',')}]}',
+	]
+	for params in bad {
+		assert error_code(rpc(mut s, 'component.define', params)) == code_invalid_params, params
+	}
+	assert int(s.reg().count()) == 6
+	// Kayıt açıkken 1008.
+	_ = call(mut s, '{"jsonrpc":"2.0","id":3,"method":"record.start"}')
+	assert error_code(call(mut s, health_def)) == code_record_state
+	s.engine.recorder.stop()
+	assert error_code(call(mut s, health_def)) == -1
+}
+
+fn test_component_define_budget() {
+	mut s := Server.new(sim.Config{
+		capacity:               1000
+		queue_capacity:         64
+		record_capacity:        64
+		script_component_bytes: 1024
+	}) or { panic(err) }
+	defer {
+		s.close()
+	}
+	assert error_code(call(mut s, health_def)) == code_component_budget
+	assert int(s.reg().count()) == 6
+}
+
+fn setup_health(mut s Server) {
+	assert error_code(call(mut s, health_def)) == -1
+}
+
+fn test_field_json_all_types() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	setup_health(mut s)
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{}}}}')
+	r := rpc(mut s, 'entity.spawn', '{"components":{"Health":{"hp":50,"armor":-3,"alive":true,"target":null,"kind":7}}}')
+	e := pick(result_of(r), 'entity').f64()
+	assert e == 1
+	g := pick(pick(result_of(rpc(mut s, 'entity.get', '{"entity":1}')), 'components'), 'Health')
+	assert pick(g, 'hp').f64() == 50
+	assert pick(g, 'armor').f64() == -3
+	assert pick(g, 'alive').is_bool() && pick(g, 'alive').as_bool()
+	assert pick(g, 'target').is_null()
+	assert pick(g, 'kind').f64() == 7
+	// entity alanı id'yi gidiş dönüş taşır.
+	assert error_code(rpc(mut s, 'component.set', '{"entity":1,"component":"Health","field":"target","value":0}')) == -1
+	g2 := pick(pick(result_of(rpc(mut s, 'entity.get', '{"entity":1}')), 'components'), 'Health')
+	assert pick(g2, 'target').f64() == 0
+	assert error_code(rpc(mut s, 'component.set', '{"entity":1,"component":"Health","field":"target","value":null}')) == -1
+	g3 := pick(pick(result_of(rpc(mut s, 'entity.get', '{"entity":1}')), 'components'), 'Health')
+	assert pick(g3, 'target').is_null()
+	// Varsayılanlar: component.add değersiz; entity alanı null.
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn"}')
+	assert error_code(rpc(mut s, 'component.add', '{"entity":2,"component":"Health"}')) == -1
+	g4 := pick(pick(result_of(rpc(mut s, 'entity.get', '{"entity":2}')), 'components'), 'Health')
+	assert pick(g4, 'target').is_null()
+	assert !pick(g4, 'alive').as_bool()
+	assert pick(g4, 'armor').f64() == 0
+}
+
+fn test_field_json_rejects_bad_values() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	setup_health(mut s)
+	_ = rpc(mut s, 'entity.spawn', '{"components":{"Health":{"hp":50,"armor":-3,"alive":true,"target":null,"kind":7}}}')
+	before := print(pick(result_of(rpc(mut s, 'entity.get', '{"entity":0}')), 'components')).clone()
+	cases := [
+		['armor', '1.5'],
+		['armor', '2147483648'],
+		['armor', '"3"'],
+		['alive', '1'],
+		['target', '-1'],
+		['target', '281474976710656'],
+		['target', '1.5'],
+		['kind', '4294967296'],
+		['kind', '-1'],
+		['kind', 'true'],
+		['hp', '101'],
+	]
+	for c in cases {
+		r := rpc(mut s, 'component.set', '{"entity":0,"component":"Health","field":"${c[0]}","value":${c[1]}}')
+		assert error_code(r) == code_invalid_params, '${c[0]}=${c[1]}'
+		sp := rpc(mut s, 'entity.spawn', '{"components":{"Health":{"${c[0]}":${c[1]}}}}')
+		assert error_code(sp) == code_invalid_params, 'spawn ${c[0]}=${c[1]}'
+	}
+	after := print(pick(result_of(rpc(mut s, 'entity.get', '{"entity":0}')), 'components'))
+	assert after == before
+	assert pick(result_of(rpc(mut s, 'query.entities', '{"with":["Health"]}')), 'count').f64() == 1
+}
+
+fn test_reset_keeps_script_components() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	setup_health(mut s)
+	_ = rpc(mut s, 'entity.spawn', '{"components":{"Health":{"armor":5}}}')
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":9,"method":"sim.reset"}')) == -1
+	assert int(s.reg().count()) == 7
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn"}')
+	assert error_code(rpc(mut s, 'component.add', '{"entity":0,"component":"Health","values":{"armor":9}}')) == -1
+	g := pick(pick(result_of(rpc(mut s, 'entity.get', '{"entity":0}')), 'components'), 'Health')
+	assert pick(g, 'armor').f64() == 9
+	assert pick(g, 'hp').f64() == 0
+	// Tekrar tanım sıfırlamadan sonra da aynı id.
+	assert pick(result_of(call(mut s, health_def)), 'id').f64() == 6
+}
+
+fn test_command_docs_mention_define() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	cmds := items(pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"schema.commands"}')),
+		'commands'))
+	mut found := false
+	for c in cmds {
+		if str_of(pick(c, 'method')) == 'component.define' {
+			found = true
+			r := str_of(pick(c, 'result'))
+			assert r.contains('1008') && r.contains('1015') && r.contains('1016')
+		}
+	}
+	assert found
 }

@@ -69,7 +69,7 @@ fn (mut s Server) script_load(p Val) !Val {
 			return invalid_params('source (string) or path (string) is required')
 		}
 	}
-	res := vscript.compile(name, src, &s.reg)
+	res := vscript.compile(name, src, s.reg())
 	out := obj()
 	chunk := res.chunk or {
 		out.set('ok', bool_val(false))

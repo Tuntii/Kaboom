@@ -185,6 +185,11 @@ pub fn (mut s Sim) free() {
 	s.recorder.stop()
 }
 
+// Motorun kendi kaydı (script bileşenleri dahil); Sim.free sonrası geçersizdir.
+pub fn (s &Sim) registry() &ecs.Registry {
+	return &s.reg
+}
+
 pub fn (mut s Sim) push(c cmd.Command) cmd.PushResult {
 	return s.queue.push(c)
 }

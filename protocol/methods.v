@@ -11,6 +11,7 @@ import vscript
 // Entity id JSON'da tamsayıdır ve 2^48 altında kalir (index 32 bit, nesil 16 bit).
 const entity_id_limit = 281474976710656.0
 const max_f32 = 3.4028234663852886e38
+const symbol_limit = 4294967296.0
 
 // Doğrulanmış bir bileşen yazımı: alan indeksi ve f32 bit deseni.
 struct FieldWrite {
@@ -74,7 +75,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'schema.components'
 		params: 'none'
-		result: '{"components": [{"id", "name", "fields": [{"name", "type", "unit", "min", "max", "desc", "readonly"}]}]}'
+		result: '{"components": [{"id", "name", "script": bool, "fields": [{"name", "type": "f32"|"i32"|"bool"|"entity"|"symbol", "unit", "min", "max", "desc", "readonly"}]}]}; script true olan bileşenler component.define ile tanımlanmıştır; bool, entity ve symbol alanlarında min ve max null'
 	},
 	CommandDoc{
 		method: 'schema.commands'
@@ -90,6 +91,11 @@ const command_docs = [
 		method: 'sim.reset'
 		params: 'none'
 		result: '{}; dünyayı, kuyruğu, kaydı ve geçmişi sıfırlar; yüklü betikler aynı yükleme sırasıyla korunur (script_id değişmez), çalışma zamanı hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, sıfırlamadan sonra eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; aktif kayıt varken 1008'
+	},
+	CommandDoc{
+		method: 'component.define'
+		params: '{"name": string, "fields": [{"name": string, "type": "f32"|"i32"|"bool"|"entity"|"symbol", "min"?: number, "max"?: number, "unit"?: string, "desc"?: string, "readonly"?: bool}]}'
+		result: '{"id": n}; 1..16 alan; min ve max yalnız f32 ve i32 alanda (verilmeyen uç tipin tam aralığıdır); bilinmeyen anahtar, bilinmeyen tip ve geçersiz ad -32602; aynı düzenle yeniden tanım hiçbir şey yapmaz ve mevcut id döner; bileşenler asla silinmez (sim.reset ve scene.load tanımları korur); aktif kayıt varken 1008; bileşen arenası ya da 64 bileşen sınırı dolduysa 1015 component_budget; farklı düzenle yeniden tanım ya da statik bileşen adı 1016 component_conflict. Değerler JSON\'da: f32 sayı ("inf", "-inf", "nan" metin), i32 aralıktaki tamsayı, bool true/false, entity tamsayı id (0..2^48-1) ya da null, symbol 0..4294967295 tamsayı'
 	},
 	CommandDoc{
 		method: 'sim.state_hash'
@@ -357,7 +363,7 @@ fn (mut s Server) component_set(p Val) !Val {
 	fname := string_param(p, 'field')!
 	v := p.get('value') or { return invalid_params('value is required: a number') }
 	comp := s.component_id(name)!
-	schema := s.reg.component(comp) or {
+	schema := s.reg().component(comp) or {
 		return status_error(.unknown_component, kv('component', str_val(name)))
 	}
 	w := s.field_write(name, schema, fname, v, false)!
@@ -379,19 +385,15 @@ fn (s &Server) entity_get(p Val) !Val {
 		return status_error(.dead_entity, kv('entity', num(f64(u64(e)))))
 	}
 	comps := obj()
-	for id in u16(0) .. s.reg.count() {
+	for id in u16(0) .. s.reg().count() {
 		if !w.has(e, id) {
 			continue
 		}
-		schema := s.reg.component(id) or { continue }
+		schema := s.reg().component(id) or { continue }
 		fields := obj()
 		for fi, f in schema.fields {
-			// shortcut: yalnız f32 alanlar JSON'a çevrilir; i32/bool/entity M6'da
-			if f.typ != .f32_ {
-				continue
-			}
 			bits := w.get_field(e, id, u16(fi)) or { continue }
-			fields.set(f.name, f32_json(bits))
+			fields.set(f.name, field_json(f, bits))
 		}
 		comps.set(schema.name, fields)
 	}
@@ -455,16 +457,18 @@ fn (s &Server) query_entities(p Val) !Val {
 
 fn (s &Server) schema_components() !Val {
 	list := arr()
-	for id in u16(0) .. s.reg.count() {
-		c := s.reg.component(id) or { continue }
+	for id in u16(0) .. s.reg().count() {
+		c := s.reg().component(id) or { continue }
 		fields := arr()
 		for f in c.fields {
 			fo := obj()
 			fo.set('name', str_val(f.name))
 			fo.set('type', str_val(f.typ.name()))
 			fo.set('unit', str_val(f.unit))
-			fo.set('min', num(f.min))
-			fo.set('max', num(f.max))
+			// bool, entity ve symbol alanlarının aralığı yoktur.
+			numeric := f.typ == .f32_ || f.typ == .i32_
+			fo.set('min', if numeric { num(f.min) } else { null_val() })
+			fo.set('max', if numeric { num(f.max) } else { null_val() })
 			fo.set('desc', str_val(f.desc))
 			fo.set('readonly', bool_val(f.readonly))
 			fields.push(fo)
@@ -472,6 +476,7 @@ fn (s &Server) schema_components() !Val {
 		co := obj()
 		co.set('id', num(f64(int(c.id))))
 		co.set('name', str_val(c.name))
+		co.set('script', bool_val(c.script))
 		co.set('fields', fields)
 		list.push(co)
 	}
@@ -506,6 +511,13 @@ fn (mut s Server) sim_step(p Val) !Val {
 
 // Yeni motoru eskisi bırakılmadan kurar; hata olursa eski motor yerinde kalır. Tepe bellek kısa süre iki Sim bölgesi (+betik bölgeleri).
 fn (mut s Server) sim_reset() !Val {
+	s.sim_reset_with(s.reg())!
+	return empty_object()
+}
+
+// Ortak sıfırlama: yeni motor verilen kayıttan kurulur (Sim.new kaydı klonlar). reg eski motorun kaydı olabilir;
+// eski motor yeni kurulduktan sonra bırakıldığı için işaretçi o ana dek geçerlidir.
+fn (mut s Server) sim_reset_with(reg &ecs.Registry) ! {
 	// Kayıt, dünya görüntüsüyle başladığı için ortasında dünya değişemez.
 	if s.engine.recorder.is_active() {
 		return record_error('a recording is active; call record.stop before sim.reset')
@@ -520,12 +532,12 @@ fn (mut s Server) sim_reset() !Val {
 		names << n
 		chunks << ch
 	}
-	need := s.cfg.bytes_needed(&s.reg)
+	need := s.cfg.bytes_needed(reg)
 	region := memory.reserve(need) or {
 		return internal_error('sim.reset could not reserve ${need} bytes; the previous world is kept')
 	}
 	mut a := memory.LinearArena.new(region, need)
-	mut engine := sim.Sim.new(mut a, &s.reg, s.cfg) or {
+	mut engine := sim.Sim.new(mut a, reg, s.cfg) or {
 		_ = memory.release(region)
 		return internal_error('sim.reset could not build the simulation; the previous world is kept')
 	}
@@ -544,7 +556,141 @@ fn (mut s Server) sim_reset() !Val {
 	s.editor_depth = 0
 	s.changes++
 	s.world_gen++
-	return empty_object()
+}
+
+// component.define: {"name", "fields": [{"name", "type", "min"?, "max"?, "unit"?, "desc"?, "readonly"?}]}.
+fn (mut s Server) component_define(p Val) !Val {
+	only_keys(p, ['name', 'fields'], 'params')!
+	name := string_param(p, 'name')!
+	fv := p.get('fields') or { return invalid_params('fields is required: an array of field objects') }
+	if !fv.is_array() {
+		return invalid_params('fields must be an array of field objects')
+	}
+	mut fields := []ecs.FieldSchema{cap: fv.child_count()}
+	defer {
+		unsafe { fields.free() }
+	}
+	mut c := fv.first()
+	for !c.is_nil() {
+		fields << field_schema_param(c)!
+		c = c.next()
+	}
+	id := s.define_component(name, fields)!
+	return kv('id', num(f64(id)))
+}
+
+// Bilinmeyen anahtar -32602 (yazım hatası sessizce yutulmaz).
+fn only_keys(v Val, allowed []string, what string) ! {
+	mut c := v.first()
+	for !c.is_nil() {
+		if c.key() !in allowed {
+			return invalid_params('unknown key "${c.key()}" in ${what}; allowed: ${allowed.join(', ')}')
+		}
+		c = c.next()
+	}
+}
+
+fn field_schema_param(v Val) !ecs.FieldSchema {
+	if !v.is_object() {
+		return invalid_params('each field must be an object')
+	}
+	only_keys(v, ['name', 'type', 'min', 'max', 'unit', 'desc', 'readonly'], 'field')!
+	fname := string_param(v, 'name')!
+	tname := string_param(v, 'type')!
+	typ := match tname {
+		'f32' { ecs.FieldType.f32_ }
+		'i32' { ecs.FieldType.i32_ }
+		'bool' { ecs.FieldType.bool_ }
+		'entity' { ecs.FieldType.entity }
+		'symbol' { ecs.FieldType.symbol }
+		else { return invalid_params('field type must be one of f32, i32, bool, entity, symbol; got "${tname}"') }
+	}
+	mut f := ecs.default_field(fname, typ)
+	if mv := v.get('min') {
+		if !mv.is_number() {
+			return invalid_params('field ${fname}: min must be a number')
+		}
+		f.min = mv.f64()
+		f.ranged = true
+	}
+	if mv := v.get('max') {
+		if !mv.is_number() {
+			return invalid_params('field ${fname}: max must be a number')
+		}
+		f.max = mv.f64()
+		f.ranged = true
+	}
+	if uv := v.get('unit') {
+		if !uv.is_string() {
+			return invalid_params('field ${fname}: unit must be a string')
+		}
+		f.unit = uv.str()
+	}
+	if dv := v.get('desc') {
+		if !dv.is_string() {
+			return invalid_params('field ${fname}: desc must be a string')
+		}
+		f.desc = dv.str()
+	}
+	if rv := v.get('readonly') {
+		if !rv.is_bool() {
+			return invalid_params('field ${fname}: readonly must be true or false')
+		}
+		f.readonly = rv.as_bool()
+	}
+	return f
+}
+
+// Sim tanım hatasını RPC hatasına çevirir: kod 2 -> 1015, 3 -> 1016, diğerleri -32602.
+fn define_error(err IError) RpcError {
+	return match err.code() {
+		sim.err_component_budget {
+			rpc_error(code_component_budget, 'component budget', hint_data('${err.msg()}; script components are limited by the component arena and the 64-component cap'))
+		}
+		sim.err_component_conflict {
+			rpc_error(code_component_conflict, 'component conflict', hint_data('${err.msg()}; components are never undefined: use a new name'))
+		}
+		else {
+			invalid_params(err.msg())
+		}
+	}
+}
+
+// Bileşen tanımının tek yolu (component.define, betik kayıtları): sim hata kodlarını 1015/1016'ya eşler.
+// Sim ve kayıt dizeleri saklar ama çağıranın dizeleri istek arenasındadır: tanım için V heap kopyaları verilir;
+// yeni bileşen eklenmediyse (aynı tanım ya da hata) kopyalar bırakılır.
+fn (mut s Server) define_component(name string, fields []ecs.FieldSchema) !u16 {
+	if s.engine.recorder.is_active() {
+		return record_error('a recording is active; call record.stop before defining components')
+	}
+	existed := s.reg().find(name) != none
+	cname := name.clone()
+	mut cf := fields.clone()
+	for i in 0 .. cf.len {
+		cf[i].name = cf[i].name.clone()
+		cf[i].unit = cf[i].unit.clone()
+		cf[i].desc = cf[i].desc.clone()
+	}
+	mut keep := false
+	defer {
+		if !keep {
+			unsafe { cname.free() }
+			for f in cf {
+				unsafe {
+					f.name.free()
+					f.unit.free()
+					f.desc.free()
+				}
+			}
+		}
+		unsafe { cf.free() }
+	}
+	id := s.engine.define_component(cname, cf) or { return define_error(err) }
+	keep = !existed
+	if keep {
+		s.changes++
+	}
+	return id
 }
 
 fn (mut s Server) sim_pause() Val {
@@ -634,7 +780,7 @@ fn (s &Server) replay_run(p Val) !Val {
 	if rec.capacity > s.cfg.capacity {
 		return io_error(path, 'recording needs capacity ${rec.capacity}; start vcore with --capacity >= ${rec.capacity}')
 	}
-	res := sim.replay(rec, &s.reg) or {
+	res := sim.replay(rec, s.reg()) or {
 		msg := err.msg()
 		// Yalnızca "replay diverged: " önekli hatalar kaydın ayrıştığını gösterir; diğerleri sunucu içi hatadır.
 		// Görüntü geri yüklenemedi: başka derlemeden ya da bozuk kayıt; yeniden kaydedilmeli (1010).
@@ -821,14 +967,14 @@ fn scene_error(index int, err IError) IError {
 
 // Bileşen adini kayit id'sine çevirir; yoksa 1002.
 fn (s &Server) component_id(name string) !u16 {
-	return s.reg.find(name) or { return status_error(.unknown_component, kv('component', str_val(name))) }
+	return s.reg().find(name) or { return status_error(.unknown_component, kv('component', str_val(name))) }
 }
 
 // Değerleri doğrular ve dünyaya dokunmadan bir Plan uretir. Sıra: ad, alan adı, readonly, tip, değer.
 // Yinelenen anahtarda yalnız son değer alınır. scene_values: .vscene değerleri ("nan" gibi metinler) kabul edilir.
 fn (s &Server) plan_component(name string, values Val, scene_values bool) !Plan {
 	id := s.component_id(name)!
-	schema := s.reg.component(id) or {
+	schema := s.reg().component(id) or {
 		return status_error(.unknown_component, kv('component', str_val(name)))
 	}
 	// +2: Transform'un prev_x/prev_y tohumu (seed_transform_prev) en fazla iki yazım ekler.
@@ -859,7 +1005,7 @@ fn (s &Server) seed_transform_prev(mut pl Plan) {
 	if pl.comp != ecs.transform_id {
 		return
 	}
-	schema := s.reg.component(pl.comp) or { return }
+	schema := s.reg().component(pl.comp) or { return }
 	xi := schema.field_index('x') or { return }
 	yi := schema.field_index('y') or { return }
 	pxi := schema.field_index('prev_x') or { return }
@@ -891,31 +1037,108 @@ fn (s &Server) field_write(name string, schema ecs.ComponentSchema, fname string
 		d.set('hint', str_val('${name}.${fname} is maintained by the system and cannot be set'))
 		return rpc_error(code_readonly_field, 'readonly field', d)
 	}
-	// shortcut: yalnız f32 JSON donusumu; i32/bool/entity M6'da
-	if f.typ != .f32_ {
-		return invalid_params('field ${name}.${fname} has type ${f.typ.name()}, only f32 is supported over JSON')
-	}
-	if scene && v.is_string() {
-		special := scene_nonfinite(v) or { return finite_error(name, fname) }
-		if f.ranged {
-			return range_error(name, fname, f)
+	match f.typ {
+		.f32_ {
+			if scene && v.is_string() {
+				special := scene_nonfinite(v) or { return finite_error(name, fname) }
+				if f.ranged {
+					return range_error(name, fname, f)
+				}
+				return FieldWrite{
+					field: u16(fi)
+					bits:  u64(math.f32_bits(f32(special)))
+				}
+			}
+			bits := f32_bits(v) or { return finite_error(name, fname) }
+			x := v.f64()
+			if f.ranged && x != x {
+				return range_error(name, fname, f)
+			}
+			if x < f.min || x > f.max {
+				return range_error(name, fname, f)
+			}
+			return FieldWrite{
+				field: u16(fi)
+				bits:  bits
+			}
 		}
-		return FieldWrite{
-			field: u16(fi)
-			bits:  u64(math.f32_bits(f32(special)))
+		.i32_ {
+			if !v.is_number() {
+				return type_error(name, fname, 'an integer')
+			}
+			x := v.f64()
+			// NaN ve sonsuz da burada elenir (x != floor(x) ya da aralık dışı).
+			if x != math.floor(x) {
+				return type_error(name, fname, 'an integer')
+			}
+			if x < f.min || x > f.max {
+				return range_error(name, fname, f)
+			}
+			return FieldWrite{
+				field: u16(fi)
+				bits:  u64(u32(i32(x)))
+			}
+		}
+		.bool_ {
+			if !v.is_bool() {
+				return type_error(name, fname, 'true or false')
+			}
+			return FieldWrite{
+				field: u16(fi)
+				bits:  if v.as_bool() { u64(1) } else { u64(0) }
+			}
+		}
+		.entity {
+			if v.is_null() {
+				return FieldWrite{
+					field: u16(fi)
+					bits:  u64(ecs.null_entity)
+				}
+			}
+			if !v.is_number() {
+				return type_error(name, fname, 'an entity id (integer below 2^48) or null')
+			}
+			x := v.f64()
+			if x < 0 || x >= entity_id_limit || x != math.floor(x) {
+				return type_error(name, fname, 'an entity id (integer below 2^48) or null')
+			}
+			return FieldWrite{
+				field: u16(fi)
+				bits:  u64(x)
+			}
+		}
+		.symbol {
+			if !v.is_number() {
+				return type_error(name, fname, 'an integer from 0 to 4294967295')
+			}
+			x := v.f64()
+			if x < 0 || x >= symbol_limit || x != math.floor(x) {
+				return type_error(name, fname, 'an integer from 0 to 4294967295')
+			}
+			return FieldWrite{
+				field: u16(fi)
+				bits:  u64(x)
+			}
 		}
 	}
-	bits := f32_bits(v) or { return finite_error(name, fname) }
-	x := v.f64()
-	if f.ranged && x != x {
-		return range_error(name, fname, f)
-	}
-	if x < f.min || x > f.max {
-		return range_error(name, fname, f)
-	}
-	return FieldWrite{
-		field: u16(fi)
-		bits:  bits
+}
+
+// Tip uyuşmazlığı ya da biçim hatası: -32602, bileşen ve alan adıyla.
+fn type_error(name string, fname string, want string) RpcError {
+	d := component_field_ref(name, fname)
+	d.set('hint', str_val('${name}.${fname} must be ${want}'))
+	return rpc_error(code_invalid_params, 'invalid params', d)
+}
+
+// Alan bitlerinin JSON karşılığı: f32 sayı ("inf"/"nan" metin), i32 tamsayı, bool true/false,
+// entity tamsayı id ya da null (null_entity), symbol tamsayı. Okuyan her yer bunu kullanır.
+fn field_json(f ecs.FieldSchema, bits u64) Val {
+	return match f.typ {
+		.f32_ { f32_json(bits) }
+		.i32_ { num(f64(i32(u32(bits)))) }
+		.bool_ { bool_val(u32(bits) != 0) }
+		.entity { if bits == u64(ecs.null_entity) { null_val() } else { num(f64(bits)) } }
+		.symbol { num(f64(u32(bits))) }
 	}
 }
 
@@ -1022,7 +1245,7 @@ fn (s &Server) cmd_error(st ecs.Status, c cmd.Command) RpcError {
 		refs.set('entity', num(f64(u64(c.entity))))
 	}
 	if c.kind in [.add_component, .remove_component, .set_field] {
-		if schema := s.reg.component(c.comp) {
+		if schema := s.reg().component(c.comp) {
 			refs.set('component', str_val(schema.name))
 			if c.kind == .set_field && int(c.field) < schema.fields.len {
 				refs.set('field', str_val(schema.fields[c.field].name))
