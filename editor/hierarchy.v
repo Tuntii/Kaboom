@@ -32,6 +32,13 @@ mut:
 }
 
 fn (mut h Hierarchy) init(reg &ecs.Registry) {
+	h.refresh_badges(reg)
+}
+
+// Rozet harfleri kayıttan yeniden kurulur (betik bileşeni tanımlanınca kayıt büyür). Tahsissiz; her karede
+// yalnız sayı karşılaştırılır, kayıt değiştiyse yeniden kurulur.
+fn (mut h Hierarchy) refresh_badges(reg &ecs.Registry) {
+	h.nletters = 0
 	for id in u16(0) .. reg.count() {
 		schema := reg.component(id) or { continue }
 		h.letters[h.nletters] = if schema.name.len > 0 { schema.name[0] } else { `?` }
@@ -129,6 +136,9 @@ fn badge_room(c &ui.Context, row string, label_w f32) f32 {
 // Delete (klavye yakalanmamışken) seçili varlığı siler.
 fn (mut e Editor) hier_list(mut c ui.Context, mut srv protocol.Server) {
 	w := srv.world()
+	if int(srv.registry().count()) != e.hier.nletters {
+		e.hier.refresh_badges(srv.registry())
+	}
 	has, sel := e.sv.selected()
 	if has != e.hier.shown || (has && sel != e.hier.shown_id) {
 		e.hier.shown = has

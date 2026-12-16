@@ -88,6 +88,14 @@ pub fn (mut r ReqBuf) param_int(key string, v int) {
 	r.put_uint(if v < 0 { u64(-i64(v)) } else { u64(v) })
 }
 
+pub fn (mut r ReqBuf) param_bool(key string, v bool) {
+	r.sep()
+	r.put('"')
+	r.put(key)
+	r.put('":')
+	r.put(if v { 'true' } else { 'false' })
+}
+
 // Varlık kimliği: 48 bitlik işaretsiz tamsayı (indeks ve nesil), ondalık.
 pub fn (mut r ReqBuf) param_entity(key string, e ecs.EntityID) {
 	r.sep()

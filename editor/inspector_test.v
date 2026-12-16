@@ -431,3 +431,74 @@ fn test_agent_load_during_inspector_drag_drops_drag() {
 	assert ins_undo_count(&srv) == undo0, 'ek geri alma adimi olusmamali'
 	assert !e.note_text().contains('geri alma'), 'sahte bildirim: ${e.note_text()}'
 }
+
+// Health: beş alan tipinin hepsi; hp 0..100.
+const ins_health_def = '{"jsonrpc":"2.0","id":1,"method":"component.define","params":{"name":"Health","fields":[{"name":"hp","type":"f32","min":0,"max":100,"unit":"hp"},{"name":"armor","type":"i32"},{"name":"alive","type":"bool"},{"name":"target","type":"entity"},{"name":"kind","type":"symbol"}]}}'
+
+// Health tanımlar, tüm alanlı bir varlık doğurur ve seçer; (kimlik, Health bileşen kimliği).
+fn ins_health_setup(mut c ui.Context, mut e Editor, mut srv protocol.Server) (u64, u16) {
+	srv.handle(ins_health_def) or { panic('yanit yok') }
+	comp := srv.registry().find('Health') or { panic('Health yok') }
+	resp := srv.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":1},"Sprite":{"size":4},"Health":{"hp":75,"armor":3,"alive":true,"target":null,"kind":7}}}}') or {
+		panic('yanit yok')
+	}
+	id := u64(protocol.response_entity(resp) or { panic('kimlik yok') })
+	e.sv.sel = ecs.EntityID(id)
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	return id, comp
+}
+
+fn ins_get_health(mut srv protocol.Server, id u64, field string) string {
+	resp := srv.handle('{"jsonrpc":"2.0","id":9,"method":"entity.get","params":{"entity":${id}}}') or {
+		panic('yanit yok')
+	}
+	i := resp.index('"${field}":') or { panic('alan yok: ${resp}') }
+	rest := resp[i + field.len + 3..]
+	return rest.all_before(',').all_before('}')
+}
+
+fn test_inspector_shows_all_field_types() {
+	mut srv := ins_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	_, comp := ins_health_setup(mut c, mut e, mut srv)
+	assert e.inspector_shown(comp, ins_field_index(&srv, comp, 'hp')) or { -1 } == 75
+	assert e.inspector_shown(comp, ins_field_index(&srv, comp, 'armor')) or { -1 } == 3
+	assert e.inspector_shown(comp, ins_field_index(&srv, comp, 'alive')) or { -1 } == 1
+	assert e.inspector_text(comp, ins_field_index(&srv, comp, 'target')) or { '' } == 'yok'
+	assert e.inspector_text(comp, ins_field_index(&srv, comp, 'kind')) or { '' } == '7'
+	assert e.inspector_rect(&c, hit_bool, comp, ins_field_index(&srv, comp, 'alive')) or { ui.Rect{} }.h > 0
+}
+
+fn test_inspector_edits_i32_and_bool() {
+	mut srv := ins_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	id, comp := ins_health_setup(mut c, mut e, mut srv)
+	// armor: 12 yazılır, Enter.
+	r := ins_field_rect(&e, &c, &srv, comp, 'armor')
+	x := r.x + r.w / 2
+	y := r.y + r.h / 2
+	undo0 := ins_undo_count(&srv)
+	ins_click(mut c, mut e, mut srv, x, y)
+	ins_frame(mut c, mut e, mut srv, ins_text(x, y, '12'))
+	ins_frame(mut c, mut e, mut srv, ins_key(x, y, .enter))
+	assert ins_get_health(mut srv, id, 'armor') == '12'
+	assert ins_undo_count(&srv) == undo0 + 1
+	// alive: tıklama false yapar; tek geri alma adımı.
+	b := e.inspector_rect(&c, hit_bool, comp, ins_field_index(&srv, comp, 'alive')) or { panic('kutu yok') }
+	ins_click(mut c, mut e, mut srv, b.x + 4, b.y + b.h / 2)
+	assert ins_get_health(mut srv, id, 'alive') == 'false'
+	assert ins_undo_count(&srv) == undo0 + 2
+	srv.history_undo() or { panic(err) }
+	assert ins_get_health(mut srv, id, 'alive') == 'true'
+}

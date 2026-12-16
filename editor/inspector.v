@@ -17,6 +17,12 @@ const ins_hit_cap = 96
 const hit_field = u8(0)
 const hit_section = u8(1)
 const hit_add = u8(2)
+const hit_bool = u8(3) // bool alanı: onay kutusu (val 1 ya da 0)
+const hit_text = u8(4) // salt okunur metin alanı (entity, symbol): txt yuvası
+
+const ins_txt_slots = 16
+const i32_lo = f64(-2147483648)
+const i32_hi = f64(2147483647)
 
 struct InsHit {
 	kind  u8
@@ -24,6 +30,7 @@ struct InsHit {
 	field u16
 	id    u32
 	val   f32 // alan satırında gösterilen değer (sayı alanına verilen, çizimden önce)
+	slot  int = -1 // hit_text: Inspector.txt yuvası
 }
 
 // Aralık hatası: varlık + bileşen + alan anahtarıyla; metin sabit tampon (tahsissiz).
@@ -49,6 +56,28 @@ mut:
 	group_id   ecs.EntityID
 	group_comp u16
 	empty      bool // son karede "Seçim yok" gösterildi (inspector_empty)
+	txt        [ins_txt_slots][status_cap]u8 // kare boyunca yaşayan salt okunur alan metinleri
+	txt_len    [ins_txt_slots]int
+	ntxt       int
+}
+
+// Salt okunur alan satırı: metin yuvaya yazılır (tahsissiz), kayıt yuvayı gösterir. Yuva biterse yuvasız kayıt.
+fn (mut i Inspector) hit_text_row(comp u16, field u16, id u32, null_text bool, v u64) string {
+	if i.ntxt >= ins_txt_slots || i.nhits >= ins_hit_cap {
+		return ''
+	}
+	s := i.ntxt
+	i.ntxt++
+	i.txt_len[s] = if null_text { put_str(mut i.txt[s], 0, 'yok') } else { put_uint(mut i.txt[s], 0, v) }
+	i.hits[i.nhits] = InsHit{
+		kind:  hit_text
+		comp:  comp
+		field: field
+		id:    id
+		slot:  s
+	}
+	i.nhits++
+	return unsafe { tos(&i.txt[s][0], i.txt_len[s]) }
 }
 
 fn (mut i Inspector) hit(kind u8, comp u16, field u16, id u32, val f32) {
@@ -163,6 +192,7 @@ pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 	has, id := e.sv.selected()
 	alive := has && w.is_alive(id)
 	e.ins.nhits = 0
+	e.ins.ntxt = 0
 	// Sürükleme grubu açıkken seçim değişti ya da bileşen dışarıdan kaldırıldı: grup kapanır (geri alma kilitlenmez).
 	if e.ins.grouping && (!alive || id != e.ins.group_id || !w.has(id, e.ins.group_comp)) {
 		srv.history_end_group()
@@ -194,9 +224,10 @@ pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 			e.comp_request(mut srv, 'component.remove', id, cs.name)
 		} else if res.open {
 			for fi, f in cs.fields {
-				// shortcut: yalnız f32 alanlar (protokol JSON'da yalnız f32'yi taşır); bool/i32/entity satırı yok, upgrade: M6.
-				if f.typ == .f32_ {
-					e.field_row(mut c, mut srv, w, id, comp, cs.name, u16(fi), f)
+				match f.typ {
+					.f32_, .i32_ { e.field_row(mut c, mut srv, w, id, comp, cs.name, u16(fi), f) }
+					.bool_ { e.bool_row(mut c, mut srv, w, id, comp, cs.name, u16(fi), f) }
+					.entity, .symbol { e.text_row(mut c, w, id, comp, u16(fi), f) }
 				}
 			}
 		}
@@ -231,16 +262,30 @@ pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 
 // Bir alan satırı: sayı alanı, sürükleme grubu, yazılı onay ve aralık denetimi.
 fn (mut e Editor) field_row(mut c ui.Context, mut srv protocol.Server, w &ecs.World, id ecs.EntityID, comp u16, cname string, fi u16, f ecs.FieldSchema) {
-	cur := read_f32(w, id, comp, fi) or { return }
+	is_int := f.typ == .i32_
+	cur := if is_int {
+		bits := w.get_field(id, comp, fi) or { return }
+		f32(i32(u32(bits)))
+	} else {
+		read_f32(w, id, comp, fi) or { return }
+	}
 	mut v := cur
 	c.property_row_begin(f.name)
 	// Aralıklı alan: yazılı değer [min, max] dışındaysa reddedilir (alan düzenlemede kalır).
 	lo := if f.ranged { f32(f.min) } else { f32(0) }
 	hi := if f.ranged { f32(f.max) } else { f32(0) }
+	// shortcut: i32 de f32 sayı alanıyla düzenlenir; f32 yalnız 2^24'e kadar tam sayı tutar, daha büyük değerler
+	// yuvarlanır. upgrade: gerçek tamsayı widget'ı (ui'ya i64 alanı) 2^24 üstü değerler gerekince.
 	res := c.number_field_ex(f.name, mut &v, ui.NumberFieldOpts{
 		unit:     f.unit
-		decimals: 2
-		step:     if f.unit == 'm' { f32(0.1) } else { f32(0.01) }
+		decimals: if is_int { 0 } else { 2 }
+		step:     if is_int {
+			f32(1)
+		} else if f.unit == 'm' {
+			f32(0.1)
+		} else {
+			f32(0.01)
+		}
 		readonly:   f.readonly
 		error:      if f.readonly { '' } else { e.ins.err_text(id, comp, fi) }
 		drag_clamp: f.ranged
@@ -286,10 +331,46 @@ fn (mut e Editor) commit_field(mut srv protocol.Server, id ecs.EntityID, comp u1
 			out = if out < lo { lo } else { hi }
 		}
 	}
+	if f.typ == .i32_ {
+		out = f32(math.round(out)) // en yakın tamsayı
+	}
 	if out != cur {
-		e.field_request(mut srv, id, cname, f.name, out)
+		e.field_request(mut srv, id, cname, f, out)
 	}
 	e.ins.clear_err(id, comp, fi)
+}
+
+// bool alanı: onay kutusu; tıklama tek component.set (tek geri alma adımı).
+fn (mut e Editor) bool_row(mut c ui.Context, mut srv protocol.Server, w &ecs.World, id ecs.EntityID, comp u16, cname string, fi u16, f ecs.FieldSchema) {
+	bits := w.get_field(id, comp, fi) or { return }
+	mut v := bits != 0
+	c.property_row_begin(f.name)
+	c.push_id(int(fi))
+	e.ins.hit(hit_bool, comp, fi, c.id(''), if v { f32(1) } else { f32(0) })
+	// Etiket sütunda zaten yazılı; kutunun kendi etiketi boş.
+	changed := c.checkbox('', mut &v)
+	c.pop_id()
+	c.property_row_end()
+	if changed && !f.readonly {
+		mut r := ReqBuf{}
+		r.begin('component.set')
+		r.param_entity('entity', id)
+		r.param_str('component', cname)
+		r.param_str('field', f.name)
+		r.param_bool('value', v)
+		_ = editor_request(mut e, mut srv, r.end(), 'istek')
+	}
+}
+
+// entity ve symbol alanları: salt okunur metin (entity: yok ya da sayı; symbol: sayı).
+fn (mut e Editor) text_row(mut c ui.Context, w &ecs.World, id ecs.EntityID, comp u16, fi u16, f ecs.FieldSchema) {
+	bits := w.get_field(id, comp, fi) or { return }
+	c.property_row_begin(f.name)
+	c.push_id(int(fi))
+	s := e.ins.hit_text_row(comp, fi, c.id('v'), f.typ == .entity && bits == u64(ecs.null_entity), bits)
+	c.text(s, .mono, ui.text_muted)
+	c.pop_id()
+	c.property_row_end()
 }
 
 // Sürükleme iptali (Esc): grup geri alınır, yığına girmez. Taşmada değer başlangıca yazılır ve grup normal kapanır.
@@ -300,20 +381,25 @@ fn (mut e Editor) cancel_drag(mut srv protocol.Server, id ecs.EntityID, cname st
 	}
 	e.ins.grouping = false
 	srv.history_cancel_group() or {
-		e.field_request(mut srv, id, cname, f.name, v)
+		e.field_request(mut srv, id, cname, f, v)
 		srv.history_end_group()
 		e.set_note('geri alma geçmişi doldu; değer geri yüklendi')
 	}
 }
 
 // component.set (tek alan) editör kaynağıyla.
-fn (mut e Editor) field_request(mut srv protocol.Server, id ecs.EntityID, cname string, fname string, v f32) {
+fn (mut e Editor) field_request(mut srv protocol.Server, id ecs.EntityID, cname string, f ecs.FieldSchema, v f32) {
 	mut r := ReqBuf{}
 	r.begin('component.set')
 	r.param_entity('entity', id)
 	r.param_str('component', cname)
-	r.param_str('field', fname)
-	r.param_f32('value', v)
+	r.param_str('field', f.name)
+	if f.typ == .i32_ {
+		x := math.round(f64(v))
+		r.param_int('value', int(if x < i32_lo { i32_lo } else if x > i32_hi { i32_hi } else { x }))
+	} else {
+		r.param_f32('value', v)
+	}
 	_ = editor_request(mut e, mut srv, r.end(), 'istek')
 }
 
@@ -331,12 +417,24 @@ pub fn (e &Editor) inspector_empty() bool {
 	return e.ins.empty
 }
 
-// Son karede bir alan satırında gösterilen değer (sayı alanının çizdiği değerle aynı); yoksa none (testler için).
+// Son karede bir alan satırında gösterilen değer (sayı alanının çizdiği değerle aynı; bool için 1 ya da 0); yoksa none
+// (testler için).
 pub fn (e &Editor) inspector_shown(comp u16, field u16) ?f32 {
 	for k in 0 .. e.ins.nhits {
 		h := e.ins.hits[k]
-		if h.kind == hit_field && h.comp == comp && h.field == field {
+		if (h.kind == hit_field || h.kind == hit_bool) && h.comp == comp && h.field == field {
 			return h.val
+		}
+	}
+	return none
+}
+
+// Son karede salt okunur (entity, symbol) alan satırının metni; yoksa none (testler için).
+pub fn (e &Editor) inspector_text(comp u16, field u16) ?string {
+	for k in 0 .. e.ins.nhits {
+		h := e.ins.hits[k]
+		if h.kind == hit_text && h.comp == comp && h.field == field {
+			return unsafe { tos(&e.ins.txt[h.slot][0], e.ins.txt_len[h.slot]).clone() }
 		}
 	}
 	return none
