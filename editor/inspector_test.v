@@ -502,3 +502,117 @@ fn test_inspector_edits_i32_and_bool() {
 	srv.history_undo() or { panic(err) }
 	assert ins_get_health(mut srv, id, 'alive') == 'true'
 }
+
+// Salt okunur entity/symbol satırı, salt okunur sayı alanıyla aynı kutu: control_h yüksekliğinde.
+fn test_text_rows_are_boxed_like_readonly_fields() {
+	mut srv := ins_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	_, comp := ins_health_setup(mut c, mut e, mut srv)
+	t := e.inspector_rect(&c, hit_text, comp, ins_field_index(&srv, comp, 'target')) or { panic('kutu yok') }
+	k := e.inspector_rect(&c, hit_text, comp, ins_field_index(&srv, comp, 'kind')) or { panic('kutu yok') }
+	px := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'prev_x')
+	py := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'prev_y')
+	assert k.y - t.y == py.y - px.y // aynı satır ritmi
+	assert t.h == ui.control_h && k.h == ui.control_h
+	assert t.x == px.x && t.w == px.w
+}
+
+// 16 entity alanlı bileşen + Health'in entity/symbol alanları: 16'dan fazla metin satırı da gösterilir.
+fn test_many_text_fields_all_shown() {
+	mut srv := ins_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	mut fields := []string{}
+	for i in 0 .. 16 {
+		fields << '{"name":"e${i}","type":"entity"}'
+	}
+	srv.handle('{"jsonrpc":"2.0","id":3,"method":"component.define","params":{"name":"Many","fields":[${fields.join(',')}]}}') or {
+		panic('yanit yok')
+	}
+	srv.handle(ins_health_def) or { panic('yanit yok') }
+	many := srv.registry().find('Many') or { panic('Many yok') }
+	comp := srv.registry().find('Health') or { panic('Health yok') }
+	mut ents := []string{}
+	for i in 0 .. 16 {
+		ents << '"e${i}":null'
+	}
+	resp := srv.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Many":{${ents.join(',')}},"Health":{"kind":9}}}}') or {
+		panic('yanit yok')
+	}
+	e.sv.sel = ecs.EntityID(u64(protocol.response_entity(resp) or { panic('kimlik yok') }))
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	for i in 0 .. 16 {
+		assert e.inspector_text(many, u16(i)) or { 'EKSIK' } == 'yok', 'e${i}'
+	}
+	msg := e.inspector_text(comp, ins_field_index(&srv, comp, 'target')) or { 'EKSIK' }
+	assert msg == 'yok', msg // belirtilmeyen entity alanı null
+	assert e.inspector_text(comp, ins_field_index(&srv, comp, 'kind')) or { 'EKSIK' } == '9'
+}
+
+// Aralıksız i32: i32 dışı yazılı değer sessizce kıstırılmaz; ranged alan gibi reddedilir, istek gitmez.
+fn test_unranged_i32_out_of_range_rejected() {
+	mut srv := ins_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	id, comp := ins_health_setup(mut c, mut e, mut srv)
+	fi := ins_field_index(&srv, comp, 'armor')
+	r := ins_field_rect(&e, &c, &srv, comp, 'armor')
+	x := r.x + r.w / 2
+	y := r.y + r.h / 2
+	undo0 := ins_undo_count(&srv)
+	ins_click(mut c, mut e, mut srv, x, y)
+	ins_frame(mut c, mut e, mut srv, ins_text(x, y, '3000000000'))
+	ins_frame(mut c, mut e, mut srv, ins_key(x, y, .enter))
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	assert ins_get_health(mut srv, id, 'armor') == '3'
+	assert ins_undo_count(&srv) == undo0
+	msg := e.ins.err_text(ecs.EntityID(id), comp, fi)
+	assert msg == 'Health.armor must be in [-2147483648, 2147483647]', msg
+}
+
+// Salt okunur bool: tıklama değeri değiştirmez, istek göndermez, kutu bir kare bile dönmez.
+fn test_readonly_bool_ignores_clicks() {
+	mut srv := ins_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	srv.handle('{"jsonrpc":"2.0","id":1,"method":"component.define","params":{"name":"Lock","fields":[{"name":"locked","type":"bool","readonly":true}]}}') or {
+		panic('yanit yok')
+	}
+	comp := srv.registry().find('Lock') or { panic('Lock yok') }
+	resp := srv.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Lock":{}}}}') or {
+		panic('yanit yok')
+	}
+	id := u64(protocol.response_entity(resp) or { panic('kimlik yok') })
+	e.sv.sel = ecs.EntityID(id)
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	b := e.inspector_rect(&c, hit_bool, comp, 0) or { panic('kutu yok') }
+	undo0 := ins_undo_count(&srv)
+	x := b.x + 4
+	y := b.y + b.h / 2
+	ins_frame(mut c, mut e, mut srv, ins_hover(x, y))
+	ins_frame(mut c, mut e, mut srv, ins_down(x, y, true))
+	assert e.inspector_shown(comp, 0) or { -1 } == 0
+	ins_frame(mut c, mut e, mut srv, ins_up(x, y))
+	assert e.inspector_shown(comp, 0) or { -1 } == 0
+	assert (srv.world().get_field(ecs.EntityID(id), comp, 0) or { 99 }) == 0
+	assert ins_undo_count(&srv) == undo0
+}

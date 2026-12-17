@@ -90,7 +90,12 @@ pub fn (mut c Context) icon_button_ex(label string, i Icon, active bool, enabled
 
 // value bool parametresi V'de mut olamaz; çağıran &bool verir.
 pub fn (mut c Context) checkbox(label string, mut value &bool) bool {
-	it := c.interact(c.id(label), true)
+	return c.checkbox_ex(label, mut value, true)
+}
+
+// enabled=false: etkileşimsiz, sönük çizim (salt okunur alanlar); değer değişmez.
+pub fn (mut c Context) checkbox_ex(label string, mut value &bool, enabled bool) bool {
+	it := if enabled { c.interact(c.id(label), true) } else { Interaction{} }
 	mut changed := false
 	if it.clicked {
 		unsafe {
@@ -112,14 +117,14 @@ pub fn (mut c Context) checkbox(label string, mut value &bool) bool {
 		idx = c.leaf(.icon, Box{
 			width:    fixed(icon_size)
 			height:   fixed(icon_size)
-			bg:       accent
-			border:   accent
+			bg:       if enabled { accent } else { border_strong }
+			border:   if enabled { accent } else { border_strong }
 			border_w: 1
 			radius:   radius_control
 		})
 		if idx >= 0 {
 			c.nodes[idx].icon = .check
-			c.nodes[idx].color = accent_text
+			c.nodes[idx].color = if enabled { accent_text } else { text_muted }
 		}
 	} else {
 		c.leaf(.plain, Box{
@@ -131,7 +136,7 @@ pub fn (mut c Context) checkbox(label string, mut value &bool) bool {
 			radius:   radius_control
 		})
 	}
-	c.text(label, .body, text_primary)
+	c.text(label, .body, if enabled { text_primary } else { text_muted })
 	c.close()
 	return changed
 }

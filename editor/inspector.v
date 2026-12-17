@@ -20,7 +20,7 @@ const hit_add = u8(2)
 const hit_bool = u8(3) // bool alanı: onay kutusu (val 1 ya da 0)
 const hit_text = u8(4) // salt okunur metin alanı (entity, symbol): txt yuvası
 
-const ins_txt_slots = 16
+const ins_txt_slots = ins_hit_cap
 const i32_lo = f64(-2147483648)
 const i32_hi = f64(2147483647)
 
@@ -63,20 +63,23 @@ mut:
 
 // Salt okunur alan satırı: metin yuvaya yazılır (tahsissiz), kayıt yuvayı gösterir. Yuva biterse yuvasız kayıt.
 fn (mut i Inspector) hit_text_row(comp u16, field u16, id u32, null_text bool, v u64) string {
-	if i.ntxt >= ins_txt_slots || i.nhits >= ins_hit_cap {
+	// Metin yuvası ve widget kaydı ayrı sınırlıdır: kayıt dolsa da metin çizilir (yuva sayısı kayıt sayısına eşit).
+	if i.ntxt >= ins_txt_slots {
 		return ''
 	}
 	s := i.ntxt
 	i.ntxt++
 	i.txt_len[s] = if null_text { put_str(mut i.txt[s], 0, 'yok') } else { put_uint(mut i.txt[s], 0, v) }
-	i.hits[i.nhits] = InsHit{
-		kind:  hit_text
-		comp:  comp
-		field: field
-		id:    id
-		slot:  s
+	if i.nhits < ins_hit_cap {
+		i.hits[i.nhits] = InsHit{
+			kind:  hit_text
+			comp:  comp
+			field: field
+			id:    id
+			slot:  s
+		}
+		i.nhits++
 	}
-	i.nhits++
 	return unsafe { tos(&i.txt[s][0], i.txt_len[s]) }
 }
 
@@ -133,9 +136,9 @@ fn (mut i Inspector) set_range_err(id ecs.EntityID, comp u16, field u16, cname s
 	n = put_str(mut i.errs[k].text, n, '.')
 	n = put_str(mut i.errs[k].text, n, f.name)
 	n = put_str(mut i.errs[k].text, n, ' must be in [')
-	n = put_bound(mut i.errs[k].text, n, f.min)
+	n = put_bound(mut i.errs[k].text, n, if f.typ == .i32_ && !f.ranged { i32_lo } else { f.min })
 	n = put_str(mut i.errs[k].text, n, ', ')
-	n = put_bound(mut i.errs[k].text, n, f.max)
+	n = put_bound(mut i.errs[k].text, n, if f.typ == .i32_ && !f.ranged { i32_hi } else { f.max })
 	n = put_str(mut i.errs[k].text, n, ']')
 	i.errs[k].len = n
 }
@@ -272,8 +275,8 @@ fn (mut e Editor) field_row(mut c ui.Context, mut srv protocol.Server, w &ecs.Wo
 	mut v := cur
 	c.property_row_begin(f.name)
 	// Aralıklı alan: yazılı değer [min, max] dışındaysa reddedilir (alan düzenlemede kalır).
-	lo := if f.ranged { f32(f.min) } else { f32(0) }
-	hi := if f.ranged { f32(f.max) } else { f32(0) }
+	lo := if f.ranged { f32(f.min) } else if is_int { f32(i32_lo) } else { f32(0) }
+	hi := if f.ranged { f32(f.max) } else if is_int { f32(i32_hi) } else { f32(0) }
 	// shortcut: i32 de f32 sayı alanıyla düzenlenir; f32 yalnız 2^24'e kadar tam sayı tutar, daha büyük değerler
 	// yuvarlanır. upgrade: gerçek tamsayı widget'ı (ui'ya i64 alanı) 2^24 üstü değerler gerekince.
 	res := c.number_field_ex(f.name, mut &v, ui.NumberFieldOpts{
@@ -293,7 +296,7 @@ fn (mut e Editor) field_row(mut c ui.Context, mut srv protocol.Server, w &ecs.Wo
 		drag_max:   f32(f.max)
 		min:        lo
 		max:        hi
-		reject:     f.ranged
+		reject:     f.ranged || is_int
 	})
 	c.property_row_end()
 	e.ins.hit(hit_field, comp, fi, c.id(f.name), v)
@@ -348,7 +351,7 @@ fn (mut e Editor) bool_row(mut c ui.Context, mut srv protocol.Server, w &ecs.Wor
 	c.push_id(int(fi))
 	e.ins.hit(hit_bool, comp, fi, c.id(''), if v { f32(1) } else { f32(0) })
 	// Etiket sütunda zaten yazılı; kutunun kendi etiketi boş.
-	changed := c.checkbox('', mut &v)
+	changed := c.checkbox_ex('', mut &v, !f.readonly)
 	c.pop_id()
 	c.property_row_end()
 	if changed && !f.readonly {
@@ -368,7 +371,22 @@ fn (mut e Editor) text_row(mut c ui.Context, w &ecs.World, id ecs.EntityID, comp
 	c.property_row_begin(f.name)
 	c.push_id(int(fi))
 	s := e.ins.hit_text_row(comp, fi, c.id('v'), f.typ == .entity && bits == u64(ecs.null_entity), bits)
+	// Salt okunur sayı alanıyla aynı kutu (yükseklik, dolgu, kenarlık, sönük metin).
+	c.open('v', ui.Box{
+		dir:         .row
+		width:       ui.grow()
+		height:      ui.fixed(ui.control_h)
+		padding:     ui.pad_xy(ui.space_2, 0)
+		gap:         ui.space_2
+		align_cross: .center
+		bg:          ui.surface_2
+		border:      ui.border_strong
+		border_w:    1
+		radius:      ui.radius_control
+		clip:        true
+	})
 	c.text(s, .mono, ui.text_muted)
+	c.close()
 	c.pop_id()
 	c.property_row_end()
 }
