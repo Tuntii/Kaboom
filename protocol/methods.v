@@ -149,7 +149,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'replay.run'
 		params: '{"path": string}'
-		result: '{"end_tick", "hash"}; kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010); kayıttaki bileşen sayısı bu sunucununkinden farklıysa da 1010 ("recording has N components, this server has M"): kayıt, o anki bileşen tanımlarının aynı sırayla var olmasını ister (önce tanımlayın ya da betiği/sahneyi yükleyin, ya da taze sunucu kullanın); ${root_rule}'
+		result: '{"end_tick", "hash"}; bileşen düzenini değiştiren bir script.reload/script.load göçünden ÖNCE alınmış kayıt artık yeniden oynatılamayabilir (kayıttaki alan sayıları ve boyutları geçerli düzenle uyuşmazsa 1010); kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010); kayıttaki bileşen sayısı bu sunucununkinden farklıysa da 1010 ("recording has N components, this server has M"): kayıt, o anki bileşen tanımlarının aynı sırayla var olmasını ister (önce tanımlayın ya da betiği/sahneyi yükleyin, ya da taze sunucu kullanın); ${root_rule}'
 	},
 	CommandDoc{
 		method: 'scene.save'
@@ -164,7 +164,12 @@ const command_docs = [
 		CommandDoc{
 			method: 'script.load'
 			params: '{"name": string, "source": string | "path": string}'
-			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}]}; derleme hatasında ok false ve önceki sürüm (varsa) yüklü kalır; aynı ad yerinde değişir ve script_id korunur (yükleme sırası indeksi); path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, kök verilmişken mutlak yola uygulanır; okunamazsa io_error 1010); yol kuralı: ${root_rule}; yükleme tick dışında olur; betikteki yeni @component tanımları handler\'lardan önce tanımlanır, aynı düzenli blok no-op\'tur, çakışma ok false ve E_COMPONENT_CONFLICT derleme hatası olarak döner (hiçbir şey yüklenmez); RPC hataları: 1008 (kayıt aktif ve betik yeni bileşen tanımlıyor), 1015 (bileşen bütçesi). Editör karşılığı (Betik paneli) M6c\'de gelir'
+			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}], "migrated": ["<Comp>", ...]}; aynı ad yüklüyse script.reload ile aynı atomik yoldan yerinde değişir ve script_id korunur (yükleme sırası indeksi); derleme hatasında ok false, hiçbir şey değişmez ve önceki sürüm (varsa) yüklü kalır; path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, kök verilmişken mutlak yola uygulanır; okunamazsa io_error 1010); yol kuralı: ${root_rule}; yükleme tick dışında olur; betikteki yeni @component tanımları handler\'lardan önce tanımlanır, aynı düzenli blok no-op\'tur; mevcut BETİK bileşeninin düzenini değiştiren blok göçtür (migrated: düzeni değişen bileşen adları): önce kuyruk uygulanır, alanlar ad+tip eşleşmesiyle korunur, yeni alanlar varsayılanını (sıfır / null) alır, geçmiş temizlenir, varlık kimlikleri ve tick korunur; alanlarına başvuran diğer yüklü betikler kayıtlı kaynaklarından yeniden derlenir ve biri derlenemezse ok false ve hata, o betiğin file değeriyle döner (hiçbir şey değişmez); çekirdek bileşen adı ve aynı dosyada çelişen bildirim E_COMPONENT_CONFLICT, bir bileşenin alanı aynı dosyada bildirimden önce kullanılıyorsa E_REDEFINE_AFTER_USE; component.define ve sürüm 2 scene.load farklı düzeni yine 1016 ile reddeder; bileşenler asla silinmez; RPC hataları: 1008 (kayıt aktif ve betik bileşen tanımlıyor ya da düzenini değiştiriyor; yalnız kod değişen yükleme kayıtta serbesttir), 1017 busy (düzen göçü gerekiyor ve editör düzenlemesi sürüyor: editör düzenlemesi sürüyor), 1015 (bileşen bütçesi; göçte eski dünya korunur). Editör karşılığı: Betik paneli'
+		},
+		CommandDoc{
+			method: 'script.reload'
+			params: '{"name": string}'
+			result: 'script.load ile aynı sonuç ({"ok", "script_id", "errors", "migrated"}); betiğin yüklendiği yolu yeniden okur ve script.load {path} ile aynı atomik yoldan geçirir (kod değişikliği hash\'i değiştirmez; düzen değişikliği göçtür ve sim.state_hash değişebilir); source ile yüklenen betikte -32602 ("kaynakla yüklendi; script.load ile yeniden gönder"), yüklü olmayan ad -32602, okunamayan yol io_error 1010; kayıt aktifken yalnız düzen değişikliği 1008; düzen göçü sürerken açık editör düzenlemesi varsa 1017; ok false iken hiçbir şey değişmez. Editör karşılığı: Betik paneli ve dosya izleyicisi'
 		},
 		CommandDoc{
 			method: 'script.unload'
@@ -174,7 +179,7 @@ const command_docs = [
 		CommandDoc{
 			method: 'script.list'
 			params: 'none'
-			result: '{"scripts": [{"script_id": n, "name", "handlers": ["on_tick", ...], "source_hash": "0x<16 hex>"}]}; yükleme sırasıyla; source_hash kaynağın 64 bit FNV-1a değeridir'
+			result: '{"scripts": [{"script_id": n, "name", "handlers": ["on_tick", ...], "source_hash": "0x<16 hex>", "path": string | null, "compile_errors": [{"file", "line", "col", "len", "code", "message", "hint"}]}]}; yükleme sırasıyla; source_hash kaynağın 64 bit FNV-1a değeridir; path yalnız dosyadan yüklenen betikte vardır (source ile yüklenende null, script.reload yapılamaz); compile_errors son başarısız yeniden yüklemenin derleme hatalarıdır, başarılı yüklemeden sonra []'
 		},
 		CommandDoc{
 			method: 'script.errors'
@@ -187,6 +192,15 @@ const command_docs = [
 			result: '{"events", "statements", "expressions", "types", "builtins": [{"id", "name", "arity", "args", "ret", "desc"}], "error_codes": [{"code", "template", "desc"}], "opcodes": [{"name", "value", "format", "meaning"}]}; docs/vscript.md ile aynı tablolardan (vscript/reference.v)'
 		},
 ]
+
+// Protokolün metot adları (command_docs sırasıyla); editör eşlik tablosu ve testler bunu kullanır.
+pub fn command_names() []string {
+	mut out := []string{cap: command_docs.len}
+	for d in command_docs {
+		out << d.method
+	}
+	return out
+}
 
 fn (mut s Server) entity_spawn(p Val) !Val {
 	comps := object_param(p, 'components')!

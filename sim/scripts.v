@@ -222,7 +222,8 @@ pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
 		}
 	}
 	for sc in s.rt.scripts {
-		if sc.name != name && sc.chunk.code.data == chunk.code.data {
+		// Yalnız bileşen bildiren betiğin kodu boştur (data nil): iki boş chunk aynı diziyi paylaşmaz.
+		if sc.name != name && chunk.code.data != unsafe { nil } && sc.chunk.code.data == chunk.code.data {
 			return error('betik ${name}: chunk zaten ${sc.name} adıyla yüklü')
 		}
 	}
@@ -261,6 +262,15 @@ pub fn (mut s Sim) unload_script(name string) bool {
 // Yüklü betik adları, yükleme sırasıyla.
 pub fn (s &Sim) scripts() []string {
 	return s.rt.scripts.map(it.name)
+}
+
+// Yüklü betik sayısı ve i. betiğin adı (yükleme sırası): scripts()'in dizi ayırmayan karşılığı (Sim'in sakladığı dize döner).
+pub fn (s &Sim) script_count() int {
+	return s.rt.scripts.len
+}
+
+pub fn (s &Sim) script_name_at(i int) string {
+	return s.rt.scripts[i].name
 }
 
 // Yüklü betiğin chunk'ı (V heap'te; Sim.free'den sonra da geçerli, unload ya da aynı adla yeniden yüklemeden sonra değil).

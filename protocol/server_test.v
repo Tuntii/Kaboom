@@ -1660,7 +1660,7 @@ fn test_same_component_reload_is_noop() {
 	}
 	n := int(s.reg().count())
 	r := script_load_call(mut s, 'a', comp_script)
-	assert at(r, 'ok').as_bool(), '${r}'
+	assert at(r, 'ok').as_bool(), print(r)
 	assert s.reg().count() == u16(n + 1)
 	id := s.reg().find('Mana') or { panic('Mana yok') }
 	assert int(id) == n
@@ -1675,15 +1675,16 @@ fn test_same_component_reload_is_noop() {
 	assert s.reg().count() == u16(n + 2)
 }
 
+// M6c: betik bileşeni düzen değişikliği artık çakışma değil göçtür; çekirdek ad ve aynı dosyadaki çelişen bildirim hâlâ derleme hatasıdır.
 fn test_script_load_component_conflict_loads_nothing() {
 	mut s := new_server()
 	defer {
 		s.close()
 	}
-	assert at(script_load_call(mut s, 'a', comp_script), 'ok').as_bool()
+	assert at(script_load_call(mut s, 'a', '@component Mana { mp f32 }'), 'ok').as_bool()
 	n := s.reg().count()
-	// biri yeni, biri çakışan: hiçbiri tanımlanmaz, betik yüklenmez
-	bad := script_load_call(mut s, 'x', '@component Fresh { v f32 }\n@component Mana { mp i32 }\n')
+	// aynı dosyada çelişen iki bildirim: hiçbiri tanımlanmaz, betik yüklenmez
+	bad := script_load_call(mut s, 'x', '@component Fresh { v f32 }\n@component Fresh { v i32 }\n')
 	assert !at(bad, 'ok').as_bool()
 	errs := items(at(bad, 'errors'))
 	assert errs.len == 1
@@ -1695,6 +1696,12 @@ fn test_script_load_component_conflict_loads_nothing() {
 	// çekirdek ad
 	core := script_load_call(mut s, 'y', '@component Transform { x f32 }')
 	assert str_of(at(items(at(core, 'errors'))[0], 'code')) == 'E_COMPONENT_CONFLICT'
+	// betik bileşeninin düzeni değişince göç: yeni bileşen de tanımlanır, betik yüklenir
+	okraw := call(mut s, '{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"x","source":"@component Fresh { v f32 }\\n@component Mana { mp i32 }\\n"}}')
+	ok := result_of(okraw)
+	assert at(ok, 'ok').as_bool(), print(ok)
+	assert rl_names(at(ok, 'migrated')) == ['Mana']
+	assert s.reg().find('Fresh') != none
 }
 
 fn test_script_load_new_component_refused_while_recording() {
@@ -1755,4 +1762,273 @@ fn test_replay_after_define_gives_component_count_hint() {
 	hint := str_of(pick(pick(pick(r, 'error'), 'data'), 'hint'))
 	assert hint.contains('recording has ${n} components, this server has ${n + 1}'), hint
 	assert hint.contains('same component definitions in the same order'), hint
+}
+
+// ---- M6c Görev 3: script.reload ve atomik yeniden yükleme ----
+
+const rl_v1 = "@component Health { hp f32 @[min: 0, max: 100] }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 1\n}\n"
+const rl_v1_rule2 = "@component Health { hp f32 @[min: 0, max: 100] }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 2\n}\n"
+const rl_v2 = "@component Health { hp f32 @[min: 0, max: 100]\n armor i32 }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 1\n}\n"
+
+fn rl_path(tag string) string {
+	return os.join_path(os.temp_dir(), 'vcore_reload_${tag}_${os.getpid()}.vs').replace('\\', '/')
+}
+
+fn rl_load(mut s Server, name string, path string) Val {
+	return result_of(rpc(mut s, 'script.load', '{"name":"${name}","path":"${path}"}'))
+}
+
+fn rl_hash(mut s Server) string {
+	return str_of(pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":9,"method":"sim.state_hash"}')), 'hash'))
+}
+
+fn rl_comp(mut s Server, e int, comp string, field string) f64 {
+	g := result_of(rpc(mut s, 'entity.get', '{"entity":${e}}'))
+	return pick(pick(pick(g, 'components'), comp), field).f64()
+}
+
+fn rl_spawn3(mut s Server) {
+	for i in 0 .. 3 {
+		_ = rpc(mut s, 'entity.spawn', '{"components":{"Transform":{"x":${i}},"Health":{"hp":${i + 1}}}}')
+	}
+}
+
+fn rl_step(mut s Server, n int) {
+	_ = rpc(mut s, 'sim.step', '{"n":${n}}')
+}
+
+fn rl_names(v Val) []string {
+	return items(v).map(str_of(it))
+}
+
+fn test_reload_code_only_keeps_hash() {
+	mut s := new_server()
+	path := rl_path('code')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	os.write_file(path, rl_v1) or { panic(err) }
+	assert at(rl_load(mut s, 'hp', path), 'ok').as_bool()
+	rl_spawn3(mut s)
+	rl_step(mut s, 5)
+	h1 := rl_hash(mut s)
+	os.write_file(path, rl_v1_rule2) or { panic(err) }
+	r := result_of(rpc(mut s, 'script.reload', '{"name":"hp"}'))
+	assert at(r, 'ok').as_bool(), print(r)
+	assert rl_names(at(r, 'migrated')).len == 0
+	assert items(at(r, 'errors')).len == 0
+	assert rl_hash(mut s) == h1
+	hp0 := rl_comp(mut s, 0, 'Health', 'hp')
+	rl_step(mut s, 2)
+	// ilk adımda bekleyen eski kural komutu uygulanır (+1), yeni kural (+2) ikinci adımda görünür.
+	assert rl_comp(mut s, 0, 'Health', 'hp') == hp0 + 1 + 2
+}
+
+fn test_reload_migrates_layout() {
+	mut s := new_server()
+	path := rl_path('mig')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	os.write_file(path, rl_v1) or { panic(err) }
+	assert at(rl_load(mut s, 'hp', path), 'ok').as_bool()
+	rl_spawn3(mut s)
+	rl_step(mut s, 3)
+	_ = rpc(mut s, 'component.set', '{"entity":1,"component":"Transform","field":"x","value":7}')
+	u0, _ := s.history_lens()
+	assert u0 > 0
+	hp_before := [rl_comp(mut s, 0, 'Health', 'hp'), rl_comp(mut s, 1, 'Health', 'hp'),
+		rl_comp(mut s, 2, 'Health', 'hp')]
+	tick := s.tick()
+	gen0 := s.layout_generation()
+	wg0 := s.world_generation()
+	os.write_file(path, rl_v2) or { panic(err) }
+	r := result_of(rpc(mut s, 'script.reload', '{"name":"hp"}'))
+	assert at(r, 'ok').as_bool(), print(r)
+	assert rl_names(at(r, 'migrated')) == ['Health']
+	for i in 0 .. 3 {
+		assert rl_comp(mut s, i, 'Health', 'hp') == hp_before[i]
+		assert rl_comp(mut s, i, 'Health', 'armor') == 0
+	}
+	assert s.tick() == tick
+	u1, r1 := s.history_lens()
+	assert u1 == 0 && r1 == 0
+	assert s.layout_generation() == gen0 + 1
+	assert s.world_generation() == wg0
+	// Yeni düzenle yüklü betik çalışır.
+	rl_step(mut s, 3)
+	assert rl_comp(mut s, 0, 'Health', 'hp') > hp_before[0]
+}
+
+fn test_reload_refused_when_other_script_breaks() {
+	mut s := new_server()
+	pa := rl_path('a')
+	pb := rl_path('b')
+	defer {
+		s.close()
+		os.rm(pa) or {}
+		os.rm(pb) or {}
+	}
+	os.write_file(pa, "@component Health { hp f32\n armor i32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n") or {
+		panic(err)
+	}
+	os.write_file(pb, '@event on_tick(e) with Health {\n e.Health.armor = 5\n}\n') or { panic(err) }
+	assert at(rl_load(mut s, 'a', pa), 'ok').as_bool()
+	assert at(rl_load(mut s, 'b', pb), 'ok').as_bool()
+	rl_spawn3(mut s)
+	rl_step(mut s, 2)
+	h1 := rl_hash(mut s)
+	list1 := print(result_of(rpc(mut s, 'script.list', '{}'))).clone()
+	n := s.reg().count()
+	os.write_file(pa, "@component Health { hp f32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n") or {
+		panic(err)
+	}
+	r := result_of(rpc(mut s, 'script.reload', '{"name":"a"}'))
+	assert !at(r, 'ok').as_bool()
+	errs := items(at(r, 'errors'))
+	assert errs.len >= 1
+	assert str_of(at(errs[0], 'file')) == pb
+	assert rl_hash(mut s) == h1
+	assert print(result_of(rpc(mut s, 'script.list', '{}'))) == list1
+	assert s.reg().count() == n
+	h := s.reg().component(s.reg().find('Health') or { panic('') }) or { panic('') }
+	assert h.fields.len == 2
+}
+
+fn test_reload_from_source_refused() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	assert at(script_load_call(mut s, 'src', rl_v1), 'ok').as_bool()
+	r := rpc(mut s, 'script.reload', '{"name":"src"}')
+	assert error_code(r) == code_invalid_params
+	assert str_of(pick(pick(pick(r, 'error'), 'data'), 'hint')) == 'kaynakla yüklendi; script.load ile yeniden gönder'
+	assert error_code(rpc(mut s, 'script.reload', '{"name":"nope"}')) == code_invalid_params
+}
+
+fn test_reload_layout_while_recording_1008() {
+	mut s := new_server()
+	path := rl_path('rec')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	os.write_file(path, rl_v1) or { panic(err) }
+	assert at(rl_load(mut s, 'hp', path), 'ok').as_bool()
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
+	os.write_file(path, rl_v2) or { panic(err) }
+	assert error_code(rpc(mut s, 'script.reload', '{"name":"hp"}')) == code_record_state
+	h := s.reg().component(s.reg().find('Health') or { panic('') }) or { panic('') }
+	assert h.fields.len == 1
+	assert s.layout_generation() == 0
+}
+
+fn test_reload_code_while_recording_ok() {
+	mut s := new_server()
+	path := rl_path('rec2')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	os.write_file(path, rl_v1) or { panic(err) }
+	assert at(rl_load(mut s, 'hp', path), 'ok').as_bool()
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
+	os.write_file(path, rl_v1_rule2) or { panic(err) }
+	r := rpc(mut s, 'script.reload', '{"name":"hp"}')
+	assert error_code(r) == -1
+	assert at(result_of(r), 'ok').as_bool()
+}
+
+fn test_reload_while_group_open_1017() {
+	mut s := new_server()
+	path := rl_path('grp')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	os.write_file(path, rl_v1) or { panic(err) }
+	assert at(rl_load(mut s, 'hp', path), 'ok').as_bool()
+	os.write_file(path, rl_v2) or { panic(err) }
+	s.history_begin_group()
+	r := rpc(mut s, 'script.reload', '{"name":"hp"}')
+	assert error_code(r) == 1017
+	assert str_of(pick(pick(pick(r, 'error'), 'data'), 'hint')) == 'editör düzenlemesi sürüyor'
+	assert s.layout_generation() == 0
+	// Kod-only yeniden yükleme açık grupta serbest.
+	os.write_file(path, rl_v1_rule2) or { panic(err) }
+	assert at(result_of(rpc(mut s, 'script.reload', '{"name":"hp"}')), 'ok').as_bool()
+	s.history_end_group()
+	os.write_file(path, rl_v2) or { panic(err) }
+	assert at(result_of(rpc(mut s, 'script.reload', '{"name":"hp"}')), 'ok').as_bool()
+	assert s.layout_generation() == 1
+}
+
+fn test_load_existing_name_migrates() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	assert at(script_load_call(mut s, 'hp', rl_v1), 'ok').as_bool()
+	rl_spawn3(mut s)
+	r := script_load_call(mut s, 'hp', rl_v2)
+	assert at(r, 'ok').as_bool(), print(r)
+	assert rl_names(at(r, 'migrated')) == ['Health']
+	assert rl_comp(mut s, 2, 'Health', 'hp') == 3
+	assert rl_comp(mut s, 2, 'Health', 'armor') == 0
+	assert items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts')).len == 1
+	assert s.layout_generation() == 1
+}
+
+fn test_compile_errors_listed() {
+	mut s := new_server()
+	path := rl_path('errs')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	os.write_file(path, rl_v1) or { panic(err) }
+	assert at(rl_load(mut s, 'hp', path), 'ok').as_bool()
+	e0 := items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts'))[0]
+	assert str_of(at(e0, 'path')) == path
+	assert items(at(e0, 'compile_errors')).len == 0
+	os.write_file(path, '@event on_tick(e) with Nope {\n}\n') or { panic(err) }
+	r := result_of(rpc(mut s, 'script.reload', '{"name":"hp"}'))
+	assert !at(r, 'ok').as_bool()
+	e1 := items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts'))[0]
+	ce := items(at(e1, 'compile_errors'))
+	assert ce.len == 1
+	assert str_of(at(ce[0], 'file')) == path
+	infos := s.script_infos()
+	assert infos.len == 1 && infos[0].name == 'hp' && infos[0].path == path && !infos[0].ok && infos[0].nerrors == 1
+	assert infos[0].handlers == 1
+	assert s.script_compile_errors('hp').len == 1
+	assert s.script_compile_errors('zz').len == 0
+	os.write_file(path, rl_v1) or { panic(err) }
+	assert at(result_of(rpc(mut s, 'script.reload', '{"name":"hp"}')), 'ok').as_bool()
+	e2 := items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts'))[0]
+	assert items(at(e2, 'compile_errors')).len == 0
+	assert s.script_infos()[0].ok
+	// Kaynakla yüklenen betiğin yolu null.
+	assert at(script_load_call(mut s, 'src', rl_v1_rule2), 'ok').as_bool()
+	e3 := items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts'))[1]
+	assert at(e3, 'path').is_null()
+}
+
+fn test_command_names_matches_docs() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	cmds := items(pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"schema.commands"}')),
+		'commands'))
+	names := command_names()
+	assert names == cmds.map(str_of(pick(it, 'method')))
+	assert 'script.reload' in names
+	for n in names {
+		r := call(mut s, '{"jsonrpc":"2.0","id":3,"method":"${n}","params":{}}')
+		assert error_code(r) != code_method_not_found, n
+	}
 }

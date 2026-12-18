@@ -3,6 +3,7 @@ module protocol
 import os
 import memory
 import sim
+import vscript
 
 // Yanıtlar istek arenasında üretilir ve test tarafından serbest bırakılmaz. İstek satırları sabit
 // literaldir, böylece döngünün kendisi V heap'inde iz bırakmaz; ölçülen artış protokolün kendisine aittir.
@@ -245,4 +246,58 @@ fn failed_load_growth(mut s Server, path string) i64 {
 		_ = s.handle(load_line) or { panic('yanıt yok') }
 	}
 	return i64(memory.heap_live_count()) - i64(before)
+}
+
+const leak_rl_v1 = "@component Health { hp f32 @[min: 0, max: 100] }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 1\n}\n"
+const leak_rl_v2 = "@component Health { hp f32 @[min: 0, max: 100]\n armor i32 @[unit: 'ar'] }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 1\n}\n"
+const leak_rl_bad = '@event on_tick(e) with Nope {\n}\n'
+
+// script.reload: düzen göçü ile derleme hatası dönüşümlü 30 kez; sunucu tarafı (meta, eski dizeler, chunk'lar, proposed kayıt)
+// sızmamalı. Derleyicinin kendi tahsisleri (aynı kaynakların çıplak vscript.compile döngüsü) taban çizgisidir.
+fn test_script_reload_does_not_grow_live_heap() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		return
+	}
+	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	defer {
+		s.close()
+	}
+	path := os.join_path(os.temp_dir(), 'vcore_leak_reload_${os.getpid()}.vs').replace('\\', '/')
+	defer {
+		os.rm(path) or {}
+	}
+	os.write_file(path, leak_rl_v1) or { panic(err) }
+	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"hp","path":"${path}"}}') or {
+		panic('yanıt yok')
+	}
+	_ = s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Health":{"hp":3}}}}') or {
+		panic('yanıt yok')
+	}
+	reload_line := '{"jsonrpc":"2.0","id":3,"method":"script.reload","params":{"name":"hp"}}'
+	srcs := [leak_rl_v2, leak_rl_bad, leak_rl_v1, leak_rl_bad]
+	// Isınma ve tabanın kayıt ölçümü: aynı yazma + derleme, sunucusuz.
+	reg := s.registry()
+	for i in 0 .. 4 {
+		os.write_file(path, srcs[i]) or { panic(err) }
+		r := s.handle(reload_line) or { panic('yanıt yok') }
+		assert r.contains('"result"'), r
+	}
+	before_base := memory.heap_live_count()
+	for i in 0 .. 30 {
+		os.write_file(path, srcs[i % 4]) or { panic(err) }
+		_ = vscript.compile_with('hp', srcs[i % 4], reg, vscript.CompileOpts{ redefine: true })
+	}
+	base := memory.heap_live_count() - before_base
+	before := memory.heap_live_count()
+	for i in 0 .. 30 {
+		os.write_file(path, srcs[i % 4]) or { panic(err) }
+		r := s.handle(reload_line) or { panic('yanıt yok') }
+		assert r.contains('"result"'), r
+	}
+	growth := memory.heap_live_count() - before
+	assert s.layout_generation() >= 15
+	assert growth <= base, 'script.reload canli tahsis artisi: ${growth} (tabanda ${base})'
 }
