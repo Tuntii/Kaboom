@@ -173,10 +173,35 @@ const compile_msgs = [
 ]
 
 // fill('{a} ve {b}', 'a', '1', 'b', '2') = '1 ve 2'; kv anahtar/değer çiftleridir.
+// Tek yer tutucuyu değiştirir; cur ara sonuçsa (şablonun kendisi değilse) bırakılır. Sonuç her zaman yeni V heap dizesidir.
+fn subst(tmpl string, cur string, k string, v string) string {
+	key := '{${k}}'
+	n := cur.replace(key, v)
+	unsafe { key.free() }
+	if cur.str != tmpl.str {
+		unsafe { cur.free() }
+	}
+	return n
+}
+
+// Derleyici sabit parametreli sürümleri kullanır: değişken sayılı fill her çağrıda argüman dizisi ayırıp sızdırırdı.
+fn fill1(tmpl string, k1 string, v1 string) string {
+	return subst(tmpl, tmpl, k1, v1)
+}
+
+fn fill2(tmpl string, k1 string, v1 string, k2 string, v2 string) string {
+	return subst(tmpl, subst(tmpl, tmpl, k1, v1), k2, v2)
+}
+
+fn fill3(tmpl string, k1 string, v1 string, k2 string, v2 string, k3 string, v3 string) string {
+	return subst(tmpl, subst(tmpl, subst(tmpl, tmpl, k1, v1), k2, v2), k3, v3)
+}
+
 fn fill(tmpl string, kv ...string) string {
 	mut s := tmpl
 	for i := 0; i + 1 < kv.len; i += 2 {
-		s = s.replace('{${kv[i]}}', kv[i + 1])
+		s = subst(tmpl, s, kv[i], kv[i + 1])
 	}
-	return s
+	// Hiç yer tutucu yoksa şablon aynen dönerdi: tüketici dönen dizeyi bırakabilsin diye kopyalanır.
+	return if s.str == tmpl.str { s.clone() } else { s }
 }

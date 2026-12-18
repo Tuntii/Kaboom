@@ -191,15 +191,13 @@ fn (mut rt ScriptRt) refresh_flags() {
 	}
 }
 
-// Betiği yükler; aynı ad varsa yerinde değiştirir (yükleme sırası korunur) ve eski chunk'ı bırakır. Tick dışında çağrılır.
-// Sim chunk'ın sahibi olur: bir chunk tek ad, tek Sim (başka adla ya da başka Sim'e yüklenirse çift bırakma olur). Chunk başka bir registry'ye göre derlenmişse
-// (bileşen id'si, alan indeksi ya da alan tipi uymuyorsa) reddedilir.
-// İlk yükleme betik bölgesini ayırır; spawn'lar ancak bundan sonraki flush'lardan toplanır (B2).
-pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
+// Chunk'ın reg'e göre yüklenebilirliğini denetler (bileşen id'leri, alan indeksi ve tipi); Sim'i değiştirmez.
+// Göç öncesi, önerilen kayıtla (proposed) çağrılır: yükleme hatası göçten sonraya kalmasın.
+pub fn (s &Sim) check_chunk(name string, chunk vscript.Chunk, reg &ecs.Registry) ! {
 	if name == '' {
 		return error('betik adı boş olamaz')
 	}
-	n := s.world.store_count()
+	n := reg.count()
 	for h in chunk.handlers {
 		for c in h.with {
 			if c >= n {
@@ -211,7 +209,7 @@ pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
 		if f.comp >= n {
 			return error('betik ${name}: bileşen id ${f.comp} dünyada yok')
 		}
-		schema := s.reg.component(f.comp) or {
+		schema := reg.component(f.comp) or {
 			return error('betik ${name}: bileşen id ${f.comp} registry\'de yok')
 		}
 		if int(f.field) >= schema.fields.len {
@@ -221,9 +219,19 @@ pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
 			return error('betik ${name}: ${schema.name}.${schema.fields[f.field].name} tipi ${schema.fields[f.field].typ.name()}, chunk ${f.typ.name()} diyor')
 		}
 	}
+}
+
+// Betiği yükler; aynı ad varsa yerinde değiştirir (yükleme sırası korunur) ve eski chunk'ı bırakır. Tick dışında çağrılır.
+// Sim chunk'ın sahibi olur: bir chunk tek ad, tek Sim (başka adla ya da başka Sim'e yüklenirse çift bırakma olur). Chunk başka bir registry'ye göre derlenmişse
+// (bileşen id'si, alan indeksi ya da alan tipi uymuyorsa) reddedilir.
+// İlk yükleme betik bölgesini ayırır; spawn'lar ancak bundan sonraki flush'lardan toplanır (B2).
+pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
+	s.check_chunk(name, chunk, &s.reg)!
 	for sc in s.rt.scripts {
 		// Yalnız bileşen bildiren betiğin kodu boştur (data nil): iki boş chunk aynı diziyi paylaşmaz.
-		if sc.name != name && chunk.code.data != unsafe { nil } && sc.chunk.code.data == chunk.code.data {
+		same_chunk := (chunk.code.data != unsafe { nil } && sc.chunk.code.data == chunk.code.data)
+			|| (chunk.redefined.data != unsafe { nil } && sc.chunk.redefined.data == chunk.redefined.data)
+		if sc.name != name && same_chunk {
 			return error('betik ${name}: chunk zaten ${sc.name} adıyla yüklü')
 		}
 	}

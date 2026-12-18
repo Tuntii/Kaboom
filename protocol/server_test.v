@@ -1696,12 +1696,17 @@ fn test_script_load_component_conflict_loads_nothing() {
 	// çekirdek ad
 	core := script_load_call(mut s, 'y', '@component Transform { x f32 }')
 	assert str_of(at(items(at(core, 'errors'))[0], 'code')) == 'E_COMPONENT_CONFLICT'
-	// betik bileşeninin düzeni değişince göç: yeni bileşen de tanımlanır, betik yüklenir
-	okraw := call(mut s, '{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"x","source":"@component Fresh { v f32 }\\n@component Mana { mp i32 }\\n"}}')
-	ok := result_of(okraw)
+	// YENİ ad başka betiğin bileşenini yeniden tanımlayamaz (C1: yalnız aynı adla yüklü betiğin yeniden yüklenmesi göçtür)
+	other := script_load_call(mut s, 'x', '@component Mana { mp i32 }')
+	assert !at(other, 'ok').as_bool()
+	assert str_of(at(items(at(other, 'errors'))[0], 'code')) == 'E_COMPONENT_CONFLICT'
+	assert s.layout_generation() == 0
+	// aynı adla yeniden yükleme göçtür: yeni bileşen de tanımlanır, betik yerinde yüklenir
+	ok := script_load_call(mut s, 'a', '@component Fresh { v f32 }\n@component Mana { mp i32 }\n')
 	assert at(ok, 'ok').as_bool(), print(ok)
 	assert rl_names(at(ok, 'migrated')) == ['Mana']
 	assert s.reg().find('Fresh') != none
+	assert s.layout_generation() == 1
 }
 
 fn test_script_load_new_component_refused_while_recording() {
@@ -1880,9 +1885,9 @@ fn test_reload_refused_when_other_script_breaks() {
 	rl_spawn3(mut s)
 	rl_step(mut s, 2)
 	h1 := rl_hash(mut s)
-	list1 := print(result_of(rpc(mut s, 'script.list', '{}'))).clone()
+	hashes1 := script_hashes(mut s)
 	n := s.reg().count()
-	os.write_file(pa, "@component Health { hp f32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n") or {
+	os.write_file(pa, "@component Fresh { v f32 }\n@component Health { hp f32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n") or {
 		panic(err)
 	}
 	r := result_of(rpc(mut s, 'script.reload', '{"name":"a"}'))
@@ -1891,10 +1896,70 @@ fn test_reload_refused_when_other_script_breaks() {
 	assert errs.len >= 1
 	assert str_of(at(errs[0], 'file')) == pb
 	assert rl_hash(mut s) == h1
-	assert print(result_of(rpc(mut s, 'script.list', '{}'))) == list1
+	assert script_hashes(mut s) == hashes1
+	// Yeni bileşen de tanımlanmadı: hiçbir şey değişmedi.
 	assert s.reg().count() == n
+	assert s.reg().find('Fresh') == none
+	assert s.layout_generation() == 0
+	// Neden, yeniden yüklenen betiğin listesinde (başka betiğin file'ıyla) görünür.
+	la := items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts'))[0]
+	lce := items(at(la, 'compile_errors'))
+	assert lce.len >= 1 && str_of(at(lce[0], 'file')) == pb
 	h := s.reg().component(s.reg().find('Health') or { panic('') }) or { panic('') }
 	assert h.fields.len == 2
+}
+
+fn script_hashes(mut s Server) []string {
+	return items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts')).map(str_of(at(it, 'source_hash')))
+}
+
+// Yalnız bileşen bildiren (alanlarına hiç başvurmayan) başka betik de yeniden derlenir: eski düzendeki bildirimi reddeder.
+fn test_reload_refused_when_declare_only_script_has_old_layout() {
+	mut s := new_server()
+	pa := rl_path('da')
+	pb := rl_path('db')
+	defer {
+		s.close()
+		os.rm(pa) or {}
+		os.rm(pb) or {}
+	}
+	os.write_file(pa, rl_v1) or { panic(err) }
+	os.write_file(pb, '@component Health { hp f32 @[min: 0, max: 100] }') or { panic(err) }
+	assert at(rl_load(mut s, 'a', pa), 'ok').as_bool()
+	assert at(rl_load(mut s, 'b', pb), 'ok').as_bool()
+	os.write_file(pa, rl_v2) or { panic(err) }
+	r := result_of(rpc(mut s, 'script.reload', '{"name":"a"}'))
+	assert !at(r, 'ok').as_bool()
+	errs := items(at(r, 'errors'))
+	assert errs.len == 1 && str_of(at(errs[0], 'file')) == pb
+	assert str_of(at(errs[0], 'code')) == 'E_COMPONENT_CONFLICT'
+	assert s.layout_generation() == 0
+}
+
+// Göç bütçeye sığmazsa 1015 ve dünya değişmez: bekleyen script komutları da uygulanmaz (hash aynı).
+fn test_reload_budget_refusal_keeps_hash() {
+	mut s := Server.new(sim.Config{
+		capacity:               64
+		queue_capacity:         64
+		record_capacity:        1024
+		script_component_bytes: 2048
+	}) or { panic(err) }
+	path := rl_path('bud')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	os.write_file(path, rl_v1) or { panic(err) }
+	assert at(rl_load(mut s, 'hp', path), 'ok').as_bool()
+	rl_spawn3(mut s)
+	rl_step(mut s, 3)
+	h1 := rl_hash(mut s)
+	big := '@component Health { hp f32 @[min: 0, max: 100]\n a i32\n b i32\n c i32\n d i32\n e i32\n f i32\n g i32\n h i32\n i i32\n j i32 }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 1\n}\n'
+	os.write_file(path, big) or { panic(err) }
+	r := rpc(mut s, 'script.reload', '{"name":"hp"}')
+	assert error_code(r) == code_component_budget
+	assert rl_hash(mut s) == h1
+	assert s.layout_generation() == 0
 }
 
 fn test_reload_from_source_refused() {

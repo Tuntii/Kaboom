@@ -1,9 +1,9 @@
 module protocol
 
 import os
+import winfile
 import memory
 import sim
-import vscript
 
 // Yanıtlar istek arenasında üretilir ve test tarafından serbest bırakılmaz. İstek satırları sabit
 // literaldir, böylece döngünün kendisi V heap'inde iz bırakmaz; ölçülen artış protokolün kendisine aittir.
@@ -252,8 +252,15 @@ const leak_rl_v1 = "@component Health { hp f32 @[min: 0, max: 100] }\n@event on_
 const leak_rl_v2 = "@component Health { hp f32 @[min: 0, max: 100]\n armor i32 @[unit: 'ar'] }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 1\n}\n"
 const leak_rl_bad = '@event on_tick(e) with Nope {\n}\n'
 
-// script.reload: düzen göçü ile derleme hatası dönüşümlü 30 kez; sunucu tarafı (meta, eski dizeler, chunk'lar, proposed kayıt)
-// sızmamalı. Derleyicinin kendi tahsisleri (aynı kaynakların çıplak vscript.compile döngüsü) taban çizgisidir.
+// winfile ile yazar: os.write_file her çağrıda 2 tahsis sızdırır ve ölçümü bozar. Veri geçici dizi (bırakılır).
+fn leak_write(path string, src string) {
+	data := src.bytes()
+	winfile.write_file(path, data) or { panic(err) }
+	unsafe { data.free() }
+}
+
+// script.reload: düzen göçü ile derleme hatası dönüşümlü 30 kez; canlı tahsis sabit kalmalı (meta, eski dizeler, chunk'lar,
+// önerilen kayıt ve derleyici ara belleği dahil). Dosya yazımı winfile ile yapılır (os.write_file her çağrıda sızdırır).
 fn test_script_reload_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
 		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
@@ -269,7 +276,7 @@ fn test_script_reload_does_not_grow_live_heap() {
 	defer {
 		os.rm(path) or {}
 	}
-	os.write_file(path, leak_rl_v1) or { panic(err) }
+	leak_write(path, leak_rl_v1)
 	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"hp","path":"${path}"}}') or {
 		panic('yanıt yok')
 	}
@@ -278,26 +285,19 @@ fn test_script_reload_does_not_grow_live_heap() {
 	}
 	reload_line := '{"jsonrpc":"2.0","id":3,"method":"script.reload","params":{"name":"hp"}}'
 	srcs := [leak_rl_v2, leak_rl_bad, leak_rl_v1, leak_rl_bad]
-	// Isınma ve tabanın kayıt ölçümü: aynı yazma + derleme, sunucusuz.
-	reg := s.registry()
-	for i in 0 .. 4 {
-		os.write_file(path, srcs[i]) or { panic(err) }
+	// Isınma: ilk döngülerin bir kerelik tahsisleri (dizi kapasiteleri vb.) ölçümden önce yapılır.
+	for i in 0 .. 12 {
+		leak_write(path, srcs[i % 4])
 		r := s.handle(reload_line) or { panic('yanıt yok') }
 		assert r.contains('"result"'), r
 	}
-	before_base := memory.heap_live_count()
-	for i in 0 .. 30 {
-		os.write_file(path, srcs[i % 4]) or { panic(err) }
-		_ = vscript.compile_with('hp', srcs[i % 4], reg, vscript.CompileOpts{ redefine: true })
-	}
-	base := memory.heap_live_count() - before_base
 	before := memory.heap_live_count()
 	for i in 0 .. 30 {
-		os.write_file(path, srcs[i % 4]) or { panic(err) }
+		leak_write(path, srcs[i % 4])
 		r := s.handle(reload_line) or { panic('yanıt yok') }
 		assert r.contains('"result"'), r
 	}
 	growth := memory.heap_live_count() - before
 	assert s.layout_generation() >= 15
-	assert growth <= base, 'script.reload canli tahsis artisi: ${growth} (tabanda ${base})'
+	assert growth <= 16, 'script.reload canli tahsis artisi: ${growth}'
 }

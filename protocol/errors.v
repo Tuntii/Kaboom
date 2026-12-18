@@ -31,7 +31,7 @@ pub const code_path_outside_root = 1014
 // bileşen arenası ya da 64 bileşen sınırı doldu.
 pub const code_component_budget = 1015
 // component.define ve scene.load (sürüm 2 şeması): aynı ad farklı düzenle (ya da statik bileşen adıyla) tanımlanmak istendi.
-// script.load/script.reload betik bileşeninin düzenini değiştirebilir (göç); çekirdek ad ya da aynı dosyadaki çelişki 1016 değil E_COMPONENT_CONFLICT derleme hatası olarak döner.
+// script.load/script.reload aynı adla yüklü betiğin kendi bileşeninin düzenini değiştirebilir (göç); çekirdek ad, aynı dosyadaki çelişki ya da başka bir betiğin farklı düzenli bildirimi 1016 değil E_COMPONENT_CONFLICT derleme hatası olarak döner.
 pub const code_component_conflict = 1016
 // script.reload / script.load: düzen göçü açık bir editör düzenlemesi (history_begin_group) sürerken yapılamaz; grup kapanınca yeniden denenir.
 pub const code_busy = 1017

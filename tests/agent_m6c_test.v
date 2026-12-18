@@ -28,6 +28,12 @@ fn health_of(mut s protocol.Server, e int) map[string]json2.Any {
 	return (comps['Health'] or { panic('Health yok: ${comps}') }).as_map()
 }
 
+fn transform_x(mut s protocol.Server, e int) f64 {
+	r := result(rpc(mut s, 302, 'entity.get', '{"entity":${e}}'))
+	comps := (r['components'] or { panic('components yok') }).as_map()
+	return ((comps['Transform'] or { panic('Transform yok') }).as_map()['x'] or { panic('x yok') }).f64()
+}
+
 fn state_hash(mut s protocol.Server) string {
 	return (result(rpc(mut s, 301, 'sim.state_hash', '{}'))['hash'] or { panic('hash yok') }).str()
 }
@@ -72,11 +78,14 @@ fn test_agent_m6c_hot_reload_scenario() {
 	// 3. Alan ekleme: hp'ler (göç önce kuyruğu uygular: son adımın bekleyen +1'i görünür), kimlikler ve tick aynı;
 	// armor varsayılan değerde; yeni kural çalışır.
 	hp_before := ids.map((health_of(mut s, it)['hp'] or { panic('') }).f64())
+	x_before := ids.map(transform_x(mut s, it))
 	os.write_file(path, health_v2) or { panic(err) }
 	rm := result(rpc(mut s, 6, 'script.reload', '{"name":"health"}'))
 	assert (rm['ok'] or { panic('') }).bool() == true, '${rm}'
 	assert (rm['migrated'] or { panic('') }).as_array().map(it.str()) == ['Health']
 	assert int((result(rpc(mut s, 7, 'sim.state_hash', '{}'))['tick'] or { panic('') }).f64()) == tick0
+	// Statik bileşenler (Transform) göçten etkilenmez.
+	assert ids.map(transform_x(mut s, it)) == x_before
 	for k, e in ids {
 		h := health_of(mut s, e)
 		assert (h['hp'] or { panic('') }).f64() == hp_before[k] + 1

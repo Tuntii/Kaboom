@@ -76,7 +76,7 @@ mut:
 	last_path     [last_path_cap]u8
 	last_path_len int
 	// script.load ile yüklenen betiklerin kaynak hash'i, handler adları, yolu ve kaynağı (ada göre).
-	script_meta map[string]ScriptMeta
+	script_meta map[string]&ScriptMeta
 	// Bileşen düzeni göç sayacı: her script.reload/script.load göçünde artar (world_gen artmaz; varlık kimlikleri korunur).
 	// Düzen-anahtarlı istemci durumu (alan indeksleri) bunu izler.
 	layout_gen u64

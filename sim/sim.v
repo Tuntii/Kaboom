@@ -307,16 +307,15 @@ pub fn (s &Sim) script_component_bytes_used() u64 {
 	return s.comp_arena.used()
 }
 
-// Betik bileşenlerinin düzen değişikliğini (proposed: aynı sayıda bileşen, değişmiş alanlar) uygular (tick dışında).
-// Kayıt açıksa kod 4. Bekleyen komutlar eski (comp, alan) indekslerini taşıdığından önce uygulanır. Yeni bir bölgede
-// tüm betik store'ları kurulur; sığmazsa kod 2 ve dünya, kayıt, bölge değişmez. Başarıda geçmiş temizlenir.
-// Kuyruk, çağrı hata verse de uygulanmış olur (geri alınamaz). Yüklü betiklerin FieldRef tabloları burada yenilenmez;
-// çağıran onları yeniden derler (Görev 3).
+// Betik bileşenlerinin düzen değişikliğini (proposed: değişmiş alanlar ve sonda yeni bileşenler) uygular (tick dışında).
+// Kayıt açıksa kod 4. Yeni bölgeye sığma ÖNCEDEN denenir: sığmazsa kod 2 ve hiçbir şey (kuyruk dahil) değişmez.
+// Sonra bekleyen komutlar eski (comp, alan) indekslerini taşıdığından uygulanır ve tüm betik store'ları (yeniler dahil)
+// yeni bölgede kurulur. Başarıda geçmiş temizlenir. Yüklü betiklerin FieldRef tabloları burada yenilenmez; çağıran
+// onları proposed'a göre yeniden derler (Görev 3).
 pub fn (mut s Sim) migrate_components(proposed &ecs.Registry) ! {
 	if s.recorder.is_active() {
 		return error_with_code('kayıt açıkken bileşen düzeni değişemez', err_record_active)
 	}
-	s.flush()
 	if s.comp_region == unsafe { nil } {
 		return error('göç edecek betik bileşeni yok')
 	}
@@ -324,6 +323,13 @@ pub fn (mut s Sim) migrate_components(proposed &ecs.Registry) ! {
 		return error_with_code('betik bileşen arenası için ${s.cfg.script_component_bytes} bayt ayrılamadı', err_component_budget)
 	}
 	mut arena := memory.LinearArena.new(region, s.cfg.script_component_bytes)
+	m0 := arena.mark()
+	if !s.world.script_stores_fit(proposed, mut arena) {
+		memory.release(region)
+		return error_with_code('bileşen göçü betik arenasına sığmadı', err_component_budget)
+	}
+	arena.rewind(m0)
+	s.flush()
 	s.world.migrate_script_stores(&s.reg, proposed, mut arena) or {
 		memory.release(region)
 		return error_with_code('bileşen göçü betik arenasına sığmadı: ${err.msg()}', err_component_budget)

@@ -14,7 +14,7 @@ fn (mut c Compiler) decl() {
 		return
 	}
 	if c.lex.text(at) != '@event' {
-		c.syntax(at, .e_syntax, fill(msg_unknown_block, 'ad', c.lex.text(at)))
+		c.syntax(at, .e_syntax, fill1(msg_unknown_block, 'ad', c.lex.text(at)))
 		return
 	}
 	nt := c.cur
@@ -35,7 +35,7 @@ fn (mut c Compiler) decl() {
 		}
 		else {
 			nparams = -1
-			c.add_err(nt, .e_bad_event, fill(msg_unknown_event, 'ad', ev_name), nearest(ev_name,
+			c.add_err(nt, .e_bad_event, fill1(msg_unknown_event, 'ad', ev_name), nearest(ev_name,
 				event_names))
 		}
 	}
@@ -54,7 +54,7 @@ fn (mut c Compiler) decl() {
 			}
 			c.check_shadow(pt)
 			c.alloc()
-			c.locals << Local{c.lex.text(pt), 0}
+			grow_push(mut c.locals, Local{c.lex.text(pt), 0})
 			if c.cur.kind != .comma {
 				break
 			}
@@ -65,7 +65,7 @@ fn (mut c Compiler) decl() {
 		return
 	}
 	if nparams >= 0 && c.locals.len != nparams {
-		c.add_err(nt, .e_bad_event, fill(msg_event_params, 'olay', ev_name, 'beklenen', nparams.str(),
+		c.add_err(nt, .e_bad_event, fill3(msg_event_params, 'olay', ev_name, 'beklenen', nparams.str(),
 			'verilen', c.locals.len.str()), '')
 	}
 	mut with := []u16{}
@@ -78,9 +78,9 @@ fn (mut c Compiler) decl() {
 			}
 			if id := c.find_comp(ct) {
 				if id in with {
-					c.add_err(ct, .e_bad_event, fill(msg_dup_with, 'ad', c.lex.text(ct)), '')
+					c.add_err(ct, .e_bad_event, fill1(msg_dup_with, 'ad', c.lex.text(ct)), '')
 				} else {
-					with << id
+					grow_push(mut with, id)
 				}
 			}
 			if c.cur.kind != .comma {
@@ -95,13 +95,13 @@ fn (mut c Compiler) decl() {
 	entry := c.ch.code.len
 	c.block()
 	c.emit_abc(.ret, 0, 0, 0, c.prev)
-	c.ch.handlers << Handler{
+	grow_push(mut c.ch.handlers, Handler{
 		event: ev
 		with:  with
 		entry: u32(entry)
 		nregs: u16(c.max_reg)
 		line:  at.line
-	}
+	})
 }
 
 // '{' tüketilmiş olarak çağrılır, '}' ile biter.
@@ -111,7 +111,7 @@ fn (mut c Compiler) block() {
 		c.block_depth--
 	}
 	if c.block_depth > max_block_depth {
-		c.syntax(c.cur, .e_too_deep, fill(msg_block_too_deep, 'sinir', max_block_depth.str()))
+		c.syntax(c.cur, .e_too_deep, fill1(msg_block_too_deep, 'sinir', max_block_depth.str()))
 		return
 	}
 	c.scope++
@@ -144,13 +144,13 @@ fn (mut c Compiler) statement() {
 		.kw_break, .kw_continue {
 			c.advance()
 			if c.loops.len == 0 {
-				c.add_err(t, .e_outside_loop, fill(msg_outside_loop, 'anahtar', c.lex.text(t)), '')
+				c.add_err(t, .e_outside_loop, fill1(msg_outside_loop, 'anahtar', c.lex.text(t)), '')
 			} else {
 				j := c.emit_jump(.jmp, 0, t)
 				if t.kind == .kw_break {
-					c.loops[c.loops.len - 1].breaks << j
+					grow_push(mut c.loops[c.loops.len - 1].breaks, j)
 				} else {
-					c.loops[c.loops.len - 1].conts << j
+					grow_push(mut c.loops[c.loops.len - 1].conts, j)
 				}
 			}
 		}
@@ -172,7 +172,9 @@ fn (mut c Compiler) statement() {
 
 	c.free_reg = c.locals.len
 	if !c.panic_mode && c.cur.kind !in [.rbrace, .eof] && c.cur.line == c.prev.line {
-		c.syntax(c.cur, .e_syntax, fill(msg_stmt_end, 'bulunan', c.tok_str(c.cur)))
+		ts := c.tok_str(c.cur)
+		c.syntax(c.cur, .e_syntax, fill1(msg_stmt_end, 'bulunan', ts))
+		unsafe { ts.free() }
 	}
 }
 
@@ -186,7 +188,7 @@ fn (mut c Compiler) decl_local() {
 		c.syntax(nt, .e_too_many_locals, msg_too_many_locals)
 	}
 	c.to_next(c.expr(0), nt)
-	c.locals << Local{c.lex.text(nt), c.scope}
+	grow_push(mut c.locals, Local{c.lex.text(nt), c.scope})
 }
 
 fn (mut c Compiler) assign_local() {
@@ -196,8 +198,13 @@ fn (mut c Compiler) assign_local() {
 	name := c.lex.text(nt)
 	slot := c.find_local(name)
 	if slot < 0 {
-		c.add_err(nt, .e_undeclared, fill(msg_undeclared_assign, 'ad', name), nearest(name,
-			c.locals.map(it.name)))
+		mut nr := Near{
+			name: name
+		}
+		for l in c.locals {
+			nr.offer(l.name)
+		}
+		c.add_err(nt, .e_undeclared, fill1(msg_undeclared_assign, 'ad', name), nr.result())
 	}
 	r := c.expr(0)
 	if slot >= 0 && slot != r {
@@ -241,7 +248,7 @@ fn (mut c Compiler) if_stmt(t Token) {
 			break
 		}
 		c.advance()
-		ends << c.emit_jump(.jmp, 0, t)
+		grow_push(mut ends, c.emit_jump(.jmp, 0, t))
 		c.patch(j, c.ch.code.len, t)
 		if c.cur.kind == .kw_if {
 			c.advance()
@@ -270,7 +277,7 @@ fn (mut c Compiler) for_stmt(t Token) {
 	if !c.expect(.lbrace, "'{'") {
 		return
 	}
-	c.loops << Loop{}
+	grow_push(mut c.loops, Loop{})
 	c.block()
 	lp := c.loops.pop()
 	for k in lp.conts {
@@ -280,6 +287,10 @@ fn (mut c Compiler) for_stmt(t Token) {
 	c.patch(j, c.ch.code.len, t)
 	for k in lp.breaks {
 		c.patch(k, c.ch.code.len, t)
+	}
+	unsafe {
+		lp.conts.free()
+		lp.breaks.free()
 	}
 }
 
@@ -300,15 +311,15 @@ fn (mut c Compiler) for_range(t Token) {
 	}
 	lim := c.to_next(c.expr(0), nt)
 	c.scope++
-	c.locals << Local{c.lex.text(nt), c.scope}
-	c.locals << Local{'', c.scope}
+	grow_push(mut c.locals, Local{c.lex.text(nt), c.scope})
+	grow_push(mut c.locals, Local{'', c.scope})
 	start := c.ch.code.len
 	cond := c.alloc()
 	c.emit_abc(.lt, cond, i, lim, t)
 	j := c.emit_jump(.test, cond, t)
 	c.release(cond)
 	if c.expect(.lbrace, "'{'") {
-		c.loops << Loop{}
+		grow_push(mut c.loops, Loop{})
 		c.block()
 		lp := c.loops.pop()
 		for k in lp.conts {
@@ -321,6 +332,10 @@ fn (mut c Compiler) for_range(t Token) {
 		c.patch(j, c.ch.code.len, t)
 		for k in lp.breaks {
 			c.patch(k, c.ch.code.len, t)
+		}
+		unsafe {
+			lp.conts.free()
+			lp.breaks.free()
 		}
 	}
 	c.end_scope()
@@ -348,7 +363,11 @@ fn (mut c Compiler) component_decl() {
 	}
 	cname := c.lex.text(nt)
 	nerr := c.errors.len
+	// cname, alan adları ve öznitelik dizeleri kaynağa bakar; Chunk'a girerken own_schema kopyalar. fields yalnız geçicidir.
 	mut fields := []ecs.FieldSchema{}
+	defer {
+		unsafe { fields.free() }
+	}
 	for c.cur.kind !in [.rbrace, .eof, .at_ident] {
 		ft := c.cur
 		if !c.expect(.ident, 'alan adı') {
@@ -360,7 +379,7 @@ fn (mut c Compiler) component_decl() {
 		}
 		fname := c.lex.text(ft)
 		typ := field_type_of(c.lex.text(tt)) or {
-			c.add_err(tt, .e_bad_component, fill(msg_bad_field_type, 'ad', c.lex.text(tt)), '')
+			c.add_err(tt, .e_bad_component, fill1(msg_bad_field_type, 'ad', c.lex.text(tt)), '')
 			ecs.FieldType.f32_
 		}
 		mut f := ecs.default_field(fname, typ)
@@ -370,26 +389,26 @@ fn (mut c Compiler) component_decl() {
 				return
 			}
 			if f.min > f.max {
-				c.add_err(ft, .e_bad_component, fill(msg_range_order, 'alan', fname), '')
+				c.add_err(ft, .e_bad_component, fill1(msg_range_order, 'alan', fname), '')
 			}
 		}
 		if fields.any(it.name == fname) {
-			c.add_err(ft, .e_bad_component, fill(msg_dup_field, 'bileşen', cname, 'alan', fname), '')
+			c.add_err(ft, .e_bad_component, fill2(msg_dup_field, 'bileşen', cname, 'alan', fname), '')
 		} else if fields.len >= ecs.max_fields {
 			if fields.len == ecs.max_fields {
-				c.add_err(ft, .e_bad_component, fill(msg_too_many_comp_fields, 'bileşen', cname),
+				c.add_err(ft, .e_bad_component, fill1(msg_too_many_comp_fields, 'bileşen', cname),
 					'')
-				fields << f // tek rapor için sınırın bir üstünde tutulur; aşağıda atılır
+				grow_push(mut fields, f) // tek rapor için sınırın bir üstünde tutulur; aşağıda atılır
 			}
 		} else {
-			fields << f
+			grow_push(mut fields, f)
 		}
 	}
 	if !c.expect(.rbrace, "'}'") {
 		return
 	}
 	if fields.len == 0 {
-		c.add_err(nt, .e_bad_component, fill(msg_no_fields, 'bileşen', cname), '')
+		c.add_err(nt, .e_bad_component, fill1(msg_no_fields, 'bileşen', cname), '')
 		return
 	}
 	// hata varsa kayıt denemesi çift hata üretmesin
@@ -402,7 +421,7 @@ fn (mut c Compiler) component_decl() {
 		scratch.free()
 	}
 	scratch.define(cname, fields) or {
-		c.add_err(nt, .e_bad_component, fill(msg_bad_component, 'neden', err.msg()), '')
+		c.add_err(nt, .e_bad_component, fill1(msg_bad_component, 'neden', err.msg()), '')
 		return
 	}
 	cand := ecs.ComponentSchema{
@@ -416,43 +435,46 @@ fn (mut c Compiler) component_decl() {
 		for p in c.seen {
 			if p.name == cname {
 				if !ecs.same_layout(p, cand) {
-					c.add_err(nt, .e_component_conflict, fill(msg_component_conflict, 'ad', cname), '')
+					c.add_err(nt, .e_component_conflict, fill1(msg_component_conflict, 'ad', cname), '')
 				}
 				return
 			}
 		}
 		if c.redefine {
-			c.seen << cand
+			grow_push(mut c.seen, ecs.ComponentSchema{
+				...cand
+				fields: fields.clone()
+			})
 		}
 		if old.script && ecs.same_layout(old, cand) {
 			return
 		}
 		if !old.script || !c.redefine {
-			c.add_err(nt, .e_component_conflict, fill(msg_component_conflict, 'ad', cname), '')
+			c.add_err(nt, .e_component_conflict, fill1(msg_component_conflict, 'ad', cname), '')
 		} else if id in c.used {
 			c.add_err(nt, .e_redefine_after_use, msg_redefine_after_use, '')
 		} else {
-			c.ch.redefined << ecs.ComponentSchema{
-				...cand
+			grow_push(mut c.ch.redefined, ecs.ComponentSchema{
+				...own_schema(cand)
 				id: id
-			}
+			})
 		}
 		return
 	}
 	for p in c.ch.components {
 		if p.name == cname {
 			if !ecs.same_layout(p, cand) {
-				c.add_err(nt, .e_component_conflict, fill(msg_component_conflict, 'ad', cname), '')
+				c.add_err(nt, .e_component_conflict, fill1(msg_component_conflict, 'ad', cname), '')
 			}
 			return
 		}
 	}
 	if int(c.reg.count()) + c.ch.components.len >= ecs.max_components {
-		c.add_err(nt, .e_bad_component, fill(msg_bad_component, 'neden', 'bileşen üst sınırı aşıldı: ${ecs.max_components}'),
+		c.add_err(nt, .e_bad_component, fill1(msg_bad_component, 'neden', 'bileşen üst sınırı aşıldı: ${ecs.max_components}'),
 			'')
 		return
 	}
-	c.ch.components << cand
+	grow_push(mut c.ch.components, own_schema(cand))
 }
 
 // '@[' tüketilmiş olarak çağrılır, ']' ile biter. false: sözdizimi hatası (panik modunda).
@@ -479,16 +501,18 @@ fn (mut c Compiler) attributes(mut f ecs.FieldSchema) bool {
 				if !c.expect(.number, 'sayı') {
 					return false
 				}
-				mut v := strconv.atof64(c.lex.text(vt).replace('_', '')) or { math.inf(1) }
+				mut v := parse_num(c.lex.text(vt)) or { math.inf(1) }
 				if math.is_inf(v, 0) || math.is_nan(v) {
-					c.add_err(vt, .e_syntax, fill(msg_bad_number, 'bulunan', c.tok_str(vt)), '')
+					ts := c.tok_str(vt)
+					c.add_err(vt, .e_syntax, fill1(msg_bad_number, 'bulunan', ts), '')
+					unsafe { ts.free() }
 					v = 0
 				}
 				if neg {
 					v = -v
 				}
 				if f.typ != .f32_ && f.typ != .i32_ {
-					c.add_err(kt, .e_bad_component, fill(msg_range_type, 'alan', f.name), '')
+					c.add_err(kt, .e_bad_component, fill1(msg_range_type, 'alan', f.name), '')
 				} else if key == 'min' {
 					f.min = v
 					f.ranged = true
@@ -507,13 +531,14 @@ fn (mut c Compiler) attributes(mut f ecs.FieldSchema) bool {
 				}
 				text := c.lex.text(st)
 				if key == 'unit' {
-					f.unit = text[1..text.len - 1]
+					// Kaynağa bakan görünüm; component_decl sonunda own_schema kopyalar.
+						f.unit = unsafe { tos(text.str + 1, text.len - 2) }
 				} else {
-					f.desc = text[1..text.len - 1]
+					f.desc = unsafe { tos(text.str + 1, text.len - 2) }
 				}
 			}
 			else {
-				c.add_err(kt, .e_bad_component, fill(msg_unknown_attr, 'ad', key), nearest(key,
+				c.add_err(kt, .e_bad_component, fill1(msg_unknown_attr, 'ad', key), nearest(key,
 					['min', 'max', 'unit', 'desc', 'readonly']))
 				// bilinmeyen anahtarın ': değer' kısmını atla; ayrıştırma sağlam kalsın
 				if c.cur.kind == .colon {

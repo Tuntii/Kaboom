@@ -28,7 +28,7 @@ fn (mut c Compiler) expr_bp(min_bp int, can_assign bool) int {
 		c.expr_depth--
 	}
 	if c.expr_depth > max_expr_depth {
-		c.syntax(c.cur, .e_too_deep, fill(msg_expr_too_deep, 'sinir', max_expr_depth.str()))
+		c.syntax(c.cur, .e_too_deep, fill1(msg_expr_too_deep, 'sinir', max_expr_depth.str()))
 		return c.alloc()
 	}
 	mut left := c.prefix()
@@ -99,13 +99,27 @@ fn (mut c Compiler) expr_bp(min_bp int, can_assign bool) int {
 	return left
 }
 
+// Sayı metni ('_' ayırıcılı olabilir); geçici kopya bırakılır.
+fn parse_num(s string) !f64 {
+	if !s.contains('_') {
+		return strconv.atof64(s)
+	}
+	t := s.replace('_', '')
+	defer {
+		unsafe { t.free() }
+	}
+	return strconv.atof64(t)
+}
+
 fn (mut c Compiler) prefix() int {
 	t := c.cur
 	match t.kind {
 		.number {
 			c.advance()
-			x := strconv.atof64(c.lex.text(t).replace('_', '')) or {
-				c.syntax(t, .e_syntax, fill(msg_bad_number, 'bulunan', c.tok_str(t)))
+			x := parse_num(c.lex.text(t)) or {
+				ts := c.tok_str(t)
+				c.syntax(t, .e_syntax, fill1(msg_bad_number, 'bulunan', ts))
+				unsafe { ts.free() }
 				0.0
 			}
 			return c.load_const(val_f64(x), t)
@@ -144,12 +158,19 @@ fn (mut c Compiler) prefix() int {
 			if slot >= 0 {
 				return slot
 			}
-			c.add_err(t, .e_undeclared, fill(msg_undeclared, 'ad', name), nearest(name,
-				c.locals.map(it.name)))
+			mut nr := Near{
+				name: name
+			}
+			for l in c.locals {
+				nr.offer(l.name)
+			}
+			c.add_err(t, .e_undeclared, fill1(msg_undeclared, 'ad', name), nr.result())
 			return c.alloc()
 		}
 		else {
-			c.syntax(t, .e_syntax, fill(msg_expr_expected, 'bulunan', c.tok_str(t)))
+			ts := c.tok_str(t)
+			c.syntax(t, .e_syntax, fill1(msg_expr_expected, 'bulunan', ts))
+			unsafe { ts.free() }
 			return c.alloc()
 		}
 	}
@@ -199,13 +220,18 @@ fn (mut c Compiler) field(obj int, can_assign bool) int {
 			readonly = s.fields[fi].readonly
 			fidx = c.field_ref(cid, fi, s.fields[fi].typ, ft)
 		} else {
-			c.add_err(ft, .e_unknown_field, fill(msg_unknown_field, 'bileşen', s.name, 'alan', fname), nearest(fname,
-				s.fields.map(it.name)))
+			mut nr := Near{
+				name: fname
+			}
+			for f in s.fields {
+				nr.offer(f.name)
+			}
+			c.add_err(ft, .e_unknown_field, fill2(msg_unknown_field, 'bileşen', s.name, 'alan', fname), nr.result())
 		}
 	}
 	if can_assign && c.cur.kind == .eq {
 		if readonly {
-			c.add_err(ft, .e_readonly, fill(msg_readonly, 'bileşen', c.lex.text(ct), 'alan', c.lex.text(ft)), '')
+			c.add_err(ft, .e_readonly, fill2(msg_readonly, 'bileşen', c.lex.text(ct), 'alan', c.lex.text(ft)), '')
 		}
 		c.advance()
 		v := c.expr(0)
@@ -230,8 +256,13 @@ fn (mut c Compiler) call(nt Token) int {
 		}
 	}
 	if id < 0 {
-		c.add_err(nt, .e_unknown_builtin, fill(msg_unknown_builtin, 'ad', name), nearest(name,
-			builtins.map(it.name)))
+		mut nr := Near{
+			name: name
+		}
+		for b in builtins {
+			nr.offer(b.name)
+		}
+		c.add_err(nt, .e_unknown_builtin, fill1(msg_unknown_builtin, 'ad', name), nr.result())
 	}
 	c.advance()
 	base := c.alloc()
@@ -259,7 +290,7 @@ fn (mut c Compiler) call(nt Token) int {
 		return base
 	}
 	if id >= 0 && argc != builtins[id].arity {
-		c.add_err(nt, .e_arity, fill(msg_arity, 'ad', name, 'beklenen', builtins[id].arity.str(), 'verilen', argc.str()), '')
+		c.add_err(nt, .e_arity, fill3(msg_arity, 'ad', name, 'beklenen', builtins[id].arity.str(), 'verilen', argc.str()), '')
 	}
 	c.free_reg = base + 1
 	c.emit_abc(.call_builtin, base, if id < 0 { 0 } else { id }, argc, nt)

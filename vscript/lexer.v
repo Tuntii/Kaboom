@@ -73,8 +73,9 @@ pub fn new_lexer(src string) Lexer {
 	}
 }
 
+// Kaynağa bakan görünüm (kopya yok, sıfır sonlu değil): derleme boyunca geçerlidir. Kalıcı olacak dizeler çağıranda klonlanır.
 pub fn (l &Lexer) text(t Token) string {
-	return l.src[t.start..t.start + t.len]
+	return unsafe { tos(l.src.str + t.start, int(t.len)) }
 }
 
 // Hata tokenının nedeni; mesaj tokenın ilk baytından türetilir (Token'a alan eklemeden).
@@ -88,7 +89,7 @@ pub fn (l &Lexer) error_message(t Token) string {
 		c == `'` { msg_unclosed_string }
 		c == `/` { msg_unclosed_comment }
 		c >= 0x80 { msg_non_ascii }
-		else { fill(msg_bad_char, 'karakter', rune(c).str()) }
+		else { fill1(msg_bad_char, 'karakter', rune(c).str()) }
 	}
 }
 
@@ -205,7 +206,7 @@ pub fn (mut l Lexer) next() Token {
 		for is_ident_part(l.peek(0)) {
 			l.advance()
 		}
-		kind = keyword_kind(l.src[start..l.pos])
+		kind = keyword_kind(unsafe { tos(l.src.str + start, int(l.pos - start)) })
 	} else if is_digit(c) || (c == `.` && is_digit(l.peek(1))) {
 		l.digits()
 		// '1..5': nokta ancak ardından rakam geliyorsa ondalıktır

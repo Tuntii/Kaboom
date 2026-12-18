@@ -1,7 +1,6 @@
 module vscript
 
 import ecs
-import strings
 
 // Yerleşik: listedeki sıra builtin id'sidir (CALL_BUILTIN B). VM ve dil belgesi aynı listeyi kullanır;
 // id kararlıdır, yeni yerleşik yalnız sona eklenir.
@@ -123,9 +122,24 @@ pub:
 }
 
 fn new_compiler(src string, reg &ecs.Registry) Compiler {
+	// Kod, satır ve sütun dizileri buyruk başına birer öğe taşır; tahmin kaynak baytı + pay (aşılırsa dizi büyür).
+	mut ch := Chunk{
+		code:     []u32{cap: src.len + 32}
+		lines:    []u32{cap: src.len + 32}
+		cols:     []u32{cap: src.len + 32}
+		consts:   []Value{cap: src.len / 2 + 8}
+		fields:   []FieldRef{cap: 16}
+		handlers: []Handler{cap: 4}
+	}
 	return Compiler{
-		reg: unsafe { reg } // Compiler yalnız compile süresince yaşar
-		lex: new_lexer(src)
+		reg:    unsafe { reg } // Compiler yalnız compile süresince yaşar
+		lex:    new_lexer(src)
+		ch:     ch
+		errors: []CompileError{cap: max_errors}
+		locals: []Local{cap: 16}
+		loops:  []Loop{cap: 4}
+		used:   []u16{cap: 8}
+		seen:   []ecs.ComponentSchema{cap: 4}
 	}
 }
 
@@ -138,6 +152,9 @@ pub fn compile(name string, src string, reg &ecs.Registry) CompileResult {
 pub fn compile_with(name string, src string, reg &ecs.Registry, opts CompileOpts) CompileResult {
 	mut c := new_compiler(src, reg)
 	c.redefine = opts.redefine
+	defer {
+		c.free_scratch()
+	}
 	c.advance()
 	for c.cur.kind != .eof && c.errors.len < max_errors {
 		if c.cur.kind == .at_ident {
@@ -156,13 +173,94 @@ pub fn compile_with(name string, src string, reg &ecs.Registry, opts CompileOpts
 		c.syntax(c.cur, .e_syntax, msg_empty_script)
 	}
 	if c.errors.len > 0 {
+		c.free_chunk_parts()
 		return CompileResult{
 			errors: c.errors
 		}
 	}
+	unsafe { c.errors.free() }
 	return CompileResult{
 		chunk: c.ch
 	}
+}
+
+// Derleyicinin geçici dizileri (sonuca girmeyenler). seen yalnız kaynağa bakan dizeler taşır: yalnız diziler bırakılır.
+fn (mut c Compiler) free_scratch() {
+	unsafe {
+		c.locals.free()
+		for lp in c.loops {
+			lp.breaks.free()
+			lp.conts.free()
+		}
+		c.loops.free()
+		c.kmap.free()
+		for s in c.seen {
+			s.fields.free()
+		}
+		c.seen.free()
+		c.used.free()
+	}
+}
+
+// Hata yolunda: yarım kalmış chunk'ın tüm V heap'i (sonuç yalnız hata taşır).
+fn (mut c Compiler) free_chunk_parts() {
+	unsafe {
+		for cs in c.ch.components {
+			free_owned_schema(cs)
+		}
+		c.ch.components.free()
+		for cs in c.ch.redefined {
+			free_owned_schema(cs)
+		}
+		c.ch.redefined.free()
+		for h in c.ch.handlers {
+			h.with.free()
+		}
+		c.ch.handlers.free()
+		c.ch.code.free()
+		c.ch.consts.free()
+		c.ch.fields.free()
+		c.ch.lines.free()
+		c.ch.cols.free()
+	}
+}
+
+// Kendi dizelerine sahip bileşen şeması (own_schema çıktısı) tamamen bırakılır.
+fn free_owned_schema(cs ecs.ComponentSchema) {
+	unsafe {
+		cs.name.free()
+		for f in cs.fields {
+			f.name.free()
+			f.unit.free()
+			f.desc.free()
+		}
+		cs.fields.free()
+	}
+}
+
+// Kaynağa bakan dizeleri V heap kopyalarına çevirir: Chunk'a girecek şemalar kaynaktan ve derleyiciden bağımsız olmalı.
+fn own_schema(cs ecs.ComponentSchema) ecs.ComponentSchema {
+	mut fields := []ecs.FieldSchema{cap: cs.fields.len}
+	for f in cs.fields {
+		grow_push(mut fields, ecs.FieldSchema{
+			...f
+			name: f.name.clone()
+			unit: f.unit.clone()
+			desc: f.desc.clone()
+		})
+	}
+	return ecs.ComponentSchema{
+		...cs
+		name:   cs.name.clone()
+		fields: fields
+	}
+}
+
+// -gc none altında dizi büyümesi eski tamponu sızdırır: diziler new_compiler'da kaynak boyutuna göre önceden ayrılır
+// ve bu yol yalnız tahmin aşılırsa çalışır.
+// shortcut: tahmin aşılınca eski tampon sızar (yalnız olağandışı büyük betik); gerekirse elle büyütüp eskiyi bırak.
+fn grow_push[T](mut a []T, v T) {
+	a << v
 }
 
 // ---- token ve hata ----
@@ -190,16 +288,21 @@ fn (c &Compiler) tok_str(t Token) string {
 // Anlam hatası: ayrıştırma sağlam kalır, panik moduna girilmez.
 fn (mut c Compiler) add_err(t Token, code ErrCode, msg string, hint string) {
 	if c.panic_mode || c.errors.len >= max_errors {
+		// Atılan ileti ve ipucu çağıranın V heap dizeleridir (sabitler bırakılmaz).
+		unsafe {
+			msg.free()
+			hint.free()
+		}
 		return
 	}
-	c.errors << CompileError{
+	grow_push(mut c.errors, CompileError{
 		line:    t.line
 		col:     t.col
 		len:     t.len
 		code:    code
 		message: msg
 		hint:    hint
-	}
+	})
 }
 
 // Sözdizimi hatası: deyim sınırına kadar sonraki hatalar susturulur.
@@ -216,7 +319,9 @@ fn (mut c Compiler) expect(k TokKind, what string) bool {
 		c.advance()
 		return true
 	}
-	c.syntax(c.cur, .e_syntax, fill(msg_expect, 'ne', what, 'bulunan', c.tok_str(c.cur)))
+	ts := c.tok_str(c.cur)
+	c.syntax(c.cur, .e_syntax, fill2(msg_expect, 'ne', what, 'bulunan', ts))
+	unsafe { ts.free() }
 	return false
 }
 
@@ -245,25 +350,72 @@ fn (mut c Compiler) sync() {
 	}
 }
 
-fn nearest(name string, cands []string) string {
-	mut best := ''
-	mut bd := 3
-	for s in cands {
-		d := strings.levenshtein_distance(name, s)
-		if d < bd && d < name.len {
-			bd = d
-			best = s
+// Levenshtein mesafesi, yığın dizisiyle (strings.levenshtein_distance her çağrıda V heap dizisi ayırıp sızdırır).
+// 63 bayttan uzun adlar için sınırı aşan büyük bir değer döner (öneri verilmez).
+fn edit_distance(a string, b string) int {
+	if a.len > 63 || b.len > 63 {
+		return 1000
+	}
+	mut row := [64]int{}
+	for j in 0 .. b.len + 1 {
+		row[j] = j
+	}
+	for i in 1 .. a.len + 1 {
+		mut prev := row[0]
+		row[0] = i
+		for j in 1 .. b.len + 1 {
+			tmp := row[j]
+			cost := if a[i - 1] == b[j - 1] { 0 } else { 1 }
+			mut best := prev + cost
+			if row[j] + 1 < best {
+				best = row[j] + 1
+			}
+			if row[j - 1] + 1 < best {
+				best = row[j - 1] + 1
+			}
+			row[j] = best
+			prev = tmp
 		}
 	}
-	return best
+	return row[b.len]
+}
+
+// En yakın aday: öneriler tek tek sunulur (aday dizisi ayrılmaz); sonuç çağıranın V heap kopyasıdır.
+struct Near {
+	name string
+mut:
+	best string
+	bd   int = 3
+}
+
+fn (mut n Near) offer(s string) {
+	d := edit_distance(n.name, s)
+	if d < n.bd && d < n.name.len {
+		n.bd = d
+		n.best = s
+	}
+}
+
+fn (n &Near) result() string {
+	return n.best.clone()
+}
+
+fn nearest(name string, cands []string) string {
+	mut n := Near{
+		name: name
+	}
+	for s in cands {
+		n.offer(s)
+	}
+	return n.result()
 }
 
 // ---- emit, kayıtçı, tablolar ----
 
 fn (mut c Compiler) emit(i u32, t Token) int {
-	c.ch.code << i
-	c.ch.lines << t.line
-	c.ch.cols << t.col
+	grow_push(mut c.ch.code, i)
+	grow_push(mut c.ch.lines, t.line)
+	grow_push(mut c.ch.cols, t.col)
 	return c.ch.code.len - 1
 }
 
@@ -334,7 +486,7 @@ fn (mut c Compiler) const_idx(v Value, t Token) int {
 		return 0
 	}
 	c.kmap[u64(v)] = c.ch.consts.len
-	c.ch.consts << v
+	grow_push(mut c.ch.consts, v)
 	return c.ch.consts.len - 1
 }
 
@@ -356,11 +508,11 @@ fn (mut c Compiler) field_ref(comp u16, field u16, typ ecs.FieldType, t Token) i
 		c.add_err(t, .e_too_many_fields, msg_too_many_fields, '')
 		return 0
 	}
-	c.ch.fields << FieldRef{
+	grow_push(mut c.ch.fields, FieldRef{
 		comp:  comp
 		field: field
 		typ:   typ
-	}
+	})
 	return c.ch.fields.len - 1
 }
 
@@ -369,7 +521,7 @@ fn (mut c Compiler) find_comp(t Token) ?u16 {
 	name := c.lex.text(t)
 	if id := c.reg.find(name) {
 		if c.redefine && id !in c.used {
-			c.used << id
+			grow_push(mut c.used, id)
 		}
 		return id
 	}
@@ -378,16 +530,18 @@ fn (mut c Compiler) find_comp(t Token) ?u16 {
 			return c.reg.count() + u16(i)
 		}
 	}
-	mut names := []string{}
+	mut nr := Near{
+		name: name
+	}
 	for i in 0 .. int(c.reg.count()) {
 		if s := c.reg.component(u16(i)) {
-			names << s.name
+			nr.offer(s.name)
 		}
 	}
 	for s in c.ch.components {
-		names << s.name
+		nr.offer(s.name)
 	}
-	c.add_err(t, .e_unknown_component, fill(msg_unknown_component, 'ad', name), nearest(name, names))
+	c.add_err(t, .e_unknown_component, fill1(msg_unknown_component, 'ad', name), nr.result())
 	return none
 }
 
@@ -416,7 +570,7 @@ fn (c &Compiler) find_local(name string) int {
 fn (mut c Compiler) check_shadow(t Token) {
 	name := c.lex.text(t)
 	if c.find_local(name) >= 0 {
-		c.add_err(t, .e_shadow, fill(msg_shadow, 'ad', name), '')
+		c.add_err(t, .e_shadow, fill1(msg_shadow, 'ad', name), '')
 	}
 }
 
