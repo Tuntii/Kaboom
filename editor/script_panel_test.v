@@ -336,6 +336,8 @@ fn test_many_scripts_rows_scroll_and_click() {
 	sp_idle(mut c, mut e, mut srv, 3, 0)
 	assert e.script_selected() == 'bad'
 	assert e.script_error_text(0) != '', 'hata alanı satır sayısından bağımsız görünür'
+	errs_r := c.last_rect('script_errs') or { panic('hata alanı yok') }
+	assert errs_r.h >= 2 * atl.line_height(.caption), 'hata alanı en az iki satır: ${errs_r.h}'
 	panel_top := (e.script_load_rect() or { panic('yükle yok') }).y
 	panel_bottom := panel_top + e.sp.h
 	first := e.script_row_rect('bad') or { panic('satır yok') }

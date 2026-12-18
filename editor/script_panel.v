@@ -645,10 +645,10 @@ fn (mut e Editor) script_panel(mut c ui.Context, mut srv protocol.Server) {
 	}
 	// Hata satırları için kalan genişlik (önceki kare): hata kutusu eksi yan dolgular.
 	room := (c.prev_rect(c.id('script_rows')) or { ui.Rect{ w: f32(1e9) } }).w - 2 * ui.space_3
-	// Betik satırları kendi kutusunda: sığmazsa kaydırılır, hata alanına en az başlık + bir satır + alt bilgi kalır.
+	// Betik satırları kendi kutusunda: sığmazsa kaydırılır, hata alanına en az başlık + bir satır + alt bilgi ve iç boşluk (sp_lines'ın pad_v'si) kalır.
 	lh := c.atlas().line_height(.caption)
 	has_errs := e.sp.ce_n > 0 || e.script_runtime_count() > 0
-	rows_cap := e.sp.h - ui.row_h - (if has_errs { 3 * lh + 2 * ui.space_1 } else { f32(0) })
+	rows_cap := e.sp.h - ui.row_h - (if has_errs { 3 * lh + 2 * ui.space_1 + ui.space_2 + 1 } else { f32(0) })
 	rows_h := f32(e.sp.n) * ui.row_h
 	rows_over := rows_h > rows_cap
 	c.open('script_rows', ui.Box{
