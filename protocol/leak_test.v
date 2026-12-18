@@ -469,3 +469,38 @@ fn test_script_reload_dependent_failure_does_not_grow_live_heap() {
 	}
 	leak_growth_check('bagimli betik reddi', before)
 }
+
+// Çalışırken yoklama: her tick'te hata veren betik, 100 script.errors yoklaması canlı tahsisi büyütmez.
+fn test_script_errors_polling_does_not_grow_live_heap() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		return
+	}
+	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	defer {
+		s.close()
+	}
+	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"spin","source":"@event on_tick(e) with Body {\n for true {\n }\n}\n"}}') or {
+		panic('yanıt yok')
+	}
+	_ = s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Body":{}}}}') or {
+		panic('yanıt yok')
+	}
+	step_line := '{"jsonrpc":"2.0","id":3,"method":"sim.step","params":{"n":1}}'
+	poll_line := '{"jsonrpc":"2.0","id":4,"method":"script.errors","params":{"since_tick":0}}'
+	for _ in 0 .. 20 {
+		_ = s.handle(step_line) or { panic('yanıt yok') }
+		r := s.handle(poll_line) or { panic('yanıt yok') }
+		assert r.contains('E_FUEL'), r
+	}
+	before := memory.heap_live_count()
+	for _ in 0 .. 100 {
+		_ = s.handle(step_line) or { panic('yanıt yok') }
+		r := s.handle(poll_line) or { panic('yanıt yok') }
+		assert r.contains('E_FUEL'), r
+	}
+	growth := memory.heap_live_count() - before
+	assert growth <= 16, 'script.errors yoklaması canlı tahsis artışı: ${growth}'
+}

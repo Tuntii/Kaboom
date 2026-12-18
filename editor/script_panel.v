@@ -11,6 +11,7 @@ import ui
 const sp_max_rows = 24 // shortcut: en çok 24 betik satırı çizilir; fazlası listede görünmez, upgrade: gerekirse büyütülür.
 const sp_err_slots = 8
 const sp_poll_ms = f64(500)
+const sp_tip_cap = 320
 const sp_h_min = f32(96)
 const sp_h_max = f32(420)
 const sp_dot = f32(8)
@@ -21,10 +22,10 @@ const sp_gone = u8(2)
 // Çalışma hatası halkasında bir kayıt (script.errors yanıtından kopyalanır).
 struct RtErr {
 mut:
-	script     [status_cap]u8
-	script_len int
-	text       [status_cap]u8
-	len        int
+	text [status_cap]u8
+	len  int
+	a    int // konum metninin sonu
+	b    int // hata kodunun sonu (kod [a+1, b), ileti [b+1, len))
 }
 
 struct ScriptPanel {
@@ -43,6 +44,8 @@ mut:
 	remove_r [sp_max_rows]ui.Rect
 	load_r   ui.Rect
 	sel      [status_cap]u8
+	more     [status_cap]u8 // "+N satır daha" metni
+	more_n   int
 	sel_len  int
 	// Seçili betiğin derleme hataları.
 	ce_sig  u64
@@ -50,12 +53,18 @@ mut:
 	ce_more int
 	ce_text [sp_err_slots][status_cap]u8
 	ce_len  [sp_err_slots]int
+	ce_a    [sp_err_slots]int
+	ce_b    [sp_err_slots]int
+	ce_tip  [sp_err_slots][sp_tip_cap]u8 // ipucu: tam ileti — kod açıklaması
+	tip_len [sp_err_slots]int
 	ce_doc  [sp_err_slots]int // doc_codes indeksi; -1: açıklama yok
 	// schema.script hata açıklamaları: ilk hatada bir kez alınır.
 	docs_loaded bool
 	doc_codes   []string
 	doc_descs   []string
 	// Çalışma hataları: 8'lik halka (en eskisi head), 500 ms'de bir script.errors.
+	rt_sel     [status_cap]u8 // halkanın ait olduğu betik (seçim değişince sıfırlanır)
+	rt_sel_len int
 	rt        [sp_err_slots]RtErr
 	rt_head   int
 	rt_n      int
@@ -118,6 +127,15 @@ fn (mut e Editor) sp_sync(srv &protocol.Server) {
 	if !found {
 		e.sp.sel_len = if e.sp.n > 0 { put_str(mut e.sp.sel, 0, e.sp_name(0)) } else { 0 }
 	}
+	// Çalışma hatası halkası yalnız seçili betiğindir: seçim değişince sıfırlanır ve sunucu halkasından baştan okunur.
+	if e.sp_sel() != unsafe { tos(&e.sp.rt_sel[0], e.sp.rt_sel_len) } {
+		e.sp.rt_sel_len = put_str(mut e.sp.rt_sel, 0, e.sp_sel())
+		e.sp.rt_n = 0
+		e.sp.rt_head = 0
+		e.sp.last_tick = 0
+		e.sp.seen = 0
+		e.sp.polled = false
+	}
 }
 
 // script.errors yoklaması: 500 ms'de en çok bir kez, betik varken ve tick değişmişken. since_tick dahil olduğundan son tick'in
@@ -133,7 +151,7 @@ fn (mut e Editor) sp_poll(mut srv protocol.Server) {
 	e.sp.polled = true
 	e.sp.poll_ms = e.now_ms
 	e.sp.poll_tick = srv.tick()
-	// Dünya sıfırlandı (tick geriye gitti): imleç ve halka başa döner.
+	// shortcut: sıfırlama yalnız yoklama anında ve tick geriye gitmişse algılanır; sim.reset sonrası tick, eski tick'e erişene dek halka bayat kalabilir. upgrade: world_generation izlenir.
 	if srv.tick() < e.sp.last_tick {
 		e.sp.last_tick = 0
 		e.sp.seen = 0
@@ -171,15 +189,18 @@ fn (mut e Editor) sp_poll(mut srv protocol.Server) {
 			continue
 		}
 		script := if s := it.get('script') { s.str() } else { '' }
+		if script != e.sp_sel() {
+			continue
+		}
 		code := if c := it.get('code') { c.str() } else { '' }
 		msg := if m := it.get('message') { m.str() } else { '' }
 		line := if l := it.get('line') { int(l.f64()) } else { 0 }
 		col := if c := it.get('col') { int(c.f64()) } else { 0 }
-		e.sp_rt_push(script, tick, line, col, code, msg)
+		e.sp_rt_push(tick, line, col, code, msg)
 	}
 }
 
-fn (mut e Editor) sp_rt_push(script string, tick u64, line int, col int, code string, msg string) {
+fn (mut e Editor) sp_rt_push(tick u64, line int, col int, code string, msg string) {
 	mut slot := (e.sp.rt_head + e.sp.rt_n) % sp_err_slots
 	if e.sp.rt_n == sp_err_slots {
 		slot = e.sp.rt_head
@@ -187,35 +208,27 @@ fn (mut e Editor) sp_rt_push(script string, tick u64, line int, col int, code st
 	} else {
 		e.sp.rt_n++
 	}
-	e.sp.rt[slot].script_len = put_str(mut e.sp.rt[slot].script, 0, script)
 	mut n := put_str(mut e.sp.rt[slot].text, 0, 't')
 	n = put_uint(mut e.sp.rt[slot].text, n, tick)
 	n = put_str(mut e.sp.rt[slot].text, n, ' ')
 	n = put_uint(mut e.sp.rt[slot].text, n, u64(line))
 	n = put_str(mut e.sp.rt[slot].text, n, ':')
 	n = put_uint(mut e.sp.rt[slot].text, n, u64(col))
+	e.sp.rt[slot].a = n
 	n = put_str(mut e.sp.rt[slot].text, n, ' ')
 	n = put_str(mut e.sp.rt[slot].text, n, code)
+	e.sp.rt[slot].b = n
 	n = put_str(mut e.sp.rt[slot].text, n, ' ')
 	n = put_str(mut e.sp.rt[slot].text, n, msg)
 	e.sp.rt[slot].len = n
 }
 
-// k. en yeni, seçili betiğe ait çalışma hatasının halka slotu; yoksa -1.
+// k. en yeni çalışma hatasının halka slotu (halka yalnız seçili betiğindir); yoksa -1.
 fn (e &Editor) sp_rt_nth(k int) int {
-	mut seen := 0
-	for j in 0 .. e.sp.rt_n {
-		slot := (e.sp.rt_head + e.sp.rt_n - 1 - j) % sp_err_slots
-		s := unsafe { tos(&e.sp.rt[slot].script[0], e.sp.rt[slot].script_len) }
-		if s != e.sp_sel() {
-			continue
-		}
-		if seen == k {
-			return slot
-		}
-		seen++
+	if k < 0 || k >= e.sp.rt_n {
+		return -1
 	}
-	return -1
+	return (e.sp.rt_head + e.sp.rt_n - 1 - k) % sp_err_slots
 }
 
 // schema.script'in error_codes tablosu (kod → açıklama): ilk derleme hatasında bir kez; yanıt arenada, dizeler kopyalanır.
@@ -283,16 +296,42 @@ fn (mut e Editor) sp_ce_sync(mut srv protocol.Server) {
 		n = put_uint(mut e.sp.ce_text[i], n, u64(er.line))
 		n = put_str(mut e.sp.ce_text[i], n, ':')
 		n = put_uint(mut e.sp.ce_text[i], n, u64(er.col))
+		e.sp.ce_a[i] = n
 		n = put_str(mut e.sp.ce_text[i], n, ' ')
 		// name() her çağrıda yeni dize ayırır: kopyalandıktan sonra bırakılır.
 		code := er.code.name()
 		n = put_str(mut e.sp.ce_text[i], n, code)
 		e.sp.ce_doc[i] = e.sp_doc_index(code)
 		unsafe { code.free() }
+		e.sp.ce_b[i] = n
 		n = put_str(mut e.sp.ce_text[i], n, ' ')
 		n = put_str(mut e.sp.ce_text[i], n, er.message)
 		e.sp.ce_len[i] = n
+		// İpucu: tam ileti, varsa kod açıklaması.
+		mut t := put_tip(mut e.sp.ce_tip[i], 0, er.message)
+		if e.sp.ce_doc[i] >= 0 {
+			t = put_tip(mut e.sp.ce_tip[i], t, ' — ')
+			t = put_tip(mut e.sp.ce_tip[i], t, e.sp.doc_descs[e.sp.ce_doc[i]])
+		}
+		e.sp.tip_len[i] = t
 	}
+}
+
+// put_str'in ipucu tamponu (sp_tip_cap) için biçimi: sığmayan bayt kesilir, kesim UTF-8 sınırına çekilir.
+fn put_tip(mut out [sp_tip_cap]u8, at int, s string) int {
+	mut take := s.len
+	if at + take > sp_tip_cap {
+		take = sp_tip_cap - at
+	}
+	for take > 0 && take < s.len && (s[take] & 0xC0) == 0x80 {
+		take--
+	}
+	mut n := at
+	for i in 0 .. take {
+		out[n] = s[i]
+		n++
+	}
+	return n
 }
 
 // Test ve tanı kancaları: son karede çizilen dikdörtgenler (bir kare geriden).
@@ -366,6 +405,14 @@ pub fn (e &Editor) script_error_hint(i int) string {
 		return ''
 	}
 	return e.sp.doc_descs[e.sp.ce_doc[i]]
+}
+
+// i. derleme hatasının ipucu metni (tam ileti — kod açıklaması); yoksa boş.
+pub fn (e &Editor) script_error_tip(i int) string {
+	if i < 0 || i >= e.sp.ce_n {
+		return ''
+	}
+	return unsafe { tos(&e.sp.ce_tip[i][0], e.sp.tip_len[i]) }
 }
 
 // Seçili betiğin k. en yeni çalışma hatası satırı; yoksa boş.
@@ -529,15 +576,21 @@ fn (mut e Editor) sp_row(mut c ui.Context, mut srv protocol.Server, i int) {
 		bg:     match state {
 			sp_bad { ui.danger }
 			sp_gone { ui.warning }
-			else { ui.axis_y }
+			else { ui.success }
 		}
 	})
 	c.close()
 	c.text_trunc(name, .body, ui.text_primary, name_room)
 	c.spacer()
+	c.open('count', ui.Box{
+		width:  ui.fit()
+		height: ui.fit()
+	})
 	c.text(cnt, .caption, if state == sp_gone { ui.warning } else { ui.text_muted })
+	c.close()
+	c.tooltip(if state == sp_gone { 'dosya bulunamadı; betik yüklü kalır' } else { 'işleyici sayısı' })
 	reload, rr := e.sp_icon_btn(mut c, 'reload', .refresh, 'Yeniden yükle')
-	remove, dr := e.sp_icon_btn(mut c, 'remove', .trash, 'Kaldır')
+	remove, dr := e.sp_icon_btn(mut c, 'remove', .trash, 'Kaldır (geri alınamaz)')
 	c.close()
 	e.sp.row_r[i] = c.prev_rect(rid) or { ui.Rect{} }
 	e.sp.reload_r[i] = rr
@@ -588,14 +641,13 @@ fn (mut e Editor) script_panel(mut c ui.Context, mut srv protocol.Server) {
 		c.close()
 		return
 	}
-	// Hata satırları için kalan genişlik (önceki kare): gövde eksi yan dolgular.
-	room := (c.prev_rect(c.id('script_body')) or { ui.Rect{ w: f32(1e9) } }).w - 2 * ui.space_3
-	c.open('script_body', ui.Box{
-		dir:      .column
-		width:    ui.grow()
-		height:   ui.grow()
-		clip:     true
-		scroll_y: true
+	// Hata satırları için kalan genişlik (önceki kare): hata kutusu eksi yan dolgular.
+	room := (c.prev_rect(c.id('script_errs')) or { ui.Rect{ w: f32(1e9) } }).w - 2 * ui.space_3
+	// Betik satırları kaydırmanın dışında; hata alanı kendi kırpılmış kaydırma kutusunda.
+	c.open('script_rows', ui.Box{
+		dir:    .column
+		width:  ui.grow()
+		height: ui.fit()
 	})
 	if e.sp.n == 0 {
 		c.open('script_none', ui.Box{
@@ -609,53 +661,137 @@ fn (mut e Editor) script_panel(mut c ui.Context, mut srv protocol.Server) {
 	for i in 0 .. e.sp.n {
 		e.sp_row(mut c, mut srv, i)
 	}
-	e.sp_lines(mut c, room)
 	c.close()
+	e.sp_lines(mut c, room)
 	c.close()
 }
 
-// Seçili betiğin hata satırları: derleme hataları (ipucu: hata kodu açıklaması), sonra çalışma hataları (en yeni üstte).
+fn (e &Editor) sp_sel_index() int {
+	for i in 0 .. e.sp.n {
+		if e.sp_name(i) == e.sp_sel() {
+			return i
+		}
+	}
+	return -1
+}
+
+// Reddedilmiş yeniden yükleme: derleme hataları var ama betik hâlâ işleyicilerle (önceki sürüm) çalışıyor.
+fn (e &Editor) sp_rejected() bool {
+	i := e.sp_sel_index()
+	return i >= 0 && e.sp.ce_n > 0 && e.sp.handlers[i] > 0
+}
+
+// Hata satırı: konum (ikincil renk), kod (vurgu rengi), ileti (ikincil, kısaltılır). seg: konum sonu a, kod sonu b.
+fn (mut e Editor) sp_err_row(mut c ui.Context, text string, a int, b int, accent ui.Color, room f32) {
+	// Dilim değil görünüm: text[..a] her karede yeni dize ayırırdı.
+	loc := unsafe { tos(text.str, a) }
+	code := unsafe { tos(text.str + a + 1, b - a - 1) }
+	msg := unsafe { tos(text.str + b + 1, text.len - b - 1) }
+	c.open('erow', ui.Box{
+		dir:         .row
+		width:       ui.grow()
+		height:      ui.fit()
+		gap:         ui.space_1
+		align_cross: .center
+	})
+	c.text(loc, .caption, ui.text_secondary)
+	c.text(code, .caption, accent)
+	left := room - c.atlas().measure(loc, .caption) - c.atlas().measure(code, .caption) - 2 * ui.space_1
+	c.text_trunc(msg, .caption, ui.text_secondary, if left > 24 { left } else { 24 })
+	c.close()
+}
+
+// Seçili betiğin hata alanı: "Derleme hataları" (ipucu: tam ileti — kod açıklaması), reddedilmiş yeniden yükleme notu,
+// "Çalışma hataları" (en yeni üstte). Sığmayan satırlar kaydırılır; altta "+N satır daha" yazar.
 fn (mut e Editor) sp_lines(mut c ui.Context, room f32) {
 	rt_n := e.script_runtime_count()
 	if e.sp.ce_n == 0 && rt_n == 0 {
 		return
 	}
-	c.open('script_errs', ui.Box{
-		dir:     .column
-		width:   ui.grow()
-		height:  ui.fit()
-		padding: ui.pad_xy(ui.space_3, ui.space_1)
-		gap:     2
-	})
-	for i in 0 .. e.sp.ce_n {
-		c.push_id(i)
-		c.open('cerr', ui.Box{
-			width:  ui.grow()
-			height: ui.fit()
-		})
-		c.text_trunc(e.script_error_text(i), .caption, ui.danger, room)
-		c.close()
-		hint := e.script_error_hint(i)
-		if hint.len > 0 {
-			c.tooltip(hint)
+	rejected := e.sp_rejected()
+	mut total := 0
+	if e.sp.ce_n > 0 {
+		total += 1 + e.sp.ce_n
+		if e.sp.ce_more > 0 {
+			total++
 		}
-		c.pop_id()
+		if rejected {
+			total++
+		}
 	}
-	if e.sp.ce_more > 0 {
-		c.text('+ daha fazla hata', .caption, ui.text_muted)
+	if rt_n > 0 {
+		total += 1 + rt_n
+	}
+	// Kaç satır sığar: panel yüksekliği eksi başlık ve betik satırları (kareden bağımsız hesap, titreşmez). Sığmazsa kutu
+	// tam satır sayısına sabitlenir (yarım satır kesilmez) ve altına "+N satır daha" eklenir.
+	lh := c.atlas().line_height(.caption)
+	pad_v := ui.space_1 + ui.space_2
+	avail := e.sp.h - ui.row_h - f32(e.sp.n) * ui.row_h
+	over := f32(total) * lh + pad_v > avail
+	mut vis := total
+	if over {
+		vis = int((avail - lh - ui.space_1 - pad_v) / lh)
+		if vis < 1 {
+			vis = 1
+		}
+	}
+	hidden := total - vis
+	c.open('script_errs', ui.Box{
+		dir:      .column
+		width:    ui.grow()
+		height:   if over { ui.fixed(f32(vis) * lh + ui.space_1) } else { ui.fit() }
+		padding:  ui.Pad{
+			l: ui.space_3
+			t: ui.space_1
+			r: ui.space_3
+			b: if over { f32(0) } else { ui.space_2 }
+		}
+		clip:     true
+		scroll_y: true
+	})
+	if e.sp.ce_n > 0 {
+		c.text('Derleme hataları', .caption, ui.text_muted)
+		for i in 0 .. e.sp.ce_n {
+			c.push_id(i)
+			text := e.script_error_text(i)
+			e.sp_err_row(mut c, text, e.sp.ce_a[i], e.sp.ce_b[i], ui.danger, room)
+			tip := e.script_error_tip(i)
+			if tip.len > 0 {
+				c.tooltip(tip)
+			}
+			c.pop_id()
+		}
+		if e.sp.ce_more > 0 {
+			c.text('+ daha fazla hata', .caption, ui.text_muted)
+		}
+		if rejected {
+			c.text_trunc('Yeniden yükleme reddedildi; önceki sürüm çalışıyor', .caption, ui.text_muted, room)
+		}
 	}
 	if rt_n > 0 {
 		c.text('Çalışma hataları', .caption, ui.text_muted)
-	}
-	for k in 0 .. rt_n {
-		c.push_id(100 + k)
-		c.open('rerr', ui.Box{
-			width:  ui.grow()
-			height: ui.fit()
-		})
-		c.text_trunc(e.script_runtime_text(k), .caption, ui.warning, room)
-		c.close()
-		c.pop_id()
+		for k in 0 .. rt_n {
+			c.push_id(100 + k)
+			slot := e.sp_rt_nth(k)
+			text := unsafe { tos(&e.sp.rt[slot].text[0], e.sp.rt[slot].len) }
+			e.sp_err_row(mut c, text, e.sp.rt[slot].a, e.sp.rt[slot].b, ui.warning, room)
+			c.pop_id()
+		}
 	}
 	c.close()
+	if over {
+		c.open('script_more', ui.Box{
+			width:   ui.grow()
+			height:  ui.fit()
+			padding: ui.Pad{
+				l: ui.space_3
+				b: ui.space_1
+			}
+		})
+		mut n := put_uint(mut e.sp.more, 0, u64(hidden))
+		n = put_str(mut e.sp.more, n, ' satır daha (kaydır)')
+		e.sp.more_n = n
+		c.text(unsafe { tos(&e.sp.more[0], e.sp.more_n) }, .caption, ui.text_muted)
+		c.close()
+	}
 }

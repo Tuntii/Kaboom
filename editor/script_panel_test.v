@@ -274,3 +274,39 @@ fn test_layout_gen_resets_inspector_errors() {
 	sp_idle(mut c, mut e, mut srv, 2, 200)
 	assert e.ins.errs[0].used
 }
+
+// Çalışma hatası halkası betik başınadır: gürültücü betik seçili olmayanın hatasını silmez.
+fn test_runtime_errors_per_selected_script() {
+	mut srv := sp_server()
+	pa := sp_path('noisy')
+	pb := sp_path('quiet')
+	defer {
+		srv.close()
+		os.rm(pa) or {}
+		os.rm(pb) or {}
+	}
+	sp_put(pa, sp_spin)
+	sp_put(pb, '@event on_tick(e) with Sprite {\n for true {\n }\n}\n')
+	sp_load(mut srv, 'noisy', pa)
+	sp_rpc(mut srv, 'entity.spawn', '{"components":{"Body":{}}}')
+	sp_rpc(mut srv, 'sim.step', '{"n":12}')
+	sp_load(mut srv, 'quiet', pb)
+	sp_rpc(mut srv, 'entity.spawn', '{"components":{"Sprite":{"size":1}}}')
+	sp_rpc(mut srv, 'sim.step', '{"n":1}')
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	assert e.script_selected() == 'noisy'
+	assert e.script_runtime_count() == 8
+	// quiet seçilir: tek hatası, gürültücünün 13 hatasına rağmen görünür.
+	sp_click(mut c, mut e, mut srv, e.script_row_rect('quiet') or { panic('satır yok') })
+	sp_idle(mut c, mut e, mut srv, 2, 100)
+	assert e.script_selected() == 'quiet'
+	assert e.script_runtime_count() == 1, '${e.script_runtime_count()}'
+	assert e.script_runtime_text(0).contains('E_FUEL')
+	// Geri dönüş: noisy yeniden dolar.
+	sp_click(mut c, mut e, mut srv, e.script_row_rect('noisy') or { panic('satır yok') })
+	sp_idle(mut c, mut e, mut srv, 2, 200)
+	assert e.script_runtime_count() == 8
+}

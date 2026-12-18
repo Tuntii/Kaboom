@@ -260,7 +260,7 @@ fn test_idle_frames_zero_alloc_with_script_component() {
 	assert memory.heap_alloc_count() - before == 0
 }
 
-// İki betik (biri derleme hatalı, biri çalışma hatası veren) yüklüyken boşta kareler (500 ms'lik yoklamalar dahil) tahsis etmez.
+// İki betik (biri derleme hatalı, biri çalışma hatası veren) yüklüyken boşta kareler (derleme hatası satırları ve ipuçları çizilirken) tahsis etmez.
 fn test_idle_frames_zero_alloc_with_scripts() {
 	if !memory.heap_tracking_enabled() {
 		eprintln('atlandi: -d track_heap ile calistir')
@@ -303,10 +303,23 @@ fn test_idle_frames_zero_alloc_with_scripts() {
 		c.end()
 	}
 	assert e.script_count() == 2
-	assert e.script_error_text(0) != '' || e.script_selected() == 'spin', 'hata satırı ya da seçili betik'
+	// Derleme hatalı betik seçilir: hata satırları ve ipuçları da çizilir.
+	r := e.script_row_rect('good') or { panic('satır yok') }
+	for inp in [ui.Input{ mouse_x: r.x + r.w / 2, mouse_y: r.y + r.h / 2 }, press_input(r.x + r.w / 2, r.y + r.h / 2), release_input(r.x + r.w / 2, r.y + r.h / 2)] {
+		c.begin(inp, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	for k in 0 .. 4 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(100 + k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert e.script_selected() == 'good'
+	assert e.script_error_text(0) != '', 'seçili betiğin derleme hatası görünür'
 	before := memory.heap_alloc_count()
-	// 200 kare * 16 ms = 3,2 sn: altı yoklama.
-	for k in 10 .. 210 {
+	// 200 kare * 16 ms = 3,2 sn; tick değişmediği için yoklama yok (yoklamanın sızıntısı protocol/leak_test.v'de ölçülür).
+	for k in 200 .. 400 {
 		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
 		e.frame(mut c, mut srv)
 		c.end()

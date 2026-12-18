@@ -294,7 +294,8 @@ pub fn (s &Sim) script_chunk(name string) ?vscript.Chunk {
 
 // tick >= since_tick olan halka kayıtları, eskiden yeniye. Kopyalar; tick dışında çağrılır.
 pub fn (s &Sim) runtime_errors(since_tick u64) []ScriptError {
-	mut out := []ScriptError{}
+	// Tam kapasite: büyüyen dizi -gc none altında her adımda bir tamponu sızdırırdı.
+	mut out := []ScriptError{cap: int(s.rt.ring_len)}
 	for i in 0 .. s.rt.ring_len {
 		r := unsafe { s.rt.ring[(s.rt.ring_head + i) % s.rt.ring_cap] }
 		if r.tick >= since_tick {

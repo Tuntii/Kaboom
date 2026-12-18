@@ -285,6 +285,9 @@ fn (mut e Editor) file_bar(mut c ui.Context, mut srv protocol.Server) {
 			c.focus_label('Yol')
 			e.focus_next = false
 		}
+		if e.file_field == .script_load {
+			c.text('Betik yolu (.vs)', .caption, ui.text_muted)
+		}
 		enter := c.text_field('Yol', mut e.field, field_w)
 		if enter {
 			e.field_commit(mut srv)

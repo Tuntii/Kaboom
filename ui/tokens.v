@@ -73,6 +73,7 @@ pub const accent_text = Color(0xFFFFFFFF)
 pub const selection_bg = Color(0x3D6FD62E)
 pub const danger = Color(0xE5484DFF)
 pub const warning = Color(0xF5A524FF)
+pub const success = Color(0x4CB782FF)
 
 // Gizmo eksen renkleri: düşük doygunluk, taşıma tutamaçlarını seçim vurgusundan ayırır.
 pub const axis_x = Color(0xC9736EFF)
