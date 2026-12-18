@@ -259,3 +259,57 @@ fn test_idle_frames_zero_alloc_with_script_component() {
 	}
 	assert memory.heap_alloc_count() - before == 0
 }
+
+// İki betik (biri derleme hatalı, biri çalışma hatası veren) yüklüyken boşta kareler (500 ms'lik yoklamalar dahil) tahsis etmez.
+fn test_idle_frames_zero_alloc_with_scripts() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap ile calistir')
+		return
+	}
+	mut srv := protocol.Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	pa := os.join_path(os.temp_dir(), 'vcore_alloc_a_${os.getpid()}.vs').replace('\\', '/')
+	pb := os.join_path(os.temp_dir(), 'vcore_alloc_b_${os.getpid()}.vs').replace('\\', '/')
+	defer {
+		srv.close()
+		os.rm(pa) or {}
+		os.rm(pb) or {}
+	}
+	os.write_file(pa, '@event on_tick(e) with Body {\n for true {\n }\n}\n') or { panic(err) }
+	os.write_file(pb, '@event on_tick(e) with Body, Sprite {\n e.Sprite.g = 0.5\n}\n') or { panic(err) }
+	srv.handle('{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"spin","path":"${pa}"}}') or {
+		panic('yanit yok')
+	}
+	srv.handle('{"jsonrpc":"2.0","id":2,"method":"script.load","params":{"name":"good","path":"${pb}"}}') or {
+		panic('yanit yok')
+	}
+	// Derleme hatası: ikinci betiği bozup yeniden yükle (önceki sürüm kalır, hata görünür).
+	os.write_file(pb, '@event on_tick(e) with Body, Sprit {\n e.Sprite.g = 0.5\n}\n') or { panic(err) }
+	srv.handle('{"jsonrpc":"2.0","id":3,"method":"script.reload","params":{"name":"good"}}') or {
+		panic('yanit yok')
+	}
+	srv.handle('{"jsonrpc":"2.0","id":4,"method":"entity.spawn","params":{"components":{"Body":{},"Sprite":{"size":1}}}}') or {
+		panic('yanit yok')
+	}
+	srv.handle('{"jsonrpc":"2.0","id":5,"method":"sim.step","params":{"n":3}}') or { panic('yanit yok') }
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	// İlk kareler: betik listesi, hata metinleri, schema.script açıklamaları ve ilk yoklama ısınır.
+	for k in 0 .. 10 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert e.script_count() == 2
+	assert e.script_error_text(0) != '' || e.script_selected() == 'spin', 'hata satırı ya da seçili betik'
+	before := memory.heap_alloc_count()
+	// 200 kare * 16 ms = 3,2 sn: altı yoklama.
+	for k in 10 .. 210 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert memory.heap_alloc_count() - before == 0
+}

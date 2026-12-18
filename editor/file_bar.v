@@ -14,6 +14,7 @@ enum FileField {
 	idle
 	save
 	open
+	script_load // Betikler bölümü: Enter = script.load {name: dosya adı, path}
 }
 
 // Kaydedilmemiş değişiklik şeridinin bekleyen eylemi: aç (target'a) ya da pencereyi kapat.
@@ -118,7 +119,7 @@ fn (mut e Editor) close_drag(mut srv protocol.Server) {
 // Yol alanını açar; odak bir sonraki karede alana verilir.
 fn (mut e Editor) show_field(mode FileField) {
 	e.file_field = mode
-	e.field.set(e.path.str())
+	e.field.set(if mode == .script_load { '' } else { e.path.str() })
 	e.focus_next = true
 }
 
@@ -167,6 +168,10 @@ fn (mut e Editor) field_commit(mut srv protocol.Server) {
 	p := e.field.str()
 	if p == '' {
 		e.flash_error('yol boş', '')
+		return
+	}
+	if e.file_field == .script_load {
+		e.script_load_commit(mut srv, p)
 		return
 	}
 	if e.file_field == .save {

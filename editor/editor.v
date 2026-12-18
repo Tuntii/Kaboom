@@ -34,6 +34,7 @@ mut:
 	sv         SceneState
 	hier       Hierarchy
 	ins        Inspector
+	sp         ScriptPanel
 	path       ui.TextBuf
 	started    bool
 	timed      bool
@@ -201,6 +202,7 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 	}
 	e.measure(c.input().time_ms)
 	e.now_ms = c.input().time_ms
+	e.sp_frame(mut srv)
 	// Araç çubuğu (geri al/yinele, dosya alanı) gövdeden önce: geri alma seçimi, ölü seçim düşmeden remap eder.
 	e.toolbar(mut c, mut srv)
 	e.file_shortcuts(mut c, mut srv)
@@ -346,6 +348,7 @@ fn (mut e Editor) body(mut c ui.Context, mut srv protocol.Server) {
 	c.tooltip('Kameranın ortasında yeni varlık')
 	c.close()
 	e.hier_list(mut c, mut srv)
+	e.script_panel(mut c, mut srv)
 	c.close()
 	c.splitter('split_l', mut &e.left_w, 160, 420, true)
 

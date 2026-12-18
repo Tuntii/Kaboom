@@ -97,6 +97,15 @@ fn (mut i Inspector) hit(kind u8, comp u16, field u16, id u32, val f32) {
 	i.nhits++
 }
 
+// Bileşen düzeni göçü: alan indeksli hata yuvaları ve açık sürükleme grubunun bileşeni geçersiz (çağıran grubu kapatır).
+fn (mut i Inspector) reset_layout() {
+	for k in 0 .. ins_err_slots {
+		i.errs[k].used = false
+	}
+	i.err_next = 0
+	i.group_comp = 0
+}
+
 fn (i &Inspector) err_slot(id ecs.EntityID, comp u16, field u16) int {
 	for k in 0 .. ins_err_slots {
 		if i.errs[k].used && i.errs[k].id == id && i.errs[k].comp == comp && i.errs[k].field == field {

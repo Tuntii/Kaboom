@@ -90,24 +90,33 @@ pub:
 pub fn (s &Server) script_infos() []ScriptInfo {
 	mut out := []ScriptInfo{cap: s.engine.script_count()}
 	for i in 0 .. s.engine.script_count() {
-		n := s.engine.script_name_at(i)
-		if m := s.script_meta[n] {
-			out << ScriptInfo{
-				name:     n
-				path:     m.path
-				handlers: m.handlers.len
-				ok:       m.compile_errors.len == 0
-				nerrors:  m.compile_errors.len
-				missing:  m.missing
-			}
-		} else {
-			out << ScriptInfo{
-				name: n
-				ok:   true
-			}
-		}
+		out << s.script_info_at(i)
 	}
 	return out
+}
+
+// Yüklü betik sayısı; tahsis yok (editör boşta kareleri script_infos'un dizisini ayırmaz).
+pub fn (s &Server) script_count() int {
+	return s.engine.script_count()
+}
+
+// i. yüklü betiğin görünümü (yükleme sırası); tahsis yok, dizeler sunucuya bakar.
+pub fn (s &Server) script_info_at(i int) ScriptInfo {
+	n := s.engine.script_name_at(i)
+	if m := s.script_meta[n] {
+		return ScriptInfo{
+			name:     n
+			path:     m.path
+			handlers: m.handlers.len
+			ok:       m.compile_errors.len == 0
+			nerrors:  m.compile_errors.len
+			missing:  m.missing
+		}
+	}
+	return ScriptInfo{
+		name: n
+		ok:   true
+	}
 }
 
 // Son başarısız yeniden yüklemenin derleme hataları (başarıdan sonra boş); yüklü olmayan ad için boş. Dizeler sunucuya bakar.
@@ -737,7 +746,12 @@ fn (s &Server) script_errors(p Val) !Val {
 		since = u64(int_param(p, 'since_tick', 0, 2_000_000_000)!)
 	}
 	list := arr()
-	for r in s.engine.runtime_errors(since) {
+	rows := s.engine.runtime_errors(since)
+	// Her çağrıda yeni dizi ve ad dizeleri ayrılır; editörün düzenli yoklaması sızdırmasın diye bırakılır.
+	defer {
+		unsafe { rows.free() }
+	}
+	for r in rows {
 		o := obj()
 		o.set('tick', num(f64(r.tick)))
 		o.set('script', str_val(r.script))
@@ -748,7 +762,9 @@ fn (s &Server) script_errors(p Val) !Val {
 		if r.kind == .info {
 			o.set('value', script_value(r.value))
 		} else {
-			o.set('code', str_val(r.code.name()))
+			code_name := r.code.name()
+			o.set('code', str_val(code_name))
+			unsafe { code_name.free() }
 		}
 		o.set('message', str_val(r.message))
 		list.push(o)

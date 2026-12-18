@@ -1,0 +1,276 @@
+module editor
+
+import ecs
+import os
+import protocol
+import sim
+import ui
+
+// Betik paneli testleri (M6c Görev 5): gerçek Server + Context, sentetik fare kareleri (GL yok).
+
+const sp_good = '@event on_tick(e) with Body, Sprite {\n e.Sprite.g = 0.5\n}\n'
+const sp_good2 = '@event on_tick(e) with Body, Sprite {\n e.Sprite.g = 0.75\n}\n'
+const sp_typo = '@event on_tick(e) with Body, Sprit {\n e.Sprite.g = 1\n}\n'
+const sp_spin = '@event on_tick(e) with Body {\n for true {\n }\n}\n'
+
+fn sp_path(tag string) string {
+	return os.join_path(os.temp_dir(), 'vcore_sp_${tag}_${os.getpid()}.vs').replace('\\', '/')
+}
+
+fn sp_put(path string, src string) {
+	os.write_file(path, src) or { panic(err) }
+}
+
+fn sp_load(mut srv protocol.Server, name string, path string) string {
+	return srv.handle('{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"${name}","path":"${path}"}}') or {
+		panic('yanit yok')
+	}
+}
+
+fn sp_list(mut srv protocol.Server) string {
+	// Yanıt istek arenasında yaşar: sonraki istek üzerine yazar, kopyalanır.
+	return (srv.handle('{"jsonrpc":"2.0","id":2,"method":"script.list"}') or { panic('yanit yok') }).clone()
+}
+
+fn sp_rpc(mut srv protocol.Server, method string, params string) {
+	_ = srv.handle('{"jsonrpc":"2.0","id":3,"method":"${method}","params":${params}}') or {
+		panic('yanit yok')
+	}
+}
+
+fn sp_server() protocol.Server {
+	return protocol.Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
+		panic(err)
+	}
+}
+
+fn sp_frame(mut c ui.Context, mut e Editor, mut srv protocol.Server, inp ui.Input) {
+	c.begin(inp, 1440, 900, 1.0)
+	e.frame(mut c, mut srv)
+	c.end()
+}
+
+fn sp_mouse(x f32, y f32, down bool, pressed bool, released bool) ui.Input {
+	mut inp := ui.Input{
+		mouse_x: x
+		mouse_y: y
+	}
+	inp.down[0] = down
+	inp.pressed[0] = pressed
+	inp.released[0] = released
+	return inp
+}
+
+// Üzerine gel, bas, bırak (üç kare).
+fn sp_click(mut c ui.Context, mut e Editor, mut srv protocol.Server, r ui.Rect) {
+	x := r.x + r.w / 2
+	y := r.y + r.h / 2
+	sp_frame(mut c, mut e, mut srv, sp_mouse(x, y, false, false, false))
+	sp_frame(mut c, mut e, mut srv, sp_mouse(x, y, true, true, false))
+	sp_frame(mut c, mut e, mut srv, sp_mouse(x, y, false, false, true))
+}
+
+fn sp_set_letter(mut e Editor, i int, ch u8) {
+	e.hier.letters[i] = ch
+}
+
+fn sp_letter(e &Editor, i int) u8 {
+	return e.hier.letters[i]
+}
+
+fn sp_idle(mut c ui.Context, mut e Editor, mut srv protocol.Server, n int, t0 f64) {
+	for k in 0 .. n {
+		sp_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: t0 + f64(k) * 16 })
+	}
+}
+
+fn test_panel_lists_scripts() {
+	mut srv := sp_server()
+	p := sp_path('list')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+	}
+	sp_put(p, sp_good)
+	sp_load(mut srv, 'rule', p)
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	assert e.script_count() == 1
+	assert e.script_name(0) == 'rule'
+	assert e.script_handlers(0) == 1
+	assert e.script_status(0) == 'ok'
+	r := e.script_row_rect('rule') or { panic('satır yok') }
+	assert r.w > 100 && r.h > 20
+	rr := e.script_reload_rect('rule') or { panic('yenile yok') }
+	dr := e.script_remove_rect('rule') or { panic('kaldır yok') }
+	assert rr.w > 0 && dr.w > 0 && rr.x < dr.x
+	// Düğmeler satırın içinde ve satır sol sütunda (x < 240).
+	assert rr.x >= r.x && dr.x + dr.w <= r.x + r.w + 0.5
+	assert r.x + r.w <= 241
+	l := e.script_load_rect() or { panic('yükle yok') }
+	assert l.w > 0
+}
+
+fn test_reload_button_sends_reload() {
+	mut srv := sp_server()
+	p := sp_path('reload')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+	}
+	sp_put(p, sp_good)
+	sp_load(mut srv, 'rule', p)
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	before := sp_list(mut srv)
+	sp_put(p, sp_good2)
+	sp_click(mut c, mut e, mut srv, e.script_reload_rect('rule') or { panic('yenile yok') })
+	after := sp_list(mut srv)
+	assert before != after
+	assert e.note_text().contains('yeniden yüklendi'), e.note_text()
+	assert e.note_text().contains('rule')
+}
+
+fn test_remove_button_unloads() {
+	mut srv := sp_server()
+	p := sp_path('remove')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+	}
+	sp_put(p, sp_good)
+	sp_load(mut srv, 'rule', p)
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	assert srv.script_count() == 1
+	sp_click(mut c, mut e, mut srv, e.script_remove_rect('rule') or { panic('kaldır yok') })
+	assert srv.script_count() == 0
+	sp_idle(mut c, mut e, mut srv, 2, 100)
+	assert e.script_count() == 0
+	assert e.note_text().contains('kaldırıldı')
+}
+
+fn test_compile_errors_shown() {
+	mut srv := sp_server()
+	p := sp_path('cerr')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+	}
+	sp_put(p, sp_good)
+	sp_load(mut srv, 'rule', p)
+	sp_put(p, sp_typo)
+	sp_rpc(mut srv, 'script.reload', '{"name":"rule"}')
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	assert e.script_status(0) == 'error'
+	t := e.script_error_text(0)
+	assert t.starts_with(os.file_name(p) + ':1:'), t
+	assert t.contains('E_UNKNOWN_COMPONENT'), t
+	assert e.script_error_text(1) == ''
+	assert e.script_error_hint(0).len > 0
+}
+
+fn test_runtime_errors_shown() {
+	mut srv := sp_server()
+	p := sp_path('spin')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+	}
+	sp_put(p, sp_spin)
+	sp_load(mut srv, 'spin', p)
+	sp_rpc(mut srv, 'entity.spawn', '{"components":{"Body":{}}}')
+	sp_rpc(mut srv, 'sim.step', '{"n":12}')
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	n := e.script_runtime_count()
+	assert n == 8, '${n}'
+	assert e.script_runtime_text(0).contains('E_FUEL'), e.script_runtime_text(0)
+	assert e.script_runtime_text(8) == ''
+	// En yeni üstte: tick'ler azalır.
+	t0 := e.script_runtime_text(0).all_before(' ').trim_left('t').int()
+	t7 := e.script_runtime_text(7).all_before(' ').trim_left('t').int()
+	assert t0 > t7, '${t0} ${t7}'
+	// Tick değişmedikçe yoklanmaz; kayıtlar çoğalmaz.
+	sp_idle(mut c, mut e, mut srv, 2, 600)
+	assert e.script_runtime_count() == 8
+	assert e.script_runtime_text(0).all_before(' ').trim_left('t').int() == t0
+	// Yeni tick'ler yoklamayla gelir, ama ilk yoklamadan (0. ms) sonra 500 ms dolmadan değil.
+	sp_rpc(mut srv, 'sim.step', '{"n":2}')
+	sp_idle(mut c, mut e, mut srv, 1, 100)
+	assert e.script_runtime_text(0).all_before(' ').trim_left('t').int() == t0, 'henüz 500 ms dolmadı'
+	sp_idle(mut c, mut e, mut srv, 1, 700)
+	assert e.script_runtime_text(0).all_before(' ').trim_left('t').int() > t0
+	assert e.script_runtime_count() == 8
+}
+
+fn test_load_via_prompt() {
+	mut srv := sp_server()
+	p := sp_path('prompt')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+	}
+	sp_put(p, sp_good)
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	sp_click(mut c, mut e, mut srv, e.script_load_rect() or { panic('yükle yok') })
+	assert e.file_field == .script_load
+	assert e.field.str() == ''
+	e.field.set(p)
+	e.field_commit(mut srv)
+	assert e.file_field == .idle
+	assert srv.script_count() == 1
+	stem := os.file_name(p).all_before_last('.')
+	assert srv.script_info_at(0).name == stem
+	assert e.note_text().contains('yüklendi')
+	sp_idle(mut c, mut e, mut srv, 2, 100)
+	assert e.script_name(0) == stem
+}
+
+fn test_layout_gen_resets_inspector_errors() {
+	mut srv := sp_server()
+	p := sp_path('layout')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+	}
+	sp_put(p, '@component Health { hp f32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n')
+	sp_load(mut srv, 'hp', p)
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	e.ins.set_range_err(ecs.EntityID(0), 0, 0, 'X', ecs.FieldSchema{})
+	e.ins.group_comp = 5
+	assert e.ins.errs[0].used
+	// Rozet harfleri eski kayıttan.
+	sp_set_letter(mut e, 0, `?`)
+	gen := srv.layout_generation()
+	sp_put(p, '@component Health { hp f32\n armor i32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n')
+	sp_rpc(mut srv, 'script.reload', '{"name":"hp"}')
+	assert srv.layout_generation() == gen + 1
+	sp_idle(mut c, mut e, mut srv, 2, 100)
+	for k in 0 .. ins_err_slots {
+		assert !e.ins.errs[k].used
+	}
+	assert e.ins.group_comp == 0
+	assert sp_letter(&e, 0) == `T`
+	// Aynı sayaçta yeniden sıfırlanmaz.
+	e.ins.set_range_err(ecs.EntityID(0), 0, 0, 'X', ecs.FieldSchema{})
+	sp_idle(mut c, mut e, mut srv, 2, 200)
+	assert e.ins.errs[0].used
+}
