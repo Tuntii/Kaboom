@@ -24,7 +24,7 @@ fn demo_path(rel string) string {
 	return os.join_path(@VMODROOT, 'examples', 'health', rel).replace('\\', '/')
 }
 
-// (canlı varlık sayısı, Health taşıyan sayısı, hp aralık dışı sayısı, durum özeti) — süreç içi, JSON'suz.
+// (canlı varlık sayısı, Health taşıyan sayısı, hp aralık dışı sayısı) — süreç içi, JSON'suz.
 fn survey(s &protocol.Server) (int, int, int) {
 	w := s.world()
 	reg := s.registry()
@@ -53,14 +53,13 @@ fn survey(s &protocol.Server) (int, int, int) {
 fn run_demo() (int, int, int, int, string) {
 	mut s := protocol.Server.new(sim.Config{
 		capacity:        5004
-		queue_capacity:  16384
 		record_capacity: 1
 	}) or { panic(err) }
 	defer {
 		s.close()
 	}
 	ld := result(rpc(mut s, 1, 'scene.load', '{"path":"${demo_path('health_demo.vscene')}"}'))
-	assert (ld['ok'] or { true }).bool() == true, '${ld}'
+	assert (ld['entities'] or { panic('entities yok') }).as_array().len == 5004
 	sl := result(rpc(mut s, 2, 'script.load', '{"name":"health","path":"${demo_path('health.vs')}"}'))
 	assert (sl['ok'] or { panic('ok yok: ${sl}') }).bool() == true, '${sl}'
 	alive0, health0, bad0 := survey(&s)
@@ -68,6 +67,8 @@ fn run_demo() (int, int, int, int, string) {
 	rpc(mut s, 3, 'sim.step', '{"n":${steps}}')
 	alive1, health1, bad1 := survey(&s)
 	assert bad1 == 0, 'hp [0,100] disinda: ${bad1}'
+	errs := result(rpc(mut s, 5, 'script.errors', '{}'))
+	assert (errs['errors'] or { panic('errors yok') }).as_array().len == 0, 'calisma hatalari: ${errs}'
 	h := (result(rpc(mut s, 4, 'sim.state_hash', '{}'))['hash'] or { panic('hash yok') }).str()
 	return alive0, health0, alive1, health1, h
 }

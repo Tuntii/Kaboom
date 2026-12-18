@@ -14,9 +14,6 @@ import bench.m5scene
 // M5 gösterim sahnesi (5000 daire), her daireye Health{hp: start_hp} eklenir. Health, health.vs'in
 // @component bloğuyla aynı düzende tanımlanır; scene.load v2 şemasından tanımlar, script.load sonra no-op olur.
 const start_hp = f32(100)
-// Her low_every. daire düşük hp ile başlar: 600 adımda ölümler görünür, renkler çeşitlenir.
-const low_every = 4
-const low_hp = f32(20)
 
 fn main() {
 	if os.args.len != 2 {
@@ -53,7 +50,6 @@ fn main() {
 		if n >= sc.discs {
 			break
 		}
-		hp := if n % low_every == 0 { low_hp } else { start_hp }
 		cmds << cmd.Command{
 			kind:   .add_component
 			source: .editor
@@ -66,21 +62,11 @@ fn main() {
 			comp:   hid
 			field:  hp_idx
 			entity: e
-			value:  u64(math.f32_bits(hp))
+			value:  u64(math.f32_bits(start_hp))
 		}
 		n++
 	}
-	for start := 0; start < cmds.len; start += int(cfg.queue_capacity) {
-		end := if start + int(cfg.queue_capacity) < cmds.len { start + int(cfg.queue_capacity) } else { cmds.len }
-		for i in start .. end {
-			if s.push(cmds[i]) != .ok {
-				panic('komut kuyruga sigmadi')
-			}
-		}
-		if s.flush() != u32(end - start) {
-			panic('komut batch: beklenenden az ok')
-		}
-	}
+	m5scene.push_batched(mut s, cmds)
 	os.mkdir_all(os.dir(path)) or {}
 	os.write_file(path, protocol.scene_text(&s.world, s.registry())) or { panic('sahne yazilamadi: ${err}') }
 	println('sahne yazildi: ${path} (${sc.discs} daire)')

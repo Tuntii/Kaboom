@@ -79,7 +79,7 @@ Betik kendi bileşenini tanımlayabilir; `script.load` bileşeni, handler yükle
 - Tek tırnaklı string yalnız öznitelik listesinde geçerlidir; başka yerde E_SYNTAX.
 - Aynı ad ve aynı düzenle yeniden tanım hiçbir şey yapmaz; farklı düzen ya da çekirdek bileşen adı E_COMPONENT_CONFLICT. Bileşenler silinmez.
 - Sıcak yeniden yüklemede (aynı betiğin reload ya da load'u) betik bileşeninin düzeni değişebilir: aynı ad ve tipteki alanlar değerini korur, yeni alanlar varsayılan değer alır, kaldırılan alanlar atılır. Statik bileşen yeniden tanımlanamaz.
-- Derleme hatasında ve çakışmada hiçbir bileşen tanımlanmaz ve betik yüklenmez. İlk yüklemede bileşen bütçesi (1015) ya da yükleme hatası listenin ortasında olursa önceki bileşenler tanımlı kalır; aynı betiği yeniden yüklemek bunlar için no-op'tur. Sıcak yeniden yüklemede (göç) 1015 hiçbir şeyi değiştirmez: eski dünya olduğu gibi kalır.
+- Derleme hatasında ve çakışmada hiçbir bileşen tanımlanmaz ve betik yüklenmez. İlk yüklemede ve göçsüz bir yeniden yüklemede (yeni bileşen ekleyen, düzeni değiştirmeyen) bileşen bütçesi (1015) ya da yükleme hatası listenin ortasında olursa önceki bileşenler tanımlı kalır; aynı betiği yeniden yüklemek bunlar için no-op'tur. Düzen değiştiren sıcak yeniden yüklemede (göç) 1015 hiçbir şeyi değiştirmez: eski dünya olduğu gibi kalır.
 - `min` ve `max` yalnız protokol yazmalarında (`component.set`, `entity.spawn`, `component.add`) uygulanır; betik yazmaları sınırlanmaz. `scene.load` da bunları düzenleme kısıtı sayar: tipine uyan aralık dışı değer (sonlu olmayan `f32` dahil) yüklenir, böylece betiğin yazdığı kaydedilen sahne yeniden açılır.
 - Tek tırnaklı stringte kaçış yoktur: `'` ve satır sonu yazılamaz.
 
@@ -92,10 +92,11 @@ Betiği dosyada düzenleyip çalışan simülasyona yeniden yükleyebilirsiniz; 
 - Yalnız betik bileşenlerinin düzeni yeniden yüklemede değişebilir. Çekirdek bileşenler (Transform, Body, Sprite...) hiç değişmez ve bileşenler asla silinmez.
 - Göç (düzen değişince): aynı ad ve tipteki alanlar değerini korur, yeni alanlar 0 ya da null ile başlar, kaldırılan alanların değeri atılır. Varlık kimlikleri ve tick korunur.
 - Reddedilen durumlar:
-  - 1008: kayıt sürerken düzen değişikliği reddedilir; yalnız kodu değiştiren yeniden yükleme kayıtta serbesttir.
-  - 1017: bir editör düzenlemesi sürerken reddedilir.
+  - 1008: kayıt sürerken düzen değişikliği ya da yeni bileşen tanımı reddedilir; yalnız kodu değiştiren yeniden yükleme kayıtta serbesttir.
+  - 1017: bir editör düzenlemesi sürerken düzen değişikliği reddedilir; yalnız kod değişikliği yüklenir.
   - 1015: bileşen bütçesi yetmiyorsa reddedilir; hiçbir şey değişmez.
-- Dosya izleyici dosyayı her 250 ms'de yoklar ve değişikliği bir yoklama bekleyerek (dosya yazılırken yarım okunmasın diye) yükler. 1008 ya da 1017 gelirse yeniden dener. Derleme hatasında bir sonraki kayda kadar bekler. Dosya silinmişse durum "dosya yok" görünür ve yüklü sürüm çalışmaya devam eder.
+- Dosya izleyici dosyayı her 250 ms'de yoklar ve değişikliği bir yoklama bekleyerek (dosya yazılırken yarım okunmasın diye) yükler. 1008 ya da 1017 gelirse yeniden dener. Derleme hatasında dosya yeniden kaydedilene kadar bekler. Dosya silinmişse durum "dosya yok" görünür ve yüklü sürüm çalışmaya devam eder.
+- Dosya izleyici yalnız editörde ve `vcore run`da çalışır; başsız (headless) kipte `script.reload` kullanın.
 - Editörde Betikler paneli ve Protokol menüsü bunların karşılığıdır: panel betiklerin durumunu, hatalarını ve yeniden yüklemeyi gösterir; menüden aynı çağrılar yapılır.
 
 Örnek: `examples/health/health.vs` ve `examples/health/health_demo.vscene` (5000 daire, her birinde `Health`). Sahneyi `v -gc none run bench/m6c_demo.v examples/health/health_demo.vscene` yazar.
