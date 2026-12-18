@@ -35,6 +35,8 @@ pub mut:
 	// Kayıtta olmayan @component tanımları, dosya sırasıyla; id'ler geçici (reg.count() + k).
 	// Adlar ve alan dizeleri kaynaktan ayrı V heap kopyalarıdır (Lexer.text dilim kopyalar); kaydı tanımlayan Server.define_component yine de kendi kopyasını alır.
 	components []ecs.ComponentSchema
+	// Yeniden tanım kipinde (CompileOpts.redefine) düzeni değişen mevcut betik bileşenlerinin yeni şemaları; id'ler kayıttaki gerçek id'dir.
+	redefined []ecs.ComponentSchema
 	// code ile paralel: buyruğun kaynak konumu (çalışma zamanı hataları için)
 	lines []u32
 	cols  []u32

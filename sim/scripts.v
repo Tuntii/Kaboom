@@ -171,6 +171,12 @@ fn free_chunk(ch vscript.Chunk, keep vscript.Chunk) {
 		if ch.cols.data != keep.cols.data {
 			ch.cols.free()
 		}
+		if ch.redefined.data != keep.redefined.data {
+			for cs in ch.redefined {
+				cs.fields.free()
+			}
+			ch.redefined.free()
+		}
 	}
 }
 

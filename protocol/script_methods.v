@@ -297,6 +297,11 @@ fn free_component_arrays(mut chunk vscript.Chunk) {
 	}
 	unsafe { chunk.components.free() }
 	chunk.components = []
+	for cs in chunk.redefined {
+		unsafe { cs.fields.free() }
+	}
+	unsafe { chunk.redefined.free() }
+	chunk.redefined = []
 }
 
 // Yüklenemeyen chunk'ın tüm V heap dizilerini bırakır (define_component hatası; chunk'a kimse başvurmaz).

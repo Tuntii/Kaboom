@@ -111,6 +111,14 @@ mut:
 	assigned   bool
 	kmap       map[u64]int
 	ncomp_decl int // @component blok sayısı (kayıtta zaten olanlar dahil)
+	redefine   bool  // CompileOpts.redefine
+	used       []u16 // kayıttan çözülen bileşen id'leri (yalnız redefine kipinde tutulur)
+}
+
+pub struct CompileOpts {
+pub:
+	// true: düzeni değişen mevcut betik bileşeni E_COMPONENT_CONFLICT yerine Chunk.redefined'a girer (sıcak yeniden yükleme).
+	redefine bool
 }
 
 fn new_compiler(src string, reg &ecs.Registry) Compiler {
@@ -123,7 +131,12 @@ fn new_compiler(src string, reg &ecs.Registry) Compiler {
 // Derleme tick dışında çalışır; chunk dizileri V dizileridir. name şimdilik kullanılmaz
 // (hata nesnesine dosya adını çağıran ekler).
 pub fn compile(name string, src string, reg &ecs.Registry) CompileResult {
+	return compile_with(name, src, reg, CompileOpts{})
+}
+
+pub fn compile_with(name string, src string, reg &ecs.Registry, opts CompileOpts) CompileResult {
 	mut c := new_compiler(src, reg)
+	c.redefine = opts.redefine
 	c.advance()
 	for c.cur.kind != .eof && c.errors.len < max_errors {
 		if c.cur.kind == .at_ident {
@@ -354,6 +367,9 @@ fn (mut c Compiler) field_ref(comp u16, field u16, typ ecs.FieldType, t Token) i
 fn (mut c Compiler) find_comp(t Token) ?u16 {
 	name := c.lex.text(t)
 	if id := c.reg.find(name) {
+		if c.redefine && id !in c.used {
+			c.used << id
+		}
 		return id
 	}
 	for i, s in c.ch.components {
@@ -376,6 +392,11 @@ fn (mut c Compiler) find_comp(t Token) ?u16 {
 
 fn (c &Compiler) comp_schema(id u16) ecs.ComponentSchema {
 	if id < c.reg.count() {
+		for s in c.ch.redefined {
+			if s.id == id {
+				return s
+			}
+		}
 		return c.reg.component(id) or { ecs.ComponentSchema{} }
 	}
 	k := int(id - c.reg.count())

@@ -29,6 +29,8 @@ pub enum ErrCode as u8 {
 	// M6b Görev 5
 	e_bad_component
 	e_component_conflict
+	// M6c Görev 2
+	e_redefine_after_use
 }
 
 // Ajana giden ad: E_SYNTAX gibi.
@@ -86,6 +88,8 @@ const msg_range_order = "'{alan}' alanında min, max değerinden büyük"
 const msg_bad_component = 'geçersiz bileşen tanımı: {neden}'
 // E_COMPONENT_CONFLICT
 const msg_component_conflict = "'{ad}' bileşeni zaten tanımlı ve düzeni farklı; bileşenler değiştirilmez ya da silinmez, yeni ad seçin"
+// E_REDEFINE_AFTER_USE
+const msg_redefine_after_use = 'bileşen yeniden tanımlanmadan önce kullanıldı; @component bloğunu kullanımlardan önceye taşı'
 // anlam hataları
 const msg_unknown_component = "bilinmeyen bileşen '{ad}'"
 const msg_unknown_field = "'{bileşen}' bileşeninde '{alan}' alanı yok"
@@ -146,6 +150,7 @@ const compile_msgs = [
 	MsgTmpl{.e_bad_component, msg_range_order},
 	MsgTmpl{.e_bad_component, msg_bad_component},
 	MsgTmpl{.e_component_conflict, msg_component_conflict},
+	MsgTmpl{.e_redefine_after_use, msg_redefine_after_use},
 	MsgTmpl{.e_unknown_component, msg_unknown_component},
 	MsgTmpl{.e_unknown_field, msg_unknown_field},
 	MsgTmpl{.e_readonly, msg_readonly},
