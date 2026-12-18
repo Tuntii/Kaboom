@@ -1,0 +1,82 @@
+module main
+
+import math
+import os
+import protocol
+import sim
+import x.json2
+
+// M6c gösterim sahnesi (spec §3): health_demo.vscene + health.vs 600 adımda belirlenimci çalışır, bazı varlıklar ölür.
+
+const steps = 600
+
+fn rpc(mut s protocol.Server, id int, method string, params string) map[string]json2.Any {
+	line := '{"jsonrpc":"2.0","id":${id},"method":"${method}","params":${params}}'
+	out := s.handle(line) or { panic('yanit yok: ${line}') }
+	return json2.decode[json2.Any](out) or { panic('yanit JSON degil: ${out}') }.as_map()
+}
+
+fn result(m map[string]json2.Any) map[string]json2.Any {
+	return (m['result'] or { panic('result yok: ${m}') }).as_map()
+}
+
+fn demo_path(rel string) string {
+	return os.join_path(@VMODROOT, 'examples', 'health', rel).replace('\\', '/')
+}
+
+// (canlı varlık sayısı, Health taşıyan sayısı, hp aralık dışı sayısı, durum özeti) — süreç içi, JSON'suz.
+fn survey(s &protocol.Server) (int, int, int) {
+	w := s.world()
+	reg := s.registry()
+	hid := reg.find('Health') or { panic('Health tanimli degil') }
+	hc := reg.component(hid) or { panic('Health semasi yok') }
+	hp_i := hc.field_index('hp') or { panic('hp alani yok') }
+	alloc := w.entities()
+	mut alive := 0
+	mut with_health := 0
+	mut bad := 0
+	for i in 0 .. alloc.high_water() {
+		e := alloc.handle_at(i) or { continue }
+		alive++
+		if !w.has(e, hid) {
+			continue
+		}
+		with_health++
+		hp := f64(math.f32_from_bits(u32(w.get_field(e, hid, hp_i) or { panic('hp okunamadi') })))
+		if !(hp >= 0 && hp <= 100) {
+			bad++
+		}
+	}
+	return alive, with_health, bad
+}
+
+fn run_demo() (int, int, int, int, string) {
+	mut s := protocol.Server.new(sim.Config{
+		capacity:        5004
+		queue_capacity:  16384
+		record_capacity: 1
+	}) or { panic(err) }
+	defer {
+		s.close()
+	}
+	ld := result(rpc(mut s, 1, 'scene.load', '{"path":"${demo_path('health_demo.vscene')}"}'))
+	assert (ld['ok'] or { true }).bool() == true, '${ld}'
+	sl := result(rpc(mut s, 2, 'script.load', '{"name":"health","path":"${demo_path('health.vs')}"}'))
+	assert (sl['ok'] or { panic('ok yok: ${sl}') }).bool() == true, '${sl}'
+	alive0, health0, bad0 := survey(&s)
+	assert bad0 == 0
+	rpc(mut s, 3, 'sim.step', '{"n":${steps}}')
+	alive1, health1, bad1 := survey(&s)
+	assert bad1 == 0, 'hp [0,100] disinda: ${bad1}'
+	h := (result(rpc(mut s, 4, 'sim.state_hash', '{}'))['hash'] or { panic('hash yok') }).str()
+	return alive0, health0, alive1, health1, h
+}
+
+fn test_health_demo_runs_deterministically() {
+	a0, h0, a1, h1, hash1 := run_demo()
+	assert h0 == 5000
+	assert a1 < a0, 'varlik sayisi dusmedi: ${a0} -> ${a1}'
+	assert h1 < h0
+	_, _, _, _, hash2 := run_demo()
+	assert hash1 == hash2
+}
