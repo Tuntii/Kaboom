@@ -77,6 +77,8 @@ mut:
 	last_path_len int
 	// script.load ile yüklenen betiklerin kaynak hash'i, handler adları, yolu ve kaynağı (ada göre).
 	script_meta map[string]&ScriptMeta
+	// Son betik dosyası yoklamasının zamanı (poll_scripts, ns).
+	watch_last i64
 	// Bileşen düzeni göç sayacı: her script.reload/script.load göçünde artar (world_gen artmaz; varlık kimlikleri korunur).
 	// Düzen-anahtarlı istemci durumu (alan indeksleri) bunu izler.
 	layout_gen u64

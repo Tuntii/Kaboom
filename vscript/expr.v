@@ -28,7 +28,9 @@ fn (mut c Compiler) expr_bp(min_bp int, can_assign bool) int {
 		c.expr_depth--
 	}
 	if c.expr_depth > max_expr_depth {
-		c.syntax(c.cur, .e_too_deep, fill1(msg_expr_too_deep, 'sinir', max_expr_depth.str()))
+		lim := max_expr_depth.str()
+		c.syntax(c.cur, .e_too_deep, fill1(msg_expr_too_deep, 'sinir', lim))
+		unsafe { lim.free() }
 		return c.alloc()
 	}
 	mut left := c.prefix()
@@ -290,7 +292,12 @@ fn (mut c Compiler) call(nt Token) int {
 		return base
 	}
 	if id >= 0 && argc != builtins[id].arity {
-		c.add_err(nt, .e_arity, fill3(msg_arity, 'ad', name, 'beklenen', builtins[id].arity.str(), 'verilen', argc.str()), '')
+		exp, got := builtins[id].arity.str(), argc.str()
+		c.add_err(nt, .e_arity, fill3(msg_arity, 'ad', name, 'beklenen', exp, 'verilen', got), '')
+		unsafe {
+			exp.free()
+			got.free()
+		}
 	}
 	c.free_reg = base + 1
 	c.emit_abc(.call_builtin, base, if id < 0 { 0 } else { id }, argc, nt)

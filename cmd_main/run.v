@@ -208,6 +208,8 @@ fn run_window(args []string) {
 		if drain_agent(ch, mut srv) {
 			eof = true
 		}
+		// Dosyadan yüklenen betikler değiştiyse yeniden yüklenir (en fazla her 250 ms).
+		_ = srv.poll_scripts(i64(platform.now_ns()))
 		if !win.poll() {
 			break
 		}

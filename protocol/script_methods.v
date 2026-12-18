@@ -4,6 +4,7 @@ import ecs
 import math
 import sim
 import vscript
+import winfile
 
 // script.* ve schema.script. Yükleme yalnız tick dışında olur: sunucu istekleri tek tek, step'ten ayrı işler
 // (kilit yok); bu yöntemler komut kuyruğuna hiçbir şey itmez.
@@ -22,6 +23,12 @@ mut:
 	// Başka bir betik yüzünden reddedilen yeniden yüklemede o betiğin hataları ve file değerleri de buraya yazılır.
 	compile_errors      []vscript.CompileError
 	compile_error_files []string
+	// İzleyici: stamp yüklenen (ya da derlenemeyip denenen) dosya damgası, seen önceki yoklamanınki (debounce);
+	// retry: 1008/1017 ile reddedildi, sonraki yoklamada yeniden denenir; missing: dosya yok (betik yüklü kalır).
+	stamp   winfile.FileStamp
+	seen    winfile.FileStamp
+	retry   bool
+	missing bool
 }
 
 // handlers öğeleri enum adı sabitleridir: yalnız dizi bırakılır. []string.free() öğeleri de bırakır (öğeler klondur).
@@ -76,6 +83,7 @@ pub:
 	handlers int
 	ok       bool // son derleme başarılı
 	nerrors  int
+	missing  bool // dosya yok (betik yüklü kalır)
 }
 
 // Yükleme sırasıyla yüklü betikler.
@@ -90,6 +98,7 @@ pub fn (s &Server) script_infos() []ScriptInfo {
 				handlers: m.handlers.len
 				ok:       m.compile_errors.len == 0
 				nerrors:  m.compile_errors.len
+				missing:  m.missing
 			}
 		} else {
 			out << ScriptInfo{
@@ -166,6 +175,8 @@ fn (mut s Server) script_load(p Val) !Val {
 	}
 	mut file := name
 	mut src := ''
+	// Damga içerikten ÖNCE alınır: okumayla yazım arasında kayan dosya sonraki yoklamada yeniden yüklenir.
+	mut stamp := winfile.FileStamp{}
 	from_path := p.get('path') != none
 	// Dosyadan okunan metin V heap'tedir ve işlev sonunda bırakılır; source istek arenasından gelir, serbest bırakılmaz.
 	defer {
@@ -182,6 +193,7 @@ fn (mut s Server) script_load(p Val) !Val {
 		if path.len > last_path_cap {
 			return invalid_params('script path is longer than ${last_path_cap} bytes')
 		}
+		stamp = winfile.file_stamp(path) or { winfile.FileStamp{} }
 		src = load_scene_text(path) or {
 			return io_error(path,
 				'could not read file; check that the path exists and is readable, then retry script.load')
@@ -192,7 +204,7 @@ fn (mut s Server) script_load(p Val) !Val {
 			return invalid_params('source (string) or path (string) is required')
 		}
 	}
-	return s.reload_script(name, src, file, from_path)
+	return s.reload_script(name, src, file, from_path, stamp)
 }
 
 // Sabit dizi: satır içi dizi literali her istekte V heap'te ayrılırdı.
@@ -210,6 +222,7 @@ fn (mut s Server) script_reload(p Val) !Val {
 	if path == '' {
 		return invalid_params('kaynakla yüklendi; script.load ile yeniden gönder')
 	}
+	stamp := winfile.file_stamp(path) or { winfile.FileStamp{} }
 	src := load_scene_text(path) or {
 		e := io_error(path,
 			'could not read file; check that the path exists and is readable, then retry script.reload')
@@ -222,7 +235,7 @@ fn (mut s Server) script_reload(p Val) !Val {
 			path.free()
 		}
 	}
-	return s.reload_script(name, src, path, true)
+	return s.reload_script(name, src, path, true, stamp)
 }
 
 // Betiğin kayıtlı yolunun kopyası; yoksa ya da kaynakla yüklendiyse ''.
@@ -366,7 +379,7 @@ fn abort_reload(mut chunk vscript.Chunk, mut proposed ecs.Registry, pend []Pendi
 // denetimleri (Sim.check_chunk) ilk değişiklikten ÖNCE biter: herhangi biri başarısızsa hiçbir şey değişmez ve hatalar
 // (her biri kendi file'ıyla) döner. Sonra göç (Sim.migrate_components: sığmazsa hiçbir şey değişmez), diğer chunk'lar ve
 // betiğin kendisi yerinde yüklenir (script_id korunur). file hata konumudur; from_path ise meta'ya path olarak da yazılır.
-fn (mut s Server) reload_script(name string, src string, file string, from_path bool) !Val {
+fn (mut s Server) reload_script(name string, src string, file string, from_path bool, stamp winfile.FileStamp) !Val {
 	loaded := s.script_slot(name) >= 0
 	opt_chunk, cerrs := compile_parts(name, src, s.reg(), loaded)
 	mut chunk := opt_chunk or {
@@ -519,7 +532,7 @@ fn (mut s Server) reload_script(name string, src string, file string, from_path 
 		unsafe { old_fields.free() }
 		proposed.free()
 	}
-	return s.finish_reload(name, src, file, from_path, mut chunk, mut pend, changed, migrated)
+	return s.finish_reload(name, src, file, from_path, stamp, mut chunk, mut pend, changed, migrated)
 }
 
 // Göçten sonra yüklenemeyen bağımlı betik eski düzene bakan chunk'ı tutmasın diye kaldırılır.
@@ -557,7 +570,7 @@ fn (mut s Server) drop_script(name string) {
 }
 
 // reload_script'in göç sonrası yarısı: (göç yoksa) yeni bileşenler, diğer betiklerin yeni chunk'ları, betiğin kendisi, meta.
-fn (mut s Server) finish_reload(name string, src string, file string, from_path bool, mut chunk vscript.Chunk, mut pend []PendingChunk, changed bool, migrated Val) !Val {
+fn (mut s Server) finish_reload(name string, src string, file string, from_path bool, stamp winfile.FileStamp, mut chunk vscript.Chunk, mut pend []PendingChunk, changed bool, migrated Val) !Val {
 	existing := s.engine_name(name)
 	if !changed {
 		// shortcut: göçsüz yolda tanım listenin ortasında başarısız olursa (arena doldu) önceki yeni bileşenler tanımlı kalır; yeniden denemede aynı düzen no-op'tur, tüm tanımları önceden ölçen yardımcı gerekince ekle.
@@ -608,6 +621,7 @@ fn (mut s Server) finish_reload(name string, src string, file string, from_path 
 		old.handlers = hs
 		old.path = mpath
 		old.source = msrc
+		old.stamp, old.seen, old.retry, old.missing = stamp, stamp, false, false
 		unsafe {
 			vmemset(&old.compile_errors, 0, int(sizeof(old.compile_errors)))
 			vmemset(&old.compile_error_files, 0, int(sizeof(old.compile_error_files)))
@@ -626,6 +640,8 @@ fn (mut s Server) finish_reload(name string, src string, file string, from_path 
 			handlers: hs
 			path:     mpath
 			source:   msrc
+			stamp:    stamp
+			seen:     stamp
 		}
 	}
 	if !pend_ok {
@@ -856,4 +872,84 @@ fn free_chunk_arrays(mut chunk vscript.Chunk) {
 		chunk.lines.free()
 		chunk.cols.free()
 	}
+}
+
+// Betik dosyalarının yoklama aralığı.
+const watch_interval_ns = i64(250_000_000)
+
+// Yoklamanın sonucunu kaydeder (betik reload sırasında düşmüş olabilir: ad yeniden aranır).
+fn (mut s Server) watch_mark(name string, st winfile.FileStamp, retry bool) {
+	if mut m := s.script_meta[name] {
+		m.stamp = if retry { m.stamp } else { st }
+		m.seen = st
+		m.retry = retry
+	}
+}
+
+// Dosyadan yüklenen betikleri en fazla her 250 ms'de bir yoklar (pencereli döngüler çağırır; headless'ta izleyici yok).
+// Damgası yüklenenden farklı olan ve bir önceki yoklamadakiyle aynı kalan betik yeniden yüklenir: o bir yoklamalık
+// uyuşma debounce'tur (yarım yazılmış dosya yüklenmez). İçerik aynıysa yalnız damga güncellenir. Derleme hatası saklanır
+// ve damga değişene dek yeniden denenmez; 1008/1017 reddi sonraki yoklamalarda yeniden denenir. Dosya yoksa betik yüklü
+// kalır (missing), deneme yapılmaz. Dönüş: denenen yeniden yükleme sayısı.
+pub fn (mut s Server) poll_scripts(now_ns i64) int {
+	if now_ns - s.watch_last < watch_interval_ns {
+		return 0
+	}
+	s.watch_last = now_ns
+	mut tried := 0
+	mut i := 0
+	// Yeniden yükleme başka betiği düşürebilir: sayı her turda yeniden okunur (atlanan betik sonraki yoklamada görülür).
+	for i < s.engine.script_count() {
+		n := s.engine.script_name_at(i)
+		i++
+		mut m := s.script_meta[n] or { continue }
+		if m.path == '' {
+			continue
+		}
+		st := winfile.file_stamp(m.path) or {
+			m.missing = true
+			continue
+		}
+		m.missing = false
+		if !m.retry && (st == m.stamp || st != m.seen) {
+			m.seen = st
+			continue
+		}
+		if s.poll_reload(n, st) {
+			tried++
+		}
+	}
+	return tried
+}
+
+// Tek betiğin yeniden yüklemesi; true: yeniden yükleme denendi.
+fn (mut s Server) poll_reload(name string, st winfile.FileStamp) bool {
+	path := s.meta_path(name)
+	defer {
+		unsafe { path.free() }
+	}
+	src := load_scene_text(path) or {
+		// Yazan süreç dosyayı tutuyor olabilir: sonraki yoklamada yeniden denenir.
+		s.watch_mark(name, st, true)
+		return false
+	}
+	defer {
+		unsafe { src.free() }
+	}
+	same := if m := s.script_meta[name] { src == m.source } else { true }
+	if same {
+		s.watch_mark(name, st, false)
+		// Yüklü kaynağa dönüş: eski hatalar kalmaz.
+		s.clear_compile_errors(name)
+		return false
+	}
+	// Yanıt Val'ları istek arenasında kurulur; önceki istek çoktan yazılmıştır.
+	arena_reset()
+	_ = s.reload_script(name, src, path, true, st) or {
+		busy := err.code() == code_record_state || err.code() == code_busy
+		s.watch_mark(name, st, busy)
+		return true
+	}
+	s.watch_mark(name, st, false)
+	return true
 }

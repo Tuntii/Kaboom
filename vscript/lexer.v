@@ -89,7 +89,7 @@ pub fn (l &Lexer) error_message(t Token) string {
 		c == `'` { msg_unclosed_string }
 		c == `/` { msg_unclosed_comment }
 		c >= 0x80 { msg_non_ascii }
-		else { fill1(msg_bad_char, 'karakter', rune(c).str()) }
+		else { bad_char_msg(c) }
 	}
 }
 
@@ -272,4 +272,12 @@ pub fn (mut l Lexer) next() Token {
 		}
 	}
 	return Token{kind, start, l.pos - start, line, col}
+}
+
+// Geçici karakter dizesi bırakılır; mesaj yeni bir dizedir.
+fn bad_char_msg(c u8) string {
+	ch := rune(c).str()
+	m := fill1(msg_bad_char, 'karakter', ch)
+	unsafe { ch.free() }
+	return m
 }

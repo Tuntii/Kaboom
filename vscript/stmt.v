@@ -41,6 +41,12 @@ fn (mut c Compiler) decl() {
 	}
 
 	c.locals.clear()
+	for lp in c.loops {
+		unsafe {
+			lp.breaks.free()
+			lp.conts.free()
+		}
+	}
 	c.loops.clear()
 	c.free_reg, c.max_reg, c.scope = 0, 0, 0
 	if !c.expect(.lparen, "'('") {
@@ -65,8 +71,12 @@ fn (mut c Compiler) decl() {
 		return
 	}
 	if nparams >= 0 && c.locals.len != nparams {
-		c.add_err(nt, .e_bad_event, fill3(msg_event_params, 'olay', ev_name, 'beklenen', nparams.str(),
-			'verilen', c.locals.len.str()), '')
+		exp, got := nparams.str(), c.locals.len.str()
+		c.add_err(nt, .e_bad_event, fill3(msg_event_params, 'olay', ev_name, 'beklenen', exp, 'verilen', got), '')
+		unsafe {
+			exp.free()
+			got.free()
+		}
 	}
 	mut with := []u16{}
 	if c.cur.kind == .kw_with {
@@ -111,7 +121,9 @@ fn (mut c Compiler) block() {
 		c.block_depth--
 	}
 	if c.block_depth > max_block_depth {
-		c.syntax(c.cur, .e_too_deep, fill1(msg_block_too_deep, 'sinir', max_block_depth.str()))
+		lim := max_block_depth.str()
+		c.syntax(c.cur, .e_too_deep, fill1(msg_block_too_deep, 'sinir', lim))
+		unsafe { lim.free() }
 		return
 	}
 	c.scope++
@@ -470,8 +482,9 @@ fn (mut c Compiler) component_decl() {
 		}
 	}
 	if int(c.reg.count()) + c.ch.components.len >= ecs.max_components {
-		c.add_err(nt, .e_bad_component, fill1(msg_bad_component, 'neden', 'bileşen üst sınırı aşıldı: ${ecs.max_components}'),
-			'')
+		why := 'bileşen üst sınırı aşıldı: ${ecs.max_components}'
+		c.add_err(nt, .e_bad_component, fill1(msg_bad_component, 'neden', why), '')
+		unsafe { why.free() }
 		return
 	}
 	grow_push(mut c.ch.components, own_schema(cand))
@@ -538,8 +551,7 @@ fn (mut c Compiler) attributes(mut f ecs.FieldSchema) bool {
 				}
 			}
 			else {
-				c.add_err(kt, .e_bad_component, fill1(msg_unknown_attr, 'ad', key), nearest(key,
-					['min', 'max', 'unit', 'desc', 'readonly']))
+				c.add_err(kt, .e_bad_component, fill1(msg_unknown_attr, 'ad', key), nearest(key, attr_keys))
 				// bilinmeyen anahtarın ': değer' kısmını atla; ayrıştırma sağlam kalsın
 				if c.cur.kind == .colon {
 					c.advance()
@@ -559,3 +571,6 @@ fn (mut c Compiler) attributes(mut f ecs.FieldSchema) bool {
 	}
 	return c.expect(.rbracket, "']'")
 }
+
+// nearest için sabit aday listesi (satır içi dizi her hatada V heap'te ayrılırdı).
+const attr_keys = ['min', 'max', 'unit', 'desc', 'readonly']

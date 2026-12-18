@@ -1,6 +1,8 @@
 module protocol
 
 import os
+import time
+import winfile
 import sim
 import cmd
 import ecs
@@ -2096,4 +2098,155 @@ fn test_command_names_matches_docs() {
 		r := call(mut s, '{"jsonrpc":"2.0","id":3,"method":"${n}","params":{}}')
 		assert error_code(r) != code_method_not_found, n
 	}
+}
+
+// --- Dosya izleyici (poll_scripts) ---
+
+// Yazım zamanı kesin değişsin diye (dosya sistemi çözünürlüğü) yazmadan önce bekler.
+fn watch_write(path string, src string) {
+	time.sleep(30 * time.millisecond)
+	os.write_file(path, src) or { panic(err) }
+}
+
+fn watch_setup(tag string) (Server, string) {
+	mut s := new_server()
+	path := rl_path('w_${tag}')
+	os.write_file(path, rl_v1) or { panic(err) }
+	assert at(rl_load(mut s, 'hp', path), 'ok').as_bool()
+	return s, path
+}
+
+fn watch_hash(s &Server) string {
+	m := s.script_meta['hp'] or { panic('meta yok') }
+	return m.hash
+}
+
+fn test_poll_reloads_after_debounce() {
+	mut s, path := watch_setup('deb')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	h0 := watch_hash(&s)
+	watch_write(path, rl_v1_rule2)
+	// Değişiklik görüldü ama aynı damga bir yoklama daha görülmeden yüklenmez.
+	assert s.poll_scripts(250_000_000) == 0
+	assert watch_hash(&s) == h0
+	assert s.poll_scripts(500_000_000) == 1
+	assert watch_hash(&s) != h0
+	assert s.script_infos()[0].ok
+	assert s.poll_scripts(750_000_000) == 0
+}
+
+fn test_poll_rate_limited() {
+	mut s, path := watch_setup('rate')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	h0 := watch_hash(&s)
+	watch_write(path, rl_v1_rule2)
+	assert s.poll_scripts(250_000_000) == 0
+	// 250 ms dolmadan yoklama hiçbir şey yapmaz (yüklemeyi de yapmaz).
+	assert s.poll_scripts(400_000_000) == 0
+	assert watch_hash(&s) == h0
+	assert s.poll_scripts(500_000_000) == 1
+}
+
+fn test_poll_same_content_no_reload() {
+	mut s, path := watch_setup('same')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	h0 := watch_hash(&s)
+	watch_write(path, rl_v1)
+	assert s.poll_scripts(250_000_000) == 0
+	assert s.poll_scripts(500_000_000) == 0
+	assert watch_hash(&s) == h0
+	m := s.script_meta['hp'] or { panic('meta yok') }
+	assert m.stamp == (winfile.file_stamp(path) or { panic('damga yok') })
+}
+
+fn test_poll_compile_error_no_retry() {
+	mut s, path := watch_setup('err')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	h0 := watch_hash(&s)
+	watch_write(path, '@event on_tick(e) with Nope {\n}\n')
+	assert s.poll_scripts(250_000_000) == 0
+	assert s.poll_scripts(500_000_000) == 1
+	assert s.script_compile_errors('hp').len == 1
+	assert watch_hash(&s) == h0
+	// Damga değişene dek yeniden denenmez.
+	assert s.poll_scripts(750_000_000) == 0
+	assert s.poll_scripts(1_000_000_000) == 0
+	assert s.script_compile_errors('hp').len == 1
+	// Düzeltilince yeniden denenir ve hata temizlenir.
+	watch_write(path, rl_v1_rule2)
+	assert s.poll_scripts(1_250_000_000) == 0
+	assert s.poll_scripts(1_500_000_000) == 1
+	assert s.script_compile_errors('hp').len == 0
+	assert watch_hash(&s) != h0
+}
+
+fn test_poll_revert_clears_stale_errors() {
+	mut s, path := watch_setup('rev')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	watch_write(path, '@event on_tick(e) with Nope {\n}\n')
+	_ = s.poll_scripts(250_000_000)
+	assert s.poll_scripts(500_000_000) == 1
+	assert s.script_compile_errors('hp').len == 1
+	// Yüklü kaynağa dönüş: yeniden yükleme gerekmez, eski hatalar da kalmaz.
+	watch_write(path, rl_v1)
+	assert s.poll_scripts(750_000_000) == 0
+	assert s.poll_scripts(1_000_000_000) == 0
+	assert s.script_compile_errors('hp').len == 0
+}
+
+fn test_poll_busy_retries() {
+	mut s, path := watch_setup('busy')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	h0 := watch_hash(&s)
+	watch_write(path, rl_v2)
+	s.history_begin_group()
+	assert s.poll_scripts(250_000_000) == 0
+	// Grup açıkken 1017: hash değişmez, sonraki yoklamalarda yeniden denenir.
+	assert s.poll_scripts(500_000_000) == 1
+	assert watch_hash(&s) == h0
+	assert s.poll_scripts(750_000_000) == 1
+	s.history_end_group()
+	assert s.poll_scripts(1_000_000_000) == 1
+	assert watch_hash(&s) != h0
+	assert s.layout_generation() == 1
+	assert s.poll_scripts(1_250_000_000) == 0
+}
+
+fn test_poll_missing_file() {
+	mut s, path := watch_setup('miss')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	h0 := watch_hash(&s)
+	os.rm(path) or { panic(err) }
+	assert s.poll_scripts(250_000_000) == 0
+	assert s.poll_scripts(500_000_000) == 0
+	infos := s.script_infos()
+	assert infos.len == 1 && infos[0].missing && infos[0].ok
+	assert watch_hash(&s) == h0
+	// Dosya geri gelince izleme sürer.
+	watch_write(path, rl_v1_rule2)
+	assert s.poll_scripts(750_000_000) == 0
+	assert s.poll_scripts(1_000_000_000) == 1
+	assert !s.script_infos()[0].missing
+	assert watch_hash(&s) != h0
 }

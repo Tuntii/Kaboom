@@ -47,6 +47,13 @@ fn free_result(r CompileResult) {
 
 const leak_ok_src = "@component Mana { mp f32 @[min: 0, max: 50, unit: 'mp', desc: 'büyü'] n i32 }\n@event on_tick(e) with Mana {\n var k = 0\n for i in 0..3 {\n  if i > 1 { break }\n  k = k + i\n }\n e.Mana.mp = e.Mana.mp + k + 1\n}\n"
 const leak_bad_src = '@event on_tick(e) with Nope {\n e.X.y = zz\n}\n'
+const leak_err_srcs = [
+	"@event on_tick(e) {\n var a = abs(1, 2)\n}\n",
+	"@event on_tick(a, b) {\n}\n",
+	"@event on_tick(e) {\n var a = ~\n}\n",
+	"@component C { a f32 @[bogus: 1] }\n",
+	"@event on_tick(e) {\n while 1 {\n break\n}\n",
+]
 
 // Aynı kaynağı N kez derleyip sonucu bırakmak canlı tahsisi büyütmemeli: derleyici ara belleği ve dizeleri sızmamalı.
 fn test_compile_does_not_grow_live_heap() {
@@ -58,7 +65,12 @@ fn test_compile_does_not_grow_live_heap() {
 	defer {
 		reg.free()
 	}
-	for src in [leak_ok_src, leak_bad_src] {
+	// Hata yolları: her kayıtta bir hata dizesi üreten kaynaklar (derleyici geçici dizeleri sızdırmamalı).?
+	deep_expr := "@event on_tick(e) {\n var a = " + "(".repeat(300) + "1" + ")".repeat(300) + "\n}\n"
+	deep_block := "@event on_tick(e) {\n" + "if 1 {\n".repeat(300) + "}\n".repeat(300) + "}\n"
+	mut srcs := [leak_ok_src, leak_bad_src, deep_expr, deep_block]
+	srcs << leak_err_srcs
+	for src in srcs {
 		for _ in 0 .. 5 {
 			free_result(compile_with('t', src, &reg, CompileOpts{ redefine: true }))
 		}
