@@ -310,6 +310,8 @@ pub fn (s &Sim) script_component_bytes_used() u64 {
 // Betik bileşenlerinin düzen değişikliğini (proposed: aynı sayıda bileşen, değişmiş alanlar) uygular (tick dışında).
 // Kayıt açıksa kod 4. Bekleyen komutlar eski (comp, alan) indekslerini taşıdığından önce uygulanır. Yeni bir bölgede
 // tüm betik store'ları kurulur; sığmazsa kod 2 ve dünya, kayıt, bölge değişmez. Başarıda geçmiş temizlenir.
+// Kuyruk, çağrı hata verse de uygulanmış olur (geri alınamaz). Yüklü betiklerin FieldRef tabloları burada yenilenmez;
+// çağıran onları yeniden derler (Görev 3).
 pub fn (mut s Sim) migrate_components(proposed &ecs.Registry) ! {
 	if s.recorder.is_active() {
 		return error_with_code('kayıt açıkken bileşen düzeni değişemez', err_record_active)
@@ -329,8 +331,10 @@ pub fn (mut s Sim) migrate_components(proposed &ecs.Registry) ! {
 	memory.release(s.comp_region)
 	s.comp_region = region
 	s.comp_arena = arena
+	// Önce klonlanır, sonra eski kayıt bırakılır: proposed &s.reg ise de güvenli.
+	nreg := proposed.clone()
 	s.reg.free()
-	s.reg = proposed.clone()
+	s.reg = nreg
 	s.history.clear()
 }
 

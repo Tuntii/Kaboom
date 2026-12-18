@@ -162,3 +162,27 @@ fn test_migrate_entity_default() {
 	assert w.get_field(e0, id, 1)? == u64(null_entity)
 	assert w.get_field(e0, id, 0)? == u64(math.f32_bits(f32(0.5)))
 }
+
+// Korunan entity alanı 8 baytıyla kopyalanır; yanına eklenen yeni alan varsayılanında kalır.
+fn test_migrate_keeps_entity_reference() {
+	mut reg := core_registry() or { panic('registry basarisiz') }
+	id := reg.define('Link', [default_field('owner', .entity), default_field('hp', .f32_)]) or { panic(err) }
+	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	defer { memory.release(region) }
+	mut a := memory.LinearArena.new(region, 1 << 20)
+	mut w := World.new(mut a, &reg, 8) or { panic('World.new none') }
+	w.add_store(mut a, [FieldType.entity, .f32_]) or { panic(err) }
+	e := w.spawn() or { panic('spawn none') }
+	target := w.spawn() or { panic('spawn none') }
+	assert w.add_component(e, id) == .ok
+	assert w.set_field(e, id, 0, u64(target)) == .ok
+	mut nreg := reg.clone()
+	nreg.redefine(id, [default_field('tag', .i32_), default_field('owner', .entity), default_field('hp', .f32_), default_field('target', .entity)])!
+	r2 := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	defer { memory.release(r2) }
+	mut a2 := memory.LinearArena.new(r2, 1 << 20)
+	w.migrate_script_stores(&reg, &nreg, mut a2)!
+	assert w.get_field(e, id, 1)? == u64(target)
+	assert w.get_field(e, id, 3)? == u64(null_entity)
+	assert w.get_field(e, id, 0)? == 0
+}

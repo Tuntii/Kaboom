@@ -243,11 +243,13 @@ pub fn (mut r Registry) redefine(id u16, fields []FieldSchema) ! {
 	mut probe := Registry{}
 	probe.define(r.comps[id].name, fields)!
 	probe.free()
+	// Önce klonlanır, sonra eski dizi bırakılır: fields eski diziyle aynı olsa da güvenli.
+	cloned := fields.clone()
 	unsafe { r.comps[id].fields.free() }
 	r.comps[id] = ComponentSchema{
 		id:     id
 		name:   r.comps[id].name
-		fields: fields.clone()
+		fields: cloned
 		script: true
 	}
 }
