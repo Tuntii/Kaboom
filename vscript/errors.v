@@ -87,7 +87,7 @@ const msg_range_type = "aralık yalnız f32 ve i32 alanda olabilir: '{alan}'"
 const msg_range_order = "'{alan}' alanında min, max değerinden büyük"
 const msg_bad_component = 'geçersiz bileşen tanımı: {neden}'
 // E_COMPONENT_CONFLICT
-const msg_component_conflict = "'{ad}' bileşeni zaten tanımlı ve düzeni farklı; bileşenler değiştirilmez ya da silinmez, yeni ad seçin"
+const msg_component_conflict = "'{ad}' bileşeni zaten tanımlı ve düzeni farklı; çekirdek bileşen değişmez, betik bileşeninin düzeni yalnız betik yeniden yüklenirken değişir; düzeni eşleyin ya da yeni ad seçin"
 // E_REDEFINE_AFTER_USE
 const msg_redefine_after_use = 'bileşen yeniden tanımlanmadan önce kullanıldı; @component bloğunu kullanımlardan önceye taşı'
 // anlam hataları

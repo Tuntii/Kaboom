@@ -112,6 +112,7 @@ mut:
 	kmap       map[u64]int
 	ncomp_decl int // @component blok sayısı (kayıtta zaten olanlar dahil)
 	redefine   bool  // CompileOpts.redefine
+	seen       []ecs.ComponentSchema // bu dosyada kayıttaki adla bildirilen bloklar (yalnız redefine kipi)
 	used       []u16 // kayıttan çözülen bileşen id'leri (yalnız redefine kipinde tutulur)
 }
 

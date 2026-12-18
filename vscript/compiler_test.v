@@ -850,3 +850,33 @@ fn test_redefine_duplicate_in_file() {
 	res := compile_with('t', '@component Health { hp f32 shield f32 }\n@component Health { hp i32 }', &reg, CompileOpts{ redefine: true })
 	assert res.errors.len == 1 && res.errors[0].code == .e_component_conflict && res.errors[0].line == 2
 }
+
+fn redef_err(src string) []CompileError {
+	reg := redef_reg()
+	return compile_with('t', src, &reg, CompileOpts{ redefine: true }).errors
+}
+
+const redef_blk = '@component Health { hp f32 shield f32 }'
+
+fn test_redefine_after_use_variants() {
+	// yalnız with
+	assert redef_err('@event on_tick(e) with Health { }\n' + redef_blk)[0].code == .e_redefine_after_use
+	// yalnız yerleşik (has / add)
+	assert redef_err('@event on_tick(e) { x := has(e, Health) }\n' + redef_blk)[0].code == .e_redefine_after_use
+	assert redef_err('@event on_tick(e) { add(e, Health) }\n' + redef_blk)[0].code == .e_redefine_after_use
+	// ilk olmayan handler
+	e := redef_err('@event on_tick(e) { }\n@event on_tick(e) with Health { }\n' + redef_blk)
+	assert e.len == 1 && e[0].code == .e_redefine_after_use && e[0].line == 3
+}
+
+fn test_redefine_same_file_noop_then_different() {
+	e := redef_err('@component Health { hp f32 }\n' + redef_blk)
+	assert e.len == 1 && e[0].code == .e_component_conflict && e[0].line == 2
+	// aynı düzen iki kez: hata yok
+	assert redef_err('@component Health { hp f32 }\n@component Health { hp f32 }').len == 0
+}
+
+fn test_redefine_readonly_enforced() {
+	e := redef_err('@component Health { hp f32 @[readonly] }\n@event on_tick(e) with Health { e.Health.hp = 1 }')
+	assert e.len == 1 && e[0].code == .e_readonly
+}

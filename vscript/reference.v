@@ -205,7 +205,7 @@ pub const error_docs = [
 	},
 	ErrDoc{
 		code:     .e_component_conflict
-		desc:     '`@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı ya da bileşen çekirdek bileşenlerden biri. Bileşenler silinmez ya da değiştirilmez; yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz. Sıcak yeniden yüklemede (`script.reload`, aynı betiğin `script.load`u) betik bileşeninin düzeni değişebilir; çekirdek (statik) bileşen yine yeniden tanımlanamaz.'
+		desc:     '`@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı, bileşen çekirdek bileşenlerden biri ya da aynı dosyada ad iki farklı düzenle tanımlanmış. Çekirdek bileşen hiç değişmez. Betik bileşeninin düzeni yalnız sıcak yeniden yüklemede (`script.reload`, aynı betiğin `script.load`u) değişir; başka bir betik eski düzeni bildiriyorsa yeniden yükleme bu hatayla reddedilir. Bileşenler silinmez. Düzeni eşleyin ya da yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz.'
 	},
 	ErrDoc{
 		code:     .e_redefine_after_use

@@ -413,13 +413,16 @@ fn (mut c Compiler) component_decl() {
 	}
 	if id := c.reg.find(cname) {
 		old := c.reg.component(id) or { ecs.ComponentSchema{} }
-		for p in c.ch.redefined {
-			if p.id == id {
+		for p in c.seen {
+			if p.name == cname {
 				if !ecs.same_layout(p, cand) {
 					c.add_err(nt, .e_component_conflict, fill(msg_component_conflict, 'ad', cname), '')
 				}
 				return
 			}
+		}
+		if c.redefine {
+			c.seen << cand
 		}
 		if old.script && ecs.same_layout(old, cand) {
 			return
