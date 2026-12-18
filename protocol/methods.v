@@ -38,7 +38,7 @@ struct CommandDoc {
 const root_rule = '--root verilmişse path kökün içinde olmalı (mutlak ya da düz göreli, .. çözülmüş, Windows\'ta büyük/küçük harf duyarsız), yoksa 1014 path_outside_root; reddedilenler: sürücüye göreli yol (C:x), sürücüsüz kök-göreli yol (\\x; geçerli sürücüye çözülür, kökün içine düşmedikçe reddedilir), Windows\'ta ayrılmış aygıt adları (CON, NUL, COM1 ...) ve ilk iki karakterden sonra ":" içeren yol; sembolik bağlar ve birleşim noktaları çözülmez; başarılı sonuçta dönen path, io_error data.path ve derleme hatası file normal mutlak yoldur (1014 data.path gönderilen ham yolu gösterir); kök yoksa kısıt yok'
 
 // Alan değerlerinin JSON biçimi; değer alan komutlarının docs satırlarında ortaktır.
-const value_forms = 'value: f32 sayı ("inf", "-inf", "nan" metin), i32 tamsayı, bool true/false, entity tamsayı id ya da null, symbol 0..4294967295 tamsayı'
+const value_forms = 'value: f32 sayı (yazarken sonlu olmalı; entity.get ve .vscene sonsuz/NaN için "inf", "-inf", "nan" metnini kullanır), i32 tamsayı, bool true/false, entity tamsayı id ya da null, symbol 0..4294967295 tamsayı'
 
 const command_docs = [
 	CommandDoc{
@@ -99,7 +99,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'component.define'
 		params: '{"name": string, "fields": [{"name": string, "type": "f32"|"i32"|"bool"|"entity"|"symbol", "min"?: number, "max"?: number, "unit"?: string, "desc"?: string, "readonly"?: bool}]}'
-		result: '{"id": n}; 1..16 alan; min ve max yalnız f32 ve i32 alanda (verilmeyen uç tipin tam aralığıdır); bilinmeyen anahtar, bilinmeyen tip ve geçersiz ad -32602; aynı düzenle yeniden tanım hiçbir şey yapmaz ve mevcut id döner; bileşenler asla silinmez (sim.reset ve scene.load tanımları korur); aktif kayıt varken 1008; bileşen arenası ya da 64 bileşen sınırı dolduysa 1015 component_budget; farklı düzenle yeniden tanım ya da statik bileşen adı 1016 component_conflict. Değerler JSON\'da: f32 sayı ("inf", "-inf", "nan" metin), i32 aralıktaki tamsayı, bool true/false, entity tamsayı id (0..2^48-1) ya da null, symbol 0..4294967295 tamsayı'
+		result: '{"id": n}; 1..16 alan; min ve max yalnız f32 ve i32 alanda (verilmeyen uç tipin tam aralığıdır); bilinmeyen anahtar, bilinmeyen tip ve geçersiz ad -32602; aynı düzenle yeniden tanım hiçbir şey yapmaz ve mevcut id döner; bileşenler asla silinmez (sim.reset ve scene.load tanımları korur); aktif kayıt varken 1008; bileşen arenası ya da 64 bileşen sınırı dolduysa 1015 component_budget; farklı düzenle yeniden tanım ya da statik bileşen adı 1016 component_conflict. Değerler JSON\'da: f32 sayı (yazarken sonlu; entity.get ve .vscene "inf", "-inf", "nan" metni), i32 aralıktaki tamsayı, bool true/false, entity tamsayı id (0..2^48-1) ya da null, symbol 0..4294967295 tamsayı'
 	},
 	CommandDoc{
 		method: 'sim.state_hash'
@@ -159,7 +159,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'scene.load'
 		params: '{"path": string}'
-		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; dosyadaki entity alanları varlık sırasıdır (entities dizisindeki 0 tabanlı konum) ya da null; sürüm 2 dosyası betik bileşenlerini kendisi tanımlar (aynı ad aynı düzenle yeniden tanım no-op, farklı düzen ya da statik ad 1016, 64 bileşen sınırı ya da bileşen arenası 1015); hatalar: -32602 (biçim, aralık, sonlu olmayan sayı, varlık sırası aralık dışı; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error, 1014 path_outside_root; yol kuralı: ${root_rule}; kök verilmişken 1024 bayt sınırı mutlak yola uygulanır; doğrulama hataları dünyayı değiştirmez'
+		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; dosyadaki entity alanları varlık sırasıdır (entities dizisindeki 0 tabanlı konum) ya da null; sürüm 2 dosyası betik bileşenlerini kendisi tanımlar (aynı ad aynı düzenle yeniden tanım no-op, farklı düzen ya da statik ad 1016, 64 bileşen sınırı ya da bileşen arenası 1015); hatalar: -32602 (biçim, tip aralığı, varlık sırası aralık dışı; bildirilen min/max yüklemede uygulanmaz, betiğin yazdığı değer olduğu gibi yüklenir; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error, 1014 path_outside_root; yol kuralı: ${root_rule}; kök verilmişken 1024 bayt sınırı mutlak yola uygulanır; doğrulama hataları dünyayı değiştirmez'
 	},
 		CommandDoc{
 			method: 'script.load'
