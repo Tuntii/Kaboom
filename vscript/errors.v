@@ -26,6 +26,9 @@ pub enum ErrCode as u8 {
 	e_fuel
 	e_queue_full
 	e_bad_pc
+	// M6b Görev 5
+	e_bad_component
+	e_component_conflict
 }
 
 // Ajana giden ad: E_SYNTAX gibi.
@@ -61,9 +64,9 @@ const msg_expect = '{ne} bekleniyor, {bulunan} bulundu'
 const msg_expr_expected = 'ifade bekleniyor, {bulunan} bulundu'
 const msg_stmt_end = 'deyim sonu bekleniyor, {bulunan} bulundu'
 const msg_bad_number = 'geçersiz sayı {bulunan}'
-const msg_unknown_block = "bilinmeyen blok {ad}; M6a'da yalnız @event var"
-const msg_top_level = 'üst düzeyde yalnız @event bloğu olabilir'
-const msg_empty_script = 'betik boş: en az bir @event bekleniyor'
+const msg_unknown_block = 'bilinmeyen blok {ad}; yalnız @event ve @component var'
+const msg_top_level = 'üst düzeyde yalnız @event ve @component bloğu olabilir'
+const msg_empty_script = 'betik boş: en az bir @event ya da @component bekleniyor'
 const msg_expr_stmt = 'ifade deyim olarak kullanılamaz; atama ya da yerleşik çağrı bekleniyor'
 // E_BAD_TOKEN
 const msg_bad_char = "beklenmeyen karakter '{karakter}'"
@@ -71,6 +74,18 @@ const msg_string_unsupported = 'string desteklenmiyor'
 const msg_unclosed_comment = 'kapanmamış blok yorumu'
 const msg_non_ascii = 'ASCII olmayan karakter'
 const msg_bad_token = 'geçersiz token'
+const msg_unclosed_string = 'kapanmamış string'
+// E_BAD_COMPONENT
+const msg_bad_field_type = "bilinmeyen alan tipi '{ad}'; geçerli tipler: f32, i32, bool, entity, symbol"
+const msg_dup_field = "'{bileşen}.{alan}' alanı zaten tanımlı"
+const msg_too_many_comp_fields = "'{bileşen}' bileşeni en çok 16 alan taşıyabilir"
+const msg_no_fields = "'{bileşen}' bileşeni en az bir alan içermeli"
+const msg_unknown_attr = "bilinmeyen öznitelik '{ad}'; geçerliler: min, max, unit, desc, readonly"
+const msg_range_type = "aralık yalnız f32 ve i32 alanda olabilir: '{alan}'"
+const msg_range_order = "'{alan}' alanında min, max değerinden büyük"
+const msg_bad_component = 'geçersiz bileşen tanımı: {neden}'
+// E_COMPONENT_CONFLICT
+const msg_component_conflict = "'{ad}' bileşeni zaten tanımlı ve düzeni farklı; bileşenler değiştirilmez ya da silinmez, yeni ad seçin"
 // anlam hataları
 const msg_unknown_component = "bilinmeyen bileşen '{ad}'"
 const msg_unknown_field = "'{bileşen}' bileşeninde '{alan}' alanı yok"
@@ -121,6 +136,16 @@ const compile_msgs = [
 	MsgTmpl{.e_bad_token, msg_unclosed_comment},
 	MsgTmpl{.e_bad_token, msg_non_ascii},
 	MsgTmpl{.e_bad_token, msg_bad_token},
+	MsgTmpl{.e_bad_token, msg_unclosed_string},
+	MsgTmpl{.e_bad_component, msg_bad_field_type},
+	MsgTmpl{.e_bad_component, msg_dup_field},
+	MsgTmpl{.e_bad_component, msg_too_many_comp_fields},
+	MsgTmpl{.e_bad_component, msg_no_fields},
+	MsgTmpl{.e_bad_component, msg_unknown_attr},
+	MsgTmpl{.e_bad_component, msg_range_type},
+	MsgTmpl{.e_bad_component, msg_range_order},
+	MsgTmpl{.e_bad_component, msg_bad_component},
+	MsgTmpl{.e_component_conflict, msg_component_conflict},
 	MsgTmpl{.e_unknown_component, msg_unknown_component},
 	MsgTmpl{.e_unknown_field, msg_unknown_field},
 	MsgTmpl{.e_readonly, msg_readonly},

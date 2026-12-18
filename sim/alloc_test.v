@@ -217,3 +217,32 @@ fn test_unload_and_reload_free_chunk() {
 	assert errs.len == 2
 	assert errs[0].script == 'a' && errs[1].script == 'a'
 }
+
+// Betik bileşeni olan dünyada da tick tahsissizdir.
+fn test_step_zero_allocs_with_script_component() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap ile calistir')
+		return
+	}
+	cfg := Config{
+		capacity:        1024
+		queue_capacity:  1024
+		record_capacity: 64
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	id := s.define_component('Health', [ecs.default_field('hp', .f32_)]) or { panic(err) }
+	for _ in 0 .. 1000 {
+		e := s.world.spawn() or { panic('spawn none') }
+		assert s.world.add_component(e, ecs.transform_id) == .ok
+		assert s.world.add_component(e, id) == .ok
+	}
+	before := memory.heap_alloc_count()
+	for _ in 0 .. 100 {
+		s.step()
+	}
+	assert memory.heap_alloc_count() == before
+}

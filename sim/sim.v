@@ -29,6 +29,8 @@ pub:
 	event_capacity u32 = 65_536
 	script_fuel    u32 = 10_000
 	error_ring     u32 = 256
+	// Betik bileşenlerinin depoları için arena (M6b); ilk define_component'te ayrılır, bytes_needed'a girmez.
+	script_component_bytes u64 = 64 * 1024 * 1024
 }
 
 fn (c Config) contact_cap() u32 {
@@ -43,7 +45,7 @@ pub fn (c Config) bytes_needed(reg &ecs.Registry) u64 {
 	words := (u64(c.capacity) + 63) / 64
 	total += u64(c.capacity) * 6 + words * 8
 	allocs += 3
-	for id in u16(0) .. reg.count() {
+	for id in u16(0) .. reg.static_count() {
 		schema := reg.component(id) or { break }
 		// Sparse ve dense dizileri u32.
 		total += u64(c.capacity) * 8
@@ -85,6 +87,9 @@ mut:
 	cfg        Config
 	reg        ecs.Registry
 	rt         ScriptRt
+	// Betik bileşeni arenası (M6b): ilk define'da ayrılır, free bırakır.
+	comp_region &u8 = unsafe { nil }
+	comp_arena  memory.LinearArena
 	// Betik aşaması süresi (ns); script_timing açıkken son tick için doldurulur.
 	script_timing bool
 	script_ns     u64
@@ -121,8 +126,35 @@ pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Si
 		parent.rewind(m)
 		return none
 	}
+	mut my_reg := reg.clone()
+	mut world2 := world
+	mut comp_region := &u8(unsafe { nil })
+	mut comp_arena := memory.LinearArena.new(unsafe { nil }, 0)
+	if my_reg.static_count() < my_reg.count() {
+		comp_region = memory.reserve(cfg.script_component_bytes) or {
+			my_reg.free()
+			parent.rewind(m)
+			return none
+		}
+		comp_arena = memory.LinearArena.new(comp_region, cfg.script_component_bytes)
+		for id in my_reg.static_count() .. my_reg.count() {
+			schema := my_reg.component(id) or { break }
+			mut types := field_types(schema.fields)
+			world2.add_store(mut comp_arena, types) or {
+				unsafe { types.free() }
+				my_reg.free()
+				world2.free()
+				memory.release(comp_region)
+				parent.rewind(m)
+				return none
+			}
+			unsafe { types.free() }
+		}
+	}
 	return Sim{
-		world:      world
+		comp_region: comp_region
+		comp_arena:  comp_arena
+		world:      world2
 		queue:      queue
 		recorder:   recorder
 		history:    history
@@ -134,7 +166,7 @@ pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Si
 		iterations: cfg.iterations
 		simd:       cfg.simd
 		cfg:        cfg
-		reg:        *reg
+		reg:        my_reg
 	}
 }
 
@@ -143,8 +175,19 @@ pub fn Sim.new(mut parent memory.LinearArena, reg &ecs.Registry, cfg Config) ?Si
 pub fn (mut s Sim) free() {
 	s.world.free()
 	s.rt.release()
+	s.reg.free()
+	if s.comp_region != unsafe { nil } {
+		memory.release(s.comp_region)
+		s.comp_region = unsafe { nil }
+		s.comp_arena = memory.LinearArena.new(unsafe { nil }, 0)
+	}
 	// Açık kaydın dünya görüntüsü de bırakılır; sunucu kayıt ortasında kapanabilir.
 	s.recorder.stop()
+}
+
+// Motorun kendi kaydı (script bileşenleri dahil); Sim.free sonrası geçersizdir.
+pub fn (s &Sim) registry() &ecs.Registry {
+	return &s.reg
 }
 
 pub fn (mut s Sim) push(c cmd.Command) cmd.PushResult {
@@ -253,4 +296,47 @@ pub fn (mut s Sim) start_recording() {
 
 pub fn (s &Sim) state_hash() u64 {
 	return state_hash(&s.world, s.current_tick)
+}
+
+fn field_types(fields []ecs.FieldSchema) []ecs.FieldType {
+	return fields.map(it.typ)
+}
+
+// Betik bileşeni arenasının kullanılan baytı; hiç tanım yoksa 0.
+pub fn (s &Sim) script_component_bytes_used() u64 {
+	return s.comp_arena.used()
+}
+
+// Çalışma zamanında bileşen tanımlar ve deposunu arenadan açar (tick dışında). Aynı düzenle yeniden tanım mevcut id'yi
+// döner; farklı düzen ya da statik adla çakışma kod 3, arena/üst sınır aşımı kod 2.
+pub fn (mut s Sim) define_component(name string, fields []ecs.FieldSchema) !u16 {
+	if id := s.reg.find(name) {
+		old := s.reg.component(id) or { return error('bileşen okunamadı: ${name}') }
+		if old.script && ecs.same_layout(old, ecs.ComponentSchema{ name: name, fields: fields }) {
+			return id
+		}
+		return error_with_code('bileşen ${name} farklı düzenle zaten tanımlı', err_component_conflict)
+	}
+	if s.comp_region == unsafe { nil } {
+		s.comp_region = memory.reserve(s.cfg.script_component_bytes) or {
+			return error_with_code('betik bileşen arenası için ${s.cfg.script_component_bytes} bayt ayrılamadı', err_component_budget)
+		}
+		s.comp_arena = memory.LinearArena.new(s.comp_region, s.cfg.script_component_bytes)
+	}
+	m := s.comp_arena.mark()
+	n := s.reg.count()
+	if n >= ecs.max_components {
+		return error_with_code('bileşen üst sınırı aşıldı: ${ecs.max_components}', err_component_budget)
+	}
+	id := s.reg.define(name, fields)!
+	mut types := field_types(fields)
+	defer {
+		unsafe { types.free() }
+	}
+	s.world.add_store(mut s.comp_arena, types) or {
+		s.comp_arena.rewind(m)
+		s.reg.truncate(n)
+		return error_with_code('bileşen ${name} deposu betik arenasına sığmadı', err_component_budget)
+	}
+	return id
 }

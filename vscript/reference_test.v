@@ -39,7 +39,7 @@ fn test_every_error_code_has_row() {
 fn test_runtime_rows_match_vm_messages() {
 	mut n := 0
 	for d in error_docs {
-		if d.code == .e_type || u8(d.code) > u8(ErrCode.e_type) {
+		if u8(d.code) >= u8(ErrCode.e_type) && u8(d.code) <= u8(ErrCode.e_bad_pc) {
 			assert d.template != '' && d.template == err_message(d.code), '${d.code.name()}: şablon VM mesajıyla uyuşmuyor'
 			n++
 		} else {
@@ -256,7 +256,7 @@ fn test_fill_and_tmpl_matches() {
 
 // Lexer.error_message'ın her dalı bildirilmiş bir e_bad_token şablonuna uymalı.
 fn test_lexer_error_messages_match_templates() {
-	for src in ['"', '/*', '\xC3', '$'] {
+	for src in ['"', "'x", '/*', '\xC3', '$'] {
 		l := new_lexer(src)
 		msg := l.error_message(Token{
 			kind:  .error

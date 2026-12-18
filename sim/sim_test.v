@@ -132,3 +132,127 @@ fn test_new_failure_rewinds_parent() {
 	}
 	assert a.used() == 0
 }
+
+fn health_fields() []ecs.FieldSchema {
+	return [ecs.default_field('hp', .f32_)]
+}
+
+fn test_define_component_creates_store() {
+	cfg := Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	id := s.define_component('Health', health_fields())!
+	assert id == s.reg.count() - 1
+	e := s.world.spawn() or { panic('spawn none') }
+	s.push(cmd.Command{ kind: .add_component, source: .agent, comp: id, entity: e })
+	s.push(cmd.Command{ kind: .set_field, source: .agent, comp: id, field: 0, entity: e, value: u64(math.f32_bits(f32(7.5))) })
+	s.step()
+	assert read_f32(&s, e, id, 0) == 7.5
+	assert s.script_component_bytes_used() > 0
+}
+
+fn test_define_identical_is_noop_and_conflict() {
+	cfg := Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	id := s.define_component('Health', health_fields())!
+	n := s.reg.count()
+	assert (s.define_component('Health', health_fields())!) == id
+	s.define_component('Health', [ecs.default_field('hp', .i32_)]) or {
+		assert err.code() == err_component_conflict
+		assert s.reg.count() == n
+		assert s.world.store_count() == n
+		return
+	}
+	assert false
+}
+
+fn test_define_max_components_is_budget_error() {
+	cfg := Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	for i in int(s.reg.count()) .. ecs.max_components {
+		s.define_component('C${i}', health_fields())!
+	}
+	s.define_component('Extra', health_fields()) or {
+		assert err.code() == err_component_budget
+		return
+	}
+	assert false
+}
+
+fn test_define_budget() {
+	cfg := Config{
+		capacity:               1000
+		queue_capacity:         64
+		record_capacity:        64
+		script_component_bytes: 1024
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	n := s.reg.count()
+	s.define_component('Health', health_fields()) or {
+		assert err.code() == err_component_budget
+		assert s.reg.count() == n
+		assert s.world.store_count() == n
+		assert s.reg.static_count() == n
+		return
+	}
+	assert false
+}
+
+fn test_new_sim_rebuilds_script_stores() {
+	cfg := Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+	}
+	mut a, ra := open_sim(cfg)
+	defer {
+		a.free()
+		memory.release(ra)
+	}
+	id := a.define_component('Health', health_fields())!
+	need := cfg.bytes_needed(&a.reg)
+	rb := memory.reserve(need) or { panic('reserve basarisiz') }
+	defer {
+		memory.release(rb)
+	}
+	mut arena := memory.LinearArena.new(rb, need)
+	mut b := Sim.new(mut arena, &a.reg, cfg) or { panic('Sim.new none') }
+	defer {
+		b.free()
+	}
+	assert b.world.store_count() == a.reg.count()
+	e := b.world.spawn() or { panic('spawn none') }
+	assert b.world.add_component(e, id) == .ok
+	assert b.world.set_field(e, id, 0, u64(math.f32_bits(f32(2.0)))) == .ok
+	assert read_f32(&b, e, id, 0) == 2.0
+	// Kopya bağımsızdır: B'deki tanım A'yı değiştirmez.
+	_ = b.define_component('Other', health_fields())!
+	assert a.reg.count() == b.reg.count() - 1
+}

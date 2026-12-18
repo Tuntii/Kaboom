@@ -123,6 +123,9 @@ fn (mut rt ScriptRt) release() {
 
 // load_script'in bölge ayıramama hatasının kodu (çağıran bunu iç hata olarak ayırır).
 pub const err_script_region = 1
+// define_component hata kodları: arena/üst sınır aşımı, farklı düzenle çakışma.
+pub const err_component_budget = 2
+pub const err_component_conflict = 3
 
 // Çalışma zamanını ilk kez kurar (B2). Tick dışında, yalnız load_script'ten çağrılır; zaten varsa bir şey yapmaz.
 fn (mut s Sim) ensure_rt() ! {

@@ -63,9 +63,28 @@ Betik yazmaları bu yüzden bir sonraki tick'in 1. adımında uygulanır.
 - Çalışma zamanı hataları hata tamponuna yazılır (`script.errors`); motor çökmez.
 - Derleme hataları bir seferde en çok 16 tane toplanır ve her biri dosya, satır, sütun ve bir `hint` ile gösterilir.
 
+## Betik bileşenleri (`@component`)
+
+Betik kendi bileşenini tanımlayabilir; `script.load` bileşeni, handler yüklenmeden önce tanımlar. Dosya yalnız `@component` bloklarından da oluşabilir.
+
+```v
+@component Health { hp f32 @[min: 0, max: 100, unit: 'hp', desc: 'can'] armor i32 }
+
+@event on_collision(a, b) with Health {
+    a.Health.hp = a.Health.hp - 10
+}
+```
+
+- Alan tipleri `f32 i32 bool entity symbol`; 1..16 alan, ayraç yok. Öznitelikler `@[...]` içinde virgülle ayrılır: `min`, `max` (yalnız `f32` ve `i32`; negatif olabilir), `unit`, `desc` (tek tırnaklı string), `readonly`.
+- Tek tırnaklı string yalnız öznitelik listesinde geçerlidir; başka yerde E_SYNTAX.
+- Aynı ad ve aynı düzenle yeniden tanım hiçbir şey yapmaz; farklı düzen ya da çekirdek bileşen adı E_COMPONENT_CONFLICT. Bileşenler silinmez.
+- Derleme hatasında ve çakışmada hiçbir bileşen tanımlanmaz ve betik yüklenmez. Bileşen bütçesi (1015) ya da yükleme hatası listenin ortasında olursa önceki bileşenler tanımlı kalır; aynı betiği yeniden yüklemek bunlar için no-op'tur.
+- `min` ve `max` yalnız protokol yazmalarında (`component.set`, `entity.spawn`, `component.add`) uygulanır; betik yazmaları sınırlanmaz. `scene.load` da bunları düzenleme kısıtı sayar: tipine uyan aralık dışı değer (sonlu olmayan `f32` dahil) yüklenir, böylece betiğin yazdığı kaydedilen sahne yeniden açılır.
+- Tek tırnaklı stringte kaçış yoktur: `'` ve satır sonu yazılamaz.
+
 ## M6a kısıtları
 
-- String literal yoktur. `"` bir sözcük hatasıdır.
+- String literal yoktur. Çift tırnaklı string yoktur, `"` bir sözcük hatasıdır; tek tırnaklı string yalnız `@component` öznitelik listesinde geçer.
 - Betikler varlık oluşturamaz (`spawn` yoktur). Varlık oluşturma motor tarafındadır.
 - Sayı literalleri f64'tür. Bileşen alanı okunurken tipine göre kutulanır, yazılırken alan tipine dönüştürülür. Dönüşemeyen değer (ör. `f32` alana `bool`) çalışma zamanı hatasıdır.
 
@@ -100,6 +119,7 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `for i in a .. b { }` | a dahil, b hariç aralık döngüsü. |
 | `break / continue` | En içteki döngüden çıkar / sonraki turu başlatır. |
 | `return` | Handler'dan döner. |
+| `@component Ad { alan tip @[min: 0, max: 100, unit: 'hp', desc: 'açıklama', readonly] ... }` | Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT. Dosya yalnız `@component` içerebilir. Tek tırnaklı stringte kaçış yoktur: `'` ve satır sonu yazılamaz, `desc` ve `unit` bunları içeremez. |
 | `yerleşik(...)` | Yerleşik çağrısı deyim olarak yazılabilir; deyim olarak yalnız yerleşik çağrı ve alan ataması geçerlidir, başka ifade E_SYNTAX verir. |
 
 ### İfadeler ve öncelik
@@ -156,8 +176,8 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 
 | Kod | Mesaj şablonu | Açıklama |
 |---|---|---|
-| `E_SYNTAX` | `{ne} bekleniyor, {bulunan} bulundu`<br>`ifade bekleniyor, {bulunan} bulundu`<br>`deyim sonu bekleniyor, {bulunan} bulundu`<br>`geçersiz sayı {bulunan}`<br>`bilinmeyen blok {ad}; M6a'da yalnız @event var`<br>`üst düzeyde yalnız @event bloğu olabilir`<br>`betik boş: en az bir @event bekleniyor`<br>`ifade deyim olarak kullanılamaz; atama ya da yerleşik çağrı bekleniyor` | Dilbilgisine uymayan yapı. Derleyici deyim sonuna kadar atlar; o aralıktaki ek hatalar bastırılır. |
-| `E_BAD_TOKEN` | `beklenmeyen karakter '{karakter}'`<br>`string desteklenmiyor`<br>`kapanmamış blok yorumu`<br>`ASCII olmayan karakter`<br>`geçersiz token` | Sözcük hatası. M6a'da string literal yok; `"` burada reddedilir. |
+| `E_SYNTAX` | `{ne} bekleniyor, {bulunan} bulundu`<br>`ifade bekleniyor, {bulunan} bulundu`<br>`deyim sonu bekleniyor, {bulunan} bulundu`<br>`geçersiz sayı {bulunan}`<br>`bilinmeyen blok {ad}; yalnız @event ve @component var`<br>`üst düzeyde yalnız @event ve @component bloğu olabilir`<br>`betik boş: en az bir @event ya da @component bekleniyor`<br>`ifade deyim olarak kullanılamaz; atama ya da yerleşik çağrı bekleniyor` | Dilbilgisine uymayan yapı. Derleyici deyim sonuna kadar atlar; o aralıktaki ek hatalar bastırılır. |
+| `E_BAD_TOKEN` | `beklenmeyen karakter '{karakter}'`<br>`string desteklenmiyor`<br>`kapanmamış blok yorumu`<br>`ASCII olmayan karakter`<br>`geçersiz token`<br>`kapanmamış string` | Sözcük hatası. Çift tırnaklı string yok, `"` reddedilir; tek tırnaklı string yalnız `@component` öznitelik listesinde geçerlidir ve satır sonuna kadar kapanmazsa bu hata verilir. |
 | `E_UNKNOWN_COMPONENT` | `bilinmeyen bileşen '{ad}'` | Kayıtlı olmayan bileşen adı (`with` listesi ya da `e.Bileşen`). `hint` en yakın adı önerir. |
 | `E_UNKNOWN_FIELD` | `'{bileşen}' bileşeninde '{alan}' alanı yok` | Bileşen şemasında olmayan alan. `hint` en yakın adı önerir. |
 | `E_READONLY` | `'{bileşen}.{alan}' salt okunur` | Şemada salt okunur işaretli alana atama. |
@@ -172,6 +192,8 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `E_TOO_MANY_FIELDS` | `alan tablosu sınırı aşıldı (256 farklı alan)` | Bir chunk 256 farklı (bileşen, alan) çiftinden fazla kullanamaz. |
 | `E_JUMP_TOO_FAR` | `atlama çok uzun (en çok 32768 buyruk); bloğu küçültün`<br>`döngü gövdesi çok uzun (en çok 32767 buyruk)` | Atlama ofseti 16 bit sBx'e sığmadı (ileri en çok 32768, geri en çok 32767 buyruk). |
 | `E_TOO_DEEP` | `blok iç içeliği sınırı aşıldı ({sinir})`<br>`ifade iç içeliği sınırı aşıldı ({sinir})` | İfade iç içeliği ve blok iç içeliği ayrı sayaçlarla sınırlıdır; her biri 256'yı aşamaz. |
+| `E_BAD_COMPONENT` | `bilinmeyen alan tipi '{ad}'; geçerli tipler: f32, i32, bool, entity, symbol`<br>`'{bileşen}.{alan}' alanı zaten tanımlı`<br>`'{bileşen}' bileşeni en çok 16 alan taşıyabilir`<br>`'{bileşen}' bileşeni en az bir alan içermeli`<br>`bilinmeyen öznitelik '{ad}'; geçerliler: min, max, unit, desc, readonly`<br>`aralık yalnız f32 ve i32 alanda olabilir: '{alan}'`<br>`'{alan}' alanında min, max değerinden büyük`<br>`geçersiz bileşen tanımı: {neden}` | `@component` tanımı geçersiz: bilinmeyen alan tipi, tekrarlı alan, 16'dan fazla ya da hiç alan yok, bilinmeyen öznitelik, `f32` ve `i32` dışında alanda `min`/`max`, `min > max` ya da tipin aralığı dışında sınır. Derleme hatasında hiçbir bileşen tanımlanmaz. |
+| `E_COMPONENT_CONFLICT` | `'{ad}' bileşeni zaten tanımlı ve düzeni farklı; bileşenler değiştirilmez ya da silinmez, yeni ad seçin` | `@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı ya da bileşen çekirdek bileşenlerden biri. Bileşenler silinmez ya da değiştirilmez; yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz. |
 | `E_TYPE` | `işlenen tipi uygun değil` | Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı). |
 | `E_DIV_ZERO` | `sıfıra bölme` | Çalışma zamanı. Yalnız iki i32 işlenenle `/` ve `%`; f64 bölme IEEE kurallarıyla çalışır. |
 | `E_MISSING_COMPONENT` | `varlıkta bileşen yok` | Çalışma zamanı. Okunan ya da yazılan alanın bileşeni varlıkta yok. |

@@ -2,7 +2,6 @@ module vscript
 
 // Derleyici: Pratt ifade ayrıştırıcısı, alan erişimi ve yerleşik çağrılar.
 
-import ecs
 import strconv
 
 fn infix_bp(k TokKind) int {
@@ -194,7 +193,7 @@ fn (mut c Compiler) field(obj int, can_assign bool) int {
 	mut fidx := 0
 	mut readonly := false
 	if cid := c.find_comp(ct) {
-		s := c.reg.component(cid) or { ecs.ComponentSchema{} }
+		s := c.comp_schema(cid)
 		fname := c.lex.text(ft)
 		if fi := s.field_index(fname) {
 			readonly = s.fields[fi].readonly

@@ -55,8 +55,7 @@ fn (s SavedId) val() Val {
 pub struct Server {
 mut:
 	cfg        sim.Config
-	reg        ecs.Registry
-	region     &u8
+	region    &u8
 	req_region &u8
 	engine     sim.Sim
 	is_paused  bool
@@ -87,7 +86,11 @@ const last_path_cap = 1024
 
 // Bölgeyi cfg.bytes_needed kadar rezerve eder, istek arenasını ayırır ve Sim'i kurar.
 pub fn Server.new(cfg sim.Config) !Server {
-	reg := ecs.core_registry()!
+	mut reg := ecs.core_registry()!
+	// Sim kaydı klonlar; yerel kopya her yolda bırakılır, tek sahip engine.reg olur.
+	defer {
+		reg.free()
+	}
 	need := cfg.bytes_needed(&reg)
 	region := memory.reserve(need) or { return error('protocol: bölge ayrilamadi (${need} bayt)') }
 	req_region := memory.reserve(request_arena_bytes(cfg)) or {
@@ -103,7 +106,6 @@ pub fn Server.new(cfg sim.Config) !Server {
 	arena_set(req_region, request_arena_bytes(cfg))
 	return Server{
 		cfg:        cfg
-		reg:        reg
 		region:     region
 		req_region: req_region
 		engine:     engine
@@ -141,8 +143,13 @@ pub fn (s &Server) world() &ecs.World {
 	return &s.engine.world
 }
 
+// Kayıt tek sahiplidir: motorun kendi kopyası (script bileşenleri dahil). Sim.reset sonrası işaretçi değişir.
+fn (s &Server) reg() &ecs.Registry {
+	return s.engine.registry()
+}
+
 pub fn (s &Server) registry() &ecs.Registry {
-	return &s.reg
+	return s.reg()
 }
 
 pub fn (s &Server) paused() bool {
@@ -296,6 +303,7 @@ fn (mut s Server) dispatch(method string, p Val) !Val {
 		'schema.commands' { return schema_commands() }
 		'sim.step' { return s.sim_step(p) }
 		'sim.reset' { return s.sim_reset() }
+		'component.define' { return s.component_define(p) }
 		'sim.state_hash' { return s.sim_state_hash() }
 		'sim.physics_stats' { return s.sim_physics_stats() }
 		'sim.pause' { return s.sim_pause() }

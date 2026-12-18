@@ -8,6 +8,7 @@ import winfile
 
 // strtof std sınıfıdır, V sarmalayıcısı yoktur.
 fn C.strtof(s &char, endp voidptr) f32
+fn C.strtod(s &char, endp voidptr) f64
 
 // En kısa geri-dönüşlü f32 metni (testler ve kısa kullanım için; yeni string ayırır).
 pub fn f32_text(v f32) string {
@@ -81,6 +82,105 @@ fn write_scene_key(mut b strings.Builder, name string) {
 	b.write_string('":')
 }
 
+// Şema sınırı (min/max) için en kısa geri-dönüşlü f64 metni; tampon ayırmaz.
+fn write_f64_text(mut b strings.Builder, x f64) {
+	if x == math.floor(x) && math.abs(x) < 1e15 && math.f64_bits(x) != 0x8000000000000000 {
+		b.write_decimal(i64(x))
+		return
+	}
+	mut buf := [32]u8{}
+	for p in 1 .. 18 {
+		unsafe {
+			C.snprintf(&char(&buf[0]), 32, &char('%.*g'.str), p, x)
+		}
+		if p == 17 || C.strtod(&char(&buf[0]), unsafe { nil }) == x {
+			break
+		}
+	}
+	unsafe { b.write_ptr(&u8(&buf[0]), int(C.strlen(&char(&buf[0])))) }
+}
+
+// Serbest metin (unit, desc) JSON dizesi olarak: tırnak, ters bölü ve denetim karakterleri kaçışlanır.
+fn write_scene_string(mut b strings.Builder, s string) {
+	b.write_u8(`"`)
+	for c in s {
+		match c {
+			`"` { b.write_string('\\"') }
+			`\\` { b.write_string('\\\\') }
+			`\n` { b.write_string('\\n') }
+			`\r` { b.write_string('\\r') }
+			`\t` { b.write_string('\\t') }
+			else {
+				if c < 0x20 {
+					b.write_string('\\u00')
+					b.write_u8(`0` + (c >> 4))
+					b.write_u8(if c & 15 < 10 { `0` + (c & 15) } else { `a` + (c & 15) - 10 })
+				} else {
+					b.write_u8(c)
+				}
+			}
+		}
+	}
+	b.write_u8(`"`)
+}
+
+// Betik bileşeni şeması (v2 "components"): yalnız script bileşenler, id sırasıyla.
+fn write_scene_schema(mut b strings.Builder, reg &ecs.Registry) {
+	b.write_string(',"components":[')
+	for id in reg.static_count() .. reg.count() {
+		schema := reg.component(id) or { continue }
+		assert scene_ident(schema.name)
+		if id > reg.static_count() {
+			b.write_u8(`,`)
+		}
+		b.write_string('{"name":"')
+		b.write_string(schema.name)
+		b.write_string('","fields":[')
+		for fi, f in schema.fields {
+			assert scene_ident(f.name)
+			if fi > 0 {
+				b.write_u8(`,`)
+			}
+			b.write_string('{"name":"')
+			b.write_string(f.name)
+			b.write_string('","type":"')
+			b.write_string(f.typ.name())
+			b.write_u8(`"`)
+			if f.ranged {
+				b.write_string(',"min":')
+				write_f64_text(mut b, f.min)
+				b.write_string(',"max":')
+				write_f64_text(mut b, f.max)
+			}
+			if f.unit.len > 0 {
+				b.write_string(',"unit":')
+				write_scene_string(mut b, f.unit)
+			}
+			if f.desc.len > 0 {
+				b.write_string(',"desc":')
+				write_scene_string(mut b, f.desc)
+			}
+			if f.readonly {
+				b.write_string(',"readonly":true')
+			}
+			b.write_u8(`}`)
+		}
+		b.write_string(']}')
+	}
+	b.write_u8(`]`)
+}
+
+// e'nin dosyadaki sırası: kendisinden önceki canlı varlıkların sayısı (shortcut: O(n) tarama; çok başvurulu büyük sahnede indeks tablosuna geçilir).
+fn scene_ordinal(alloc &ecs.EntityAllocator, e ecs.EntityID) int {
+	mut k := 0
+	for i in u32(0) .. e.index() {
+		if _ := alloc.handle_at(i) {
+			k++
+		}
+	}
+	return k
+}
+
 // .vscene metni: canlı varlıklar index sırasıyla, bileşenler kayıt sırasıyla, alanlar şema sırasıyla.
 // readonly alanlar (prev_*) yazılmaz: sistem her kare yeniden hesaplar. Yalnız f32 alanlar yazılır (entity.get ile aynı).
 pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
@@ -90,8 +190,13 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 		unsafe { b.free() }
 	}
 	alloc := w.entities()
-	b.write_string('{"format":"vscene","version":1,"capacity":')
+	// Betik bileşeni yoksa v1 (bayt bayt eskisi gibi); varsa v2 ve şema bölümü.
+	has_script := reg.static_count() < reg.count()
+	b.write_string(if has_script { '{"format":"vscene","version":2,"capacity":' } else { '{"format":"vscene","version":1,"capacity":' })
 	b.write_decimal(i64(w.capacity()))
+	if has_script {
+		write_scene_schema(mut b, reg)
+	}
 	b.write_string(',"entities":[')
 	b.write_u8(`\n`)
 	mut first := true
@@ -124,7 +229,6 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 				if f.readonly {
 					continue
 				}
-				assert f.typ == .f32_, 'non-f32 field ${schema.name}.${f.name} not supported by .vscene v1'
 				assert scene_ident(f.name)
 				bits := w.get_field(e, id, u16(fi)) or {
 					assert false, 'entity ${u64(e)} has no value for ${schema.name}.${f.name}'
@@ -135,15 +239,31 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 				}
 				first_field = false
 				write_scene_key(mut b, f.name)
-				val := math.f32_from_bits(u32(bits))
-				// Sonsuz ve NaN JSON sayısı değildir: tırnaklı metin olarak yazılır.
-				quote := math.is_nan(f64(val)) || math.is_inf(f64(val), 0)
-				if quote {
-					b.write_u8(`"`)
-				}
-				write_f32_text(mut b, val)
-				if quote {
-					b.write_u8(`"`)
+				match f.typ {
+					.f32_ {
+						val := math.f32_from_bits(u32(bits))
+						// Sonsuz ve NaN JSON sayısı değildir: tırnaklı metin olarak yazılır.
+						quote := math.is_nan(f64(val)) || math.is_inf(f64(val), 0)
+						if quote {
+							b.write_u8(`"`)
+						}
+						write_f32_text(mut b, val)
+						if quote {
+							b.write_u8(`"`)
+						}
+					}
+					.i32_ { b.write_decimal(i64(i32(u32(bits)))) }
+					.bool_ { b.write_string(if u32(bits) != 0 { 'true' } else { 'false' }) }
+					.entity {
+						// Dosyada varlık sırası: canlı olmayan başvuru null olur (yükleme dünyayı baştan kurar).
+						ref := ecs.EntityID(bits)
+						if bits == u64(ecs.null_entity) || !alloc.is_alive(ref) {
+							b.write_string('null')
+						} else {
+							b.write_decimal(i64(scene_ordinal(alloc, ref)))
+						}
+					}
+					.symbol { b.write_decimal(i64(u32(bits))) }
 				}
 			}
 			b.write_u8(`}`)

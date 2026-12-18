@@ -190,3 +190,20 @@ fn hier_click(mut c ui.Context, mut e Editor, mut srv protocol.Server, x f32, y 
 	up.released[0] = true
 	hier_frame(mut c, mut e, mut srv, up)
 }
+
+// Çalışma anında tanımlanan bileşen, kayıt büyüyünce rozet harfini alır.
+fn test_badges_after_define() {
+	mut srv := hier_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	hier_spawn(mut srv, 0, 0, 1)
+	hier_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	hier_handle(mut srv, '{"jsonrpc":"2.0","id":1,"method":"component.define","params":{"name":"Health","fields":[{"name":"hp","type":"f32"}]}}')
+	hier_handle(mut srv, '{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{},"Health":{"hp":5}}}}')
+	hier_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	assert e.hier.badge(1) == 'T H'
+}

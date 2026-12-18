@@ -81,6 +81,23 @@ fn test_alive_count_and_entities() {
 	assert w.store_count() == 6
 }
 
+// Çalışma zamanı bileşeni için store eklenir; id ve store_count bileşen sayısıyla eşleşir.
+fn test_world_add_store() {
+	mut reg := core_registry() or { panic('registry basarisiz') }
+	reg.define('Health', [default_field('hp', .f32_), default_field('owner', .entity)]) or { panic(err) }
+	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	mut a := memory.LinearArena.new(region, 1 << 20)
+	mut w := World.new(mut a, &reg, 8) or { panic('World.new none') }
+	assert w.store_count() == 6
+	id := w.add_store(mut a, [FieldType.f32_, .entity])!
+	assert id == 6 && w.store_count() == reg.count()
+	e := w.spawn()?
+	assert w.add_component(e, id) == .ok
+	assert w.set_field(e, id, 0, u64(0x3f800000)) == .ok
+	assert w.get_field(e, id, 0)? == 0x3f800000
+	assert w.get_field(e, id, 1)? == u64(null_entity)
+}
+
 // Kurulum başarısız olursa parent arena başlangıç imlecine dönmeli.
 fn test_new_rewinds_parent_on_failure() {
 	reg := core_registry() or { panic('registry basarisiz') }

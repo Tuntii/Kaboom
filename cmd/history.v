@@ -245,13 +245,9 @@ mut:
 }
 
 // Bir bloğun en büyük boyu: spawn/despawn ters bloğu, her bileşen için add ve her alan için set.
-fn scratch_bound(reg &ecs.Registry) u32 {
-	mut n := u32(1)
-	for id in u16(0) .. reg.count() {
-		schema := reg.component(id) or { break }
-		n += 1 + u32(schema.fields.len)
-	}
-	return n
+// Çalışma zamanında bileşen eklenebildiğinden registry'ye değil üst sınırlara göre ayrılır.
+fn scratch_bound() u32 {
+	return u32(1 + ecs.max_components * (1 + ecs.max_fields))
 }
 
 // Her iki yığın, hazırlama alanı ve scratch için bellek. Hata olursa parent geri sarılır.
@@ -276,7 +272,7 @@ pub fn History.new(mut parent memory.LinearArena, reg &ecs.Registry, capacity u3
 		parent.rewind(m)
 		return none
 	}
-	bound := scratch_bound(reg)
+	bound := scratch_bound()
 	scratch := parent.alloc_aligned(u64(bound) * u64(sizeof(Command)), 8) or {
 		parent.rewind(m)
 		return none
@@ -294,7 +290,7 @@ pub fn History.bytes_needed(reg &ecs.Registry, capacity u32, max_groups u32) u64
 	per_stack := u64(capacity) * u64(sizeof(Command)) + u64(capacity) * u64(sizeof(HistoryBlock)) +
 		u64(max_groups) * u64(sizeof(HistoryGroup))
 	stage := u64(capacity) * u64(sizeof(Command)) + u64(capacity) * u64(sizeof(HistoryBlock))
-	scratch := u64(scratch_bound(reg)) * u64(sizeof(Command))
+	scratch := u64(scratch_bound()) * u64(sizeof(Command))
 	return 2 * per_stack + 2 * stage + scratch + 11 * 64
 }
 

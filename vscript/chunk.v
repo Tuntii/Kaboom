@@ -32,6 +32,9 @@ pub mut:
 	consts   []Value
 	fields   []FieldRef
 	handlers []Handler
+	// Kayıtta olmayan @component tanımları, dosya sırasıyla; id'ler geçici (reg.count() + k).
+	// Adlar ve alan dizeleri kaynaktan ayrı V heap kopyalarıdır (Lexer.text dilim kopyalar); kaydı tanımlayan Server.define_component yine de kendi kopyasını alır.
+	components []ecs.ComponentSchema
 	// code ile paralel: buyruğun kaynak konumu (çalışma zamanı hataları için)
 	lines []u32
 	cols  []u32
