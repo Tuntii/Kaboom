@@ -262,8 +262,8 @@ fn test_load_errors_leave_world_untouched() {
 		['unknown.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Nope":{}}}]}', '1002'],
 		// readonly alan (prev_x)
 		['readonly.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Transform":{"x":1,"prev_x":0}}}]}', '1009'],
-		// aralık dışı (Sprite.r ∈ [0,1])
-		['range.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Sprite":{"r":2}}}]}', '-32602'],
+		// tip uyumsuzluğu (i32 olmayan değer ya da sayı olmayan f32)
+		['type.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Sprite":{"r":true}}}]}', '-32602'],
 		// dünya kapasitesi (test: 64)
 		['many.vscene', '{"format":"vscene","version":1,"entities":[${many.join(',')}]}', '1006'],
 	]
@@ -372,7 +372,8 @@ fn test_component_set_rejects_nan_string_in_explicit_range() {
 	assert error_code(reply) == -32602
 }
 
-fn test_load_rejects_nan_in_explicit_range_world_untouched() {
+// Sahnede bildirilen aralık dışı değer (NaN) tipine uyduğu için yüklenir.
+fn test_load_accepts_nan_in_explicit_range() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
 	defer {
@@ -382,11 +383,9 @@ fn test_load_rejects_nan_in_explicit_range_world_untouched() {
 	defer {
 		s.close()
 	}
-	spawn_one(mut s)
-	before := s.engine.state_hash()
 	path := write_scene_file('nan_range.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Sprite":{"r":"nan"}}}]}')
-	assert error_code(load_reply(mut s, path)) == -32602
-	assert s.engine.state_hash() == before
+	assert error_code(load_reply(mut s, path)) == -1
+	assert scene_text(s.world(), s.registry()).contains('"r":"nan"')
 }
 
 fn test_load_nonfinite_default_range_roundtrip_byte_equal() {
@@ -445,7 +444,7 @@ fn scene_result(v Val) Val {
 	return pick(v, 'result')
 }
 
-// JSON NaN sayısı taşıyamaz: field_write'a doğrudan NaN sayısı verilir; açık aralık guard'ı bunu yakalamalı.
+// JSON NaN sayısı taşıyamaz: field_write'a doğrudan NaN sayısı verilir; protokol yazımında açık aralık guard'ı bunu yakalamalı.
 fn test_field_write_nan_number_rejected_in_explicit_range() {
 	s := new_scene_server()
 	schema := s.registry().component(ecs.sprite_id) or { panic('Sprite yok') }
@@ -458,7 +457,8 @@ fn test_field_write_nan_number_rejected_in_explicit_range() {
 	assert code == code_invalid_params
 }
 
-fn test_load_rejects_inf_in_explicit_range_world_untouched() {
+// Sahnede bildirilen aralık dışı değer (inf) tipine uyduğu için yüklenir.
+fn test_load_accepts_inf_in_explicit_range() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
 	defer {
@@ -468,11 +468,9 @@ fn test_load_rejects_inf_in_explicit_range_world_untouched() {
 	defer {
 		s.close()
 	}
-	spawn_one(mut s)
-	before := s.engine.state_hash()
 	path := write_scene_file('inf_range.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Sprite":{"r":"inf"}}}]}')
-	assert error_code(load_reply(mut s, path)) == -32602
-	assert s.engine.state_hash() == before
+	assert error_code(load_reply(mut s, path)) == -1
+	assert scene_text(s.world(), s.registry()).contains('"r":"inf"')
 }
 
 // Başarılı scene.load sayacı artar; hatalı yükleme (yol yok) artırmaz.
@@ -816,4 +814,42 @@ fn test_v1_loader_still_works() {
 	undef := write_scene_file('v1u.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Health":{"hp":1}}}]}')
 	assert error_code(load_reply(mut s, undef)) == 1002
 	assert s.world().alive_count() == 1
+}
+
+// Sahne kipinde bildirilen min/max bir düzenleme kısıtıdır: betik aralık dışı yazabilir, kaydedilen sahne yeniden yüklenir.
+fn test_scene_accepts_out_of_range_script_values() {
+	dir := scene_load_dir()
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut s := new_scene_server()
+	defer {
+		s.close()
+	}
+	src := '@component Vit { hp f32 @[min: 0, max: 100] n i32 @[min: 0, max: 10] }\\n@event on_tick(e) with Vit {\\n e.Vit.hp = e.Vit.hp - 7\\n}\\n'
+	r := scene_call(mut s, '{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"v","source":"${src}"}}')
+	assert pick(scene_result(r), 'ok').as_bool()
+	for i in 0 .. 3 {
+		scene_call(mut s, '{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Vit":{"hp":3,"n":4}}}}')
+		_ = i
+	}
+	scene_call(mut s, '{"jsonrpc":"2.0","id":3,"method":"sim.step","params":{"n":2}}')
+	vit := s.registry().find('Vit') or { panic('Vit yok') }
+	// Entity 1: sonsuz, entity 2: NaN; entity 0: betikle -4; i32 aralık dışı: 99.
+	assert s.engine.world.set_field(ecs.make_entity(1, 0), vit, 0, u64(math.f32_bits(f32(math.inf(1))))) == .ok
+	assert s.engine.world.set_field(ecs.make_entity(2, 0), vit, 0, u64(math.f32_bits(f32(math.nan())))) == .ok
+	assert s.engine.world.set_field(ecs.make_entity(0, 0), vit, 1, u64(u32(i32(99)))) == .ok
+	hp0 := s.engine.world.get_field(ecs.make_entity(0, 0), vit, 0) or { panic('alan yok') }
+	assert math.f32_from_bits(u32(hp0)) == -4
+	text := scene_text(s.world(), s.registry())
+	path := write_scene_file('oor.vscene', text)
+	assert error_code(load_reply(mut s, path)) == -1
+	assert scene_text(s.world(), s.registry()) == text
+	hp1 := s.engine.world.get_field(ecs.make_entity(1, 0), vit, 0) or { panic('alan yok') }
+	assert math.is_inf(f64(math.f32_from_bits(u32(hp1))), 1)
+	n0 := s.engine.world.get_field(ecs.make_entity(0, 0), vit, 1) or { panic('alan yok') }
+	assert i32(u32(n0)) == 99
+	// Protokol yazımı aralığı sürdürür.
+	assert error_code(scene_call(mut s, '{"jsonrpc":"2.0","id":9,"method":"component.set","params":{"entity":0,"component":"Vit","field":"hp","value":101}}')) == -32602
 }

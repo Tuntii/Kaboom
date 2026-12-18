@@ -37,10 +37,13 @@ struct CommandDoc {
 // Yol alan altı metodun (scene.load, scene.save, script.load {path}, record.stop, replay.run, capture.screenshot) ortak kuralı.
 const root_rule = '--root verilmişse path kökün içinde olmalı (mutlak ya da düz göreli, .. çözülmüş, Windows\'ta büyük/küçük harf duyarsız), yoksa 1014 path_outside_root; reddedilenler: sürücüye göreli yol (C:x), sürücüsüz kök-göreli yol (\\x; geçerli sürücüye çözülür, kökün içine düşmedikçe reddedilir), Windows\'ta ayrılmış aygıt adları (CON, NUL, COM1 ...) ve ilk iki karakterden sonra ":" içeren yol; sembolik bağlar ve birleşim noktaları çözülmez; başarılı sonuçta dönen path, io_error data.path ve derleme hatası file normal mutlak yoldur (1014 data.path gönderilen ham yolu gösterir); kök yoksa kısıt yok'
 
+// Alan değerlerinin JSON biçimi; değer alan komutlarının docs satırlarında ortaktır.
+const value_forms = 'value: f32 sayı ("inf", "-inf", "nan" metin), i32 tamsayı, bool true/false, entity tamsayı id ya da null, symbol 0..4294967295 tamsayı'
+
 const command_docs = [
 	CommandDoc{
 		method: 'entity.spawn'
-		params: '{"components"?: {"<Comp>": {"<field>": number}}}'
+		params: '{"components"?: {"<Comp>": {"<field>": value}}}; ${value_forms}'
 		result: '{"entity": id}; id değerleri yalnız mevcut dünya için geçerlidir; scene.load/sim.reset sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir'
 	},
 	CommandDoc{
@@ -50,7 +53,7 @@ const command_docs = [
 	},
 	CommandDoc{
 		method: 'component.add'
-		params: '{"entity": id, "component": "<Comp>", "values"?: {"<field>": number}}'
+		params: '{"entity": id, "component": "<Comp>", "values"?: {"<field>": value}}; ${value_forms}'
 		result: '{}'
 	},
 	CommandDoc{
@@ -60,13 +63,13 @@ const command_docs = [
 	},
 	CommandDoc{
 		method: 'component.set'
-		params: '{"entity": id, "component": "<Comp>", "field": "<field>", "value": number}'
+		params: '{"entity": id, "component": "<Comp>", "field": "<field>", "value": value}; ${value_forms}'
 		result: '{}'
 	},
 	CommandDoc{
 		method: 'entity.get'
 		params: '{"entity": id}'
-		result: '{"entity": id, "index": n, "generation": n, "components": {"<Comp>": {"<field>": number}}}; sonlu olmayan f32 değerler metin olarak döner: "inf", "-inf", "nan"'
+		result: '{"entity": id, "index": n, "generation": n, "components": {"<Comp>": {"<field>": value}}}; ${value_forms}; sonlu olmayan f32 değerler metin olarak döner'
 	},
 	CommandDoc{
 		method: 'query.entities'
@@ -91,7 +94,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'sim.reset'
 		params: 'none'
-		result: '{}; dünyayı, kuyruğu, kaydı ve geçmişi sıfırlar; yüklü betikler aynı yükleme sırasıyla korunur (script_id değişmez), çalışma zamanı hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, sıfırlamadan sonra eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; aktif kayıt varken 1008'
+		result: '{}; dünyayı, kuyruğu, kaydı ve geçmişi sıfırlar; yüklü betikler aynı yükleme sırasıyla korunur (script_id değişmez), çalışma zamanı hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, sıfırlamadan sonra eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; aktif kayıt varken 1008; betik bileşeni varken yeni dünya kurulamazsa (bileşen depoları script_component_bytes sınırını aşarsa) 1015'
 	},
 	CommandDoc{
 		method: 'component.define'
@@ -146,12 +149,12 @@ const command_docs = [
 	CommandDoc{
 		method: 'replay.run'
 		params: '{"path": string}'
-		result: '{"end_tick", "hash"}; kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010); ${root_rule}'
+		result: '{"end_tick", "hash"}; kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010); kayıttaki bileşen sayısı bu sunucununkinden farklıysa da 1010 ("recording has N components, this server has M"): kayıt, o anki bileşen tanımlarının aynı sırayla var olmasını ister (önce tanımlayın ya da betiği/sahneyi yükleyin, ya da taze sunucu kullanın); ${root_rule}'
 	},
 	CommandDoc{
 		method: 'scene.save'
 		params: '{"path": string}'
-		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; betik bileşeni varsa sürüm 2 ve "components" şeması yazılır; entity alanları dosyada varlık sırasıdır (entities dizisindeki 0 tabanlı konum), canlı olmayan ya da null başvuru null yazılır; hata io_error (1010) ve eski dosya yerinde kalır; ${root_rule}'
+		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; betik bileşeni varsa sürüm 2 ve "components" şeması yazılır; entity alanları dosyada varlık sırasıdır (entities dizisindeki 0 tabanlı konum), canlı olmayan ya da null başvuru null yazılır; hata io_error (1010) ve eski dosya yerinde kalır; başka betik bileşenleri olan bir sunucuya yeniden kaydetmek anlamca gidiş-dönüş güvenlidir ama bayt bayt aynı değildir; ${root_rule}'
 	},
 	CommandDoc{
 		method: 'scene.load'
@@ -362,7 +365,7 @@ fn (mut s Server) component_set(p Val) !Val {
 	e := entity_param(p)!
 	name := string_param(p, 'component')!
 	fname := string_param(p, 'field')!
-	v := p.get('value') or { return invalid_params('value is required: a number') }
+	v := p.get('value') or { return invalid_params('value is required: a value of the field\'s type') }
 	comp := s.component_id(name)!
 	schema := s.reg().component(comp) or {
 		return status_error(.unknown_component, kv('component', str_val(name)))
@@ -789,6 +792,13 @@ fn (s &Server) replay_run(p Val) !Val {
 	if rec.capacity > s.cfg.capacity {
 		return io_error(path, 'recording needs capacity ${rec.capacity}; start vcore with --capacity >= ${rec.capacity}')
 	}
+	// Görüntünün store sayısı (başlık, ofset 12) bu sunucununkiyle aynı olmalı: bileşenler silinmez, yalnız eklenir.
+	if rec.snapshot.len >= 16 {
+		have := u32(rec.snapshot[12]) | u32(rec.snapshot[13]) << 8 | u32(rec.snapshot[14]) << 16 | u32(rec.snapshot[15]) << 24
+		if have != u32(s.reg().count()) {
+			return io_error(path, 'recording has ${have} components, this server has ${s.reg().count()}; replay needs the same component definitions in the same order (define them or load the script/scene first, or use a fresh server)')
+		}
+	}
 	res := sim.replay(rec, s.reg()) or {
 		msg := err.msg()
 		// Yalnızca "replay diverged: " önekli hatalar kaydın ayrıştığını gösterir; diğerleri sunucu içi hatadır.
@@ -1189,8 +1199,8 @@ fn seed_transform_prev(reg &ecs.Registry, mut pl Plan) {
 }
 
 // Tek bir alan yazımını doğrular: alan adı, readonly, tip, aralık.
-// scene: .vscene değerleri. Metin olarak yazılan "inf", "-inf", "nan" yalnız varsayılan aralıklı alanda kabul edilir;
-// açık aralıklı alanda sonlu olmayan her değer reddedilir (NaN karşılaştırmaları aralığı geçtiği için ayrıca denetlenir).
+// scene: .vscene değerleri. Bildirilen min/max yalnız protokol yazımlarında zorunludur; sahnede tipine uyan her değer
+// (aralık dışı i32, sonlu olmayan f32 dahil) kabul edilir, çünkü betik aralık dışı yazabilir ve kayıt yüklenebilmelidir.
 fn (s &Server) field_write(name string, schema ecs.ComponentSchema, fname string, v Val, scene bool) !FieldWrite {
 	fi := schema.field_index(fname) or {
 		return status_error(.unknown_field, component_field_ref(name, fname))
@@ -1205,9 +1215,6 @@ fn (s &Server) field_write(name string, schema ecs.ComponentSchema, fname string
 		.f32_ {
 			if scene && v.is_string() {
 				special := scene_nonfinite(v) or { return finite_error(name, fname) }
-				if f.ranged {
-					return range_error(name, fname, f)
-				}
 				return FieldWrite{
 					field: u16(fi)
 					bits:  u64(math.f32_bits(f32(special)))
@@ -1215,10 +1222,7 @@ fn (s &Server) field_write(name string, schema ecs.ComponentSchema, fname string
 			}
 			bits := f32_bits(v) or { return finite_error(name, fname) }
 			x := v.f64()
-			if f.ranged && x != x {
-				return range_error(name, fname, f)
-			}
-			if x < f.min || x > f.max {
+			if !scene && ((f.ranged && x != x) || x < f.min || x > f.max) {
 				return range_error(name, fname, f)
 			}
 			return FieldWrite{
@@ -1236,7 +1240,7 @@ fn (s &Server) field_write(name string, schema ecs.ComponentSchema, fname string
 				return type_error(name, fname, 'an integer')
 			}
 			// Bildirilen sınırdan bağımsız: i32 dışı değer sessizce kesilmez.
-			if x < f.min || x > f.max || x < -2147483648.0 || x > 2147483647.0 {
+			if (!scene && (x < f.min || x > f.max)) || x < -2147483648.0 || x > 2147483647.0 {
 				return range_error(name, fname, f)
 			}
 			return FieldWrite{

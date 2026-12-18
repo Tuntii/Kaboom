@@ -255,15 +255,15 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 					.i32_ { b.write_decimal(i64(i32(u32(bits)))) }
 					.bool_ { b.write_string(if u32(bits) != 0 { 'true' } else { 'false' }) }
 					.entity {
-					// Dosyada varlık sırası: canlı olmayan başvuru null olur (yükleme dünyayı baştan kurar).
-					ref := ecs.EntityID(bits)
-					if bits == u64(ecs.null_entity) || !alloc.is_alive(ref) {
-						b.write_string('null')
-					} else {
-						b.write_decimal(i64(scene_ordinal(alloc, ref)))
+						// Dosyada varlık sırası: canlı olmayan başvuru null olur (yükleme dünyayı baştan kurar).
+						ref := ecs.EntityID(bits)
+						if bits == u64(ecs.null_entity) || !alloc.is_alive(ref) {
+							b.write_string('null')
+						} else {
+							b.write_decimal(i64(scene_ordinal(alloc, ref)))
+						}
 					}
-				}
-				.symbol { b.write_decimal(i64(u32(bits))) }
+					.symbol { b.write_decimal(i64(u32(bits))) }
 				}
 			}
 			b.write_u8(`}`)

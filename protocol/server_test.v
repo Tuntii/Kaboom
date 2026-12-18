@@ -1598,10 +1598,27 @@ fn test_command_docs_mention_define() {
 		'commands'))
 	mut found := false
 	for c in cmds {
-		if str_of(pick(c, 'method')) == 'component.define' {
+		m := str_of(pick(c, 'method'))
+		if m == 'component.define' {
 			found = true
 			r := str_of(pick(c, 'result'))
 			assert r.contains('1008') && r.contains('1015') && r.contains('1016')
+		}
+		// Değer alan komutları sayı değil tip başına değer biçimini belgeler.
+		if m in ['entity.spawn', 'component.add', 'component.set', 'entity.get'] {
+			d := str_of(pick(c, 'params')) + str_of(pick(c, 'result'))
+			assert d.contains('"<field>": value') || d.contains('"value": value'), m
+			assert !d.contains('": number'), m
+			assert d.contains('"inf", "-inf", "nan"') && d.contains('bool true/false') && d.contains('entity tamsayı id ya da null') && d.contains('0..4294967295'), m
+		}
+		if m == 'sim.reset' {
+			assert str_of(pick(c, 'result')).contains('1015')
+		}
+		if m == 'replay.run' {
+			assert str_of(pick(c, 'result')).contains('recording has N components')
+		}
+		if m == 'scene.save' {
+			assert str_of(pick(c, 'result')).contains('bayt bayt aynı değildir')
 		}
 	}
 	assert found
@@ -1691,4 +1708,51 @@ fn test_script_load_new_component_refused_while_recording() {
 	assert error_code(r) == code_record_state
 	assert s.reg().count() == n
 	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"script.list"}')), 'scripts')).len == 0
+}
+
+// ---- M6b son inceleme: replay ve bileşen sayısı ----
+
+fn define_health_for_replay(mut s Server) {
+	assert error_code(rpc(mut s, 'component.define', '{"name":"Health","fields":[{"name":"hp","type":"f32"}]}')) == -1
+}
+
+fn test_replay_with_script_component_same_hash() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	path := os.join_path(os.temp_dir(), 'vcore_replay_comp_${os.getpid()}.vrec').replace('\\', '/')
+	defer {
+		os.rm(path) or {}
+	}
+	define_health_for_replay(mut s)
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
+	_ = call(mut s,
+		'{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":1},"Health":{"hp":7}}}}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":3,"method":"sim.step","params":{"n":10}}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":4,"method":"record.stop","params":{"path":"${path}"}}')
+	live := str_of(pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"sim.state_hash"}')), 'hash'))
+	replay := result_of(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"replay.run","params":{"path":"${path}"}}'))
+	assert str_of(pick(replay, 'hash')) == live
+}
+
+fn test_replay_after_define_gives_component_count_hint() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	path := os.join_path(os.temp_dir(), 'vcore_replay_cnt_${os.getpid()}.vrec').replace('\\', '/')
+	defer {
+		os.rm(path) or {}
+	}
+	n := int(s.reg().count())
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":2,"method":"entity.spawn"}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":3,"method":"record.stop","params":{"path":"${path}"}}')
+	define_health_for_replay(mut s)
+	r := call(mut s, '{"jsonrpc":"2.0","id":4,"method":"replay.run","params":{"path":"${path}"}}')
+	assert error_code(r) == 1010
+	hint := str_of(pick(pick(pick(r, 'error'), 'data'), 'hint'))
+	assert hint.contains('recording has ${n} components, this server has ${n + 1}'), hint
+	assert hint.contains('same component definitions in the same order'), hint
 }

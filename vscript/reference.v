@@ -356,7 +356,7 @@ pub const stmt_docs = [
 	StmtDoc{'for i in a .. b { }', 'a dahil, b hariç aralık döngüsü.'},
 	StmtDoc{'break / continue', 'En içteki döngüden çıkar / sonraki turu başlatır.'},
 	StmtDoc{'return', 'Handler\'dan döner.'},
-	StmtDoc{'@component Ad { alan tip @[min: 0, max: 100, unit: \'hp\', desc: \'açıklama\', readonly] ... }', 'Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT. Dosya yalnız `@component` içerebilir.'},
+	StmtDoc{'@component Ad { alan tip @[min: 0, max: 100, unit: \'hp\', desc: \'açıklama\', readonly] ... }', 'Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT. Dosya yalnız `@component` içerebilir. Tek tırnaklı stringte kaçış yoktur: `\'` ve satır sonu yazılamaz, `desc` ve `unit` bunları içeremez.'},
 	StmtDoc{'yerleşik(...)', 'Yerleşik çağrısı deyim olarak yazılabilir; deyim olarak yalnız yerleşik çağrı ve alan ataması geçerlidir, başka ifade E_SYNTAX verir.'},
 ]
 

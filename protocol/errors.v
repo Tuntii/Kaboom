@@ -27,9 +27,11 @@ pub const code_invalid_command = 1012
 pub const code_no_renderer = 1013
 // --root verilmişken yol kökün dışında: scene.load, scene.save, script.load {path}, record.stop, replay.run ve capture.screenshot reddedilir.
 pub const code_path_outside_root = 1014
-// component.define: bileşen arenası ya da 64 bileşen sınırı doldu.
+// component.define, script.load (@component), scene.load (sürüm 2 şeması) ve sim.reset (betik bileşen depoları yeni dünyaya sığmazsa):
+// bileşen arenası ya da 64 bileşen sınırı doldu.
 pub const code_component_budget = 1015
-// component.define: aynı ad farklı düzenle (ya da statik bileşen adıyla) tanımlanmak istendi.
+// component.define ve scene.load (sürüm 2 şeması): aynı ad farklı düzenle (ya da statik bileşen adıyla) tanımlanmak istendi.
+// script.load aynı durumu 1016 değil E_COMPONENT_CONFLICT derleme hatası olarak döner.
 pub const code_component_conflict = 1016
 
 // Yapılandırılmış hata: ajan kendi hatasını düzeltebilsin diye kod, mesaj ve data taşır.

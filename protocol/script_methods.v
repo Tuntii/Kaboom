@@ -86,15 +86,14 @@ fn (mut s Server) script_load(p Val) !Val {
 	// Derleyici yalnız 64 bileşen sınırını önceden denetler; geçici id'ler kayıtla aynı sırada atandığından eşleşmeli.
 	// shortcut: 1015 ya da load_script hatası listenin ortasında olursa önceki bileşenler tanımlı kalır; yeniden denemede aynı düzen no-op'tur; tüm bileşenlerin yerini önceden ölçen Sim yardımcısı gerekince ekle
 	for cs in chunk.components {
-		id := s.define_component(cs.name, cs.fields)!
+		id := s.define_component(cs.name, cs.fields) or {
+			free_chunk_arrays(mut chunk)
+			return err
+		}
 		assert id == cs.id, 'script.load: bileşen id uyuşmuyor (${id} != ${cs.id})'
 	}
 	// Chunk'taki ad ve alan dizileri derleyicinin V heap kopyalarıdır; define_component kendi kopyasını aldı, bunlar bırakılır.
-	for cs in chunk.components {
-		unsafe { cs.fields.free() }
-	}
-	unsafe { chunk.components.free() }
-	chunk.components = []
+	free_component_arrays(mut chunk)
 
 	// shortcut: bölge ayrılamazsa derlenmiş chunk bırakılmaz (sızar), ender bellek yetersizliği; yeniden denemede yeniden derlenir.
 	s.engine.load_script(name, chunk) or {
@@ -289,4 +288,29 @@ fn schema_script() Val {
 	}
 	out.set('opcodes', ops)
 	return out
+}
+
+// Chunk'taki derleyici kopyası bileşen tanımlarını bırakır; define_component kendi kopyasını almıştır.
+fn free_component_arrays(mut chunk vscript.Chunk) {
+	for cs in chunk.components {
+		unsafe { cs.fields.free() }
+	}
+	unsafe { chunk.components.free() }
+	chunk.components = []
+}
+
+// Yüklenemeyen chunk'ın tüm V heap dizilerini bırakır (define_component hatası; chunk'a kimse başvurmaz).
+fn free_chunk_arrays(mut chunk vscript.Chunk) {
+	free_component_arrays(mut chunk)
+	unsafe {
+		for h in chunk.handlers {
+			h.with.free()
+		}
+		chunk.handlers.free()
+		chunk.code.free()
+		chunk.consts.free()
+		chunk.fields.free()
+		chunk.lines.free()
+		chunk.cols.free()
+	}
 }

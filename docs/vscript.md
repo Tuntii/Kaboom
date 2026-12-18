@@ -79,7 +79,8 @@ Betik kendi bileşenini tanımlayabilir; `script.load` bileşeni, handler yükle
 - Tek tırnaklı string yalnız öznitelik listesinde geçerlidir; başka yerde E_SYNTAX.
 - Aynı ad ve aynı düzenle yeniden tanım hiçbir şey yapmaz; farklı düzen ya da çekirdek bileşen adı E_COMPONENT_CONFLICT. Bileşenler silinmez.
 - Derleme hatasında ve çakışmada hiçbir bileşen tanımlanmaz ve betik yüklenmez. Bileşen bütçesi (1015) ya da yükleme hatası listenin ortasında olursa önceki bileşenler tanımlı kalır; aynı betiği yeniden yüklemek bunlar için no-op'tur.
-- `min` ve `max` yalnız protokol yazmalarında uygulanır; betik yazmaları sınırlanmaz.
+- `min` ve `max` yalnız protokol yazmalarında (`component.set`, `entity.spawn`, `component.add`) uygulanır; betik yazmaları sınırlanmaz. `scene.load` da bunları düzenleme kısıtı sayar: tipine uyan aralık dışı değer (sonlu olmayan `f32` dahil) yüklenir, böylece betiğin yazdığı kaydedilen sahne yeniden açılır.
+- Tek tırnaklı stringte kaçış yoktur: `'` ve satır sonu yazılamaz.
 
 ## M6a kısıtları
 
@@ -118,7 +119,7 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `for i in a .. b { }` | a dahil, b hariç aralık döngüsü. |
 | `break / continue` | En içteki döngüden çıkar / sonraki turu başlatır. |
 | `return` | Handler'dan döner. |
-| `@component Ad { alan tip @[min: 0, max: 100, unit: 'hp', desc: 'açıklama', readonly] ... }` | Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT. Dosya yalnız `@component` içerebilir. |
+| `@component Ad { alan tip @[min: 0, max: 100, unit: 'hp', desc: 'açıklama', readonly] ... }` | Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT. Dosya yalnız `@component` içerebilir. Tek tırnaklı stringte kaçış yoktur: `'` ve satır sonu yazılamaz, `desc` ve `unit` bunları içeremez. |
 | `yerleşik(...)` | Yerleşik çağrısı deyim olarak yazılabilir; deyim olarak yalnız yerleşik çağrı ve alan ataması geçerlidir, başka ifade E_SYNTAX verir. |
 
 ### İfadeler ve öncelik
