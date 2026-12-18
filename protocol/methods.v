@@ -169,7 +169,7 @@ const command_docs = [
 		CommandDoc{
 			method: 'script.reload'
 			params: '{"name": string}'
-			result: 'script.load ile aynı sonuç ({"ok", "script_id", "errors", "migrated"}); betiğin yüklendiği yolu yeniden okur ve script.load {path} ile aynı atomik yoldan geçirir (kod değişikliği hash\'i değiştirmez; düzen değişikliği göçtür ve sim.state_hash değişebilir); source ile yüklenen betikte -32602 ("kaynakla yüklendi; script.load ile yeniden gönder"), yüklü olmayan ad -32602, okunamayan yol io_error 1010; kayıt aktifken yalnız düzen değişikliği 1008; düzen göçü sürerken açık editör düzenlemesi varsa 1017; ok false iken hiçbir şey değişmez. Editör karşılığı: Betikler paneli → yeniden yükle (ve dosya izleyicisi)'
+			result: 'script.load ile aynı sonuç ({"ok", "script_id", "errors", "migrated"}); betiğin yüklendiği yolu yeniden okur ve script.load {path} ile aynı atomik yoldan geçirir (kod değişikliği hash\'i değiştirmez; düzen değişikliği göçtür ve sim.state_hash değişebilir); source ile yüklenen betikte -32602 ("kaynakla yüklendi; script.load ile yeniden gönder"), yüklü olmayan ad -32602, okunamayan yol io_error 1010; kayıt aktifken düzen değişikliği ya da yeni bileşen tanımı 1008 (yalnız kod değişikliği serbest); düzen göçü sürerken açık editör düzenlemesi varsa 1017; ok false iken hiçbir şey değişmez. Editör karşılığı: Betikler paneli → yeniden yükle (ve dosya izleyicisi)'
 		},
 		CommandDoc{
 			method: 'script.unload'

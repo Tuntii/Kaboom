@@ -218,21 +218,23 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 	// Başvuru kaplaması sahne görünümünden sonra: gizmo ve seçim çerçevesinin üstünde çizilir ve isabeti alır.
 	e.reference_overlay(mut c)
 	// Kısayollar alanlar çizildikten sonra: klavye bir alandaysa (ui.Context.shortcut) atlanır.
-	if c.shortcut(.f5) {
+	// Başvuru kaplaması açıkken bu kısayollar arkadaki dünyaya işlemez (sahne girdisiyle aynı kural).
+	free_keys := !e.pm.ref_open
+	if free_keys && c.shortcut(.f5) {
 		if srv.paused() {
 			e.send_plain(mut srv, 'sim.resume')
 		} else {
 			e.send_plain(mut srv, 'sim.pause')
 		}
 	}
-	if c.shortcut(.f6) {
+	if free_keys && c.shortcut(.f6) {
 		e.send_plain(mut srv, 'sim.pause')
 	}
-	if c.shortcut(.f10) {
+	if free_keys && c.shortcut(.f10) {
 		e.step(mut srv)
 	}
 	// F: seçiliyi kadrajlar; seçim yoksa hepsini.
-	if e.sv.fields_ok && scene.w > 0 && scene.h > 0 && c.shortcut(.f) {
+	if free_keys && e.sv.fields_ok && scene.w > 0 && scene.h > 0 && c.shortcut(.f) {
 		if !e.frame_selected(srv.world(), scene) {
 			e.frame_all(srv.world(), scene)
 		}

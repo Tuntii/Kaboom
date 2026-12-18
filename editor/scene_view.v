@@ -284,7 +284,7 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 			h := read_f32(w, sel_id, ecs.sprite_id, e.sv.fields.sh) or { f32(0) }
 			e.outline_overlays(mut c, r, ox, oy, sz, sprite_h(sz, h))
 		}
-		e.gizmo_overlays(mut c, r, ox, oy, it_x.hovered, it_y.hovered, it_c.hovered)
+		e.gizmo_overlays(mut c, r, ox, oy, it_x.hovered && !blocked, it_y.hovered && !blocked, it_c.hovered && !blocked)
 	}
 }
 

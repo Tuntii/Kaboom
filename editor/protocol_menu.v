@@ -19,6 +19,8 @@ const ref_rows = 12 // görünen satır sayısı: kaydırma alanı tam satırlar
 const ref_tip_cap = 120
 const ref_name_w = f32(140)
 const ref_ui_w = f32(200)
+const ref_params_min = f32(120) // Parametreler sütunu bundan dar kalacaksa gizlenir
+const ref_col_min = f32(60)
 
 pub const g3_table = [
 	G3Entry{'entity.spawn', 'Hiyerarşi → Ekle'},
@@ -65,6 +67,7 @@ mut:
 	ref_ui      []string
 	ref_r       ui.Rect
 	ref_close_r ui.Rect
+	ref_pshown  bool // Parametreler sütunu son karede göründü mü
 }
 
 // Menü öğesinin görünen adı: tablo satırının "Protokol → " sonrası (yeni string kurulmaz).
@@ -97,6 +100,11 @@ pub fn (e &Editor) reference_count() int {
 
 pub fn (e &Editor) reference_method(i int) string {
 	return e.pm.ref_names[i]
+}
+
+// Parametreler sütunu son karede göründü mü (dar pencerede gizlenir).
+pub fn (e &Editor) reference_params_shown() bool {
+	return e.pm.ref_open && e.pm.ref_pshown
 }
 
 pub fn (e &Editor) reference_rect() ?ui.Rect {
@@ -218,6 +226,9 @@ fn (mut e Editor) pm_record_start(mut srv protocol.Server) {
 fn (mut e Editor) pm_reset(mut srv protocol.Server) {
 	e.confirm = .idle
 	_ = e.pm_plain(mut srv, 'sim.reset', 'sıfırlama') or { return }
+	// Geçmiş de temizlendiği için diskteki sahne tek kopyadır: yol bırakılır ki sonraki Kaydet yol sorsun, boş dünya onu ezmesin.
+	e.path.set('')
+	e.sync_shown()
 	e.set_note('dünya sıfırlandı')
 }
 
@@ -307,10 +318,31 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 		w: 720
 	} }
 	mut w := if ref_w > body.w - 2 * ui.space_4 { body.w - 2 * ui.space_4 } else { ref_w }
-	if w < 360 {
-		w = 360
+	if w < 1 {
+		w = body.w
 	}
-	params_w := w - 2 * ui.space_3 - ref_name_w - ref_ui_w - 2 * ui.space_2 - ui.space_4
+	// Sütunlar: komut, (Parametreler), editör karşılığı. Parametreler 120 px'ten dar kalacaksa gizlenir; kalan iki sütun
+	// panele sığacak kadar daralır (panel hiçbir durumda sahne dikdörtgenini aşmaz).
+	inner := w - 2 * ui.space_3 - 2 * ui.space_1
+	mut name_w := ref_name_w
+	mut ui_w := ref_ui_w
+	mut params_w := w - 2 * ui.space_3 - name_w - ui_w - 2 * ui.space_2 - ui.space_4
+	show_params := params_w >= ref_params_min
+	e.pm.ref_pshown = show_params
+	if !show_params {
+		ui_w = inner - name_w - ui.space_2 - ui.space_4
+		if ui_w > ref_ui_w {
+			ui_w = ref_ui_w
+		}
+		if ui_w < 80 {
+			ui_w = 80
+			name_w = inner - ui_w - ui.space_2 - ui.space_4
+			if name_w < ref_col_min {
+				name_w = ref_col_min
+			}
+		}
+		params_w = 0
+	}
 	c.overlay('cmd_ref', body.x + (body.w - w) / 2, body.y + ui.space_4, ui.Box{
 		dir:      .column
 		width:    ui.fixed(w)
@@ -344,14 +376,17 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 		padding: ui.pad_xy(ui.space_1, 0)
 	})
 	for h in 0 .. 3 {
+		if h == 1 && !show_params {
+			continue
+		}
 		c.push_id(h)
 		c.open('ref_hcell', ui.Box{
 			width:  ui.fixed(if h == 0 {
-				ref_name_w
+				name_w
 			} else if h == 1 {
 				params_w
 			} else {
-				ref_ui_w
+				ui_w
 			})
 			height: ui.fit()
 		})
@@ -385,23 +420,26 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 			align_cross: .center
 		})
 		c.open('ref_name', ui.Box{
-			width:  ui.fixed(ref_name_w)
+			width:  ui.fixed(name_w)
 			height: ui.fit()
 		})
-		c.text_trunc(e.pm.ref_names[i], .body_strong, ui.text_primary, ref_name_w)
+		c.text_trunc(e.pm.ref_names[i], .body_strong, ui.text_primary, name_w)
 		c.close()
-		c.open('ref_params', ui.Box{
-			width:  ui.fixed(params_w)
-			height: ui.fit()
-		})
-		c.text_trunc(e.pm.ref_params[i], .caption, ui.text_muted, params_w)
-		c.close()
+		if show_params {
+			c.open('ref_params', ui.Box{
+				width:  ui.fixed(params_w)
+				height: ui.fit()
+			})
+			c.text_trunc(e.pm.ref_params[i], .caption, ui.text_muted, params_w)
+			c.close()
+		}
+		// Parametreler gizliyken ipucu komut adındadır.
 		c.tooltip(pm_tip(e.pm.ref_params[i]))
 		c.open('ref_ui', ui.Box{
-			width:  ui.fixed(ref_ui_w)
+			width:  ui.fixed(ui_w)
 			height: ui.fit()
 		})
-		c.text_trunc(e.pm.ref_ui[i], .caption, ui.text_secondary, ref_ui_w)
+		c.text_trunc(e.pm.ref_ui[i], .caption, ui.text_secondary, ui_w)
 		c.close()
 		c.close()
 		c.pop_id()

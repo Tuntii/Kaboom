@@ -29,7 +29,20 @@ mut:
 	seen    winfile.FileStamp
 	retry   bool
 	missing bool
+	// refusal: izleyici yeniden yüklemesinin neden beklediği (refusal_*; 0 yok); editör satırda gösterir. Başarı, derleme sonucu ya da
+	// reddedilmeyen bir deneme siler. read_fails: art arda okunamayan yoklama sayısı (watch_read_tries dolunca damga değişene dek beklenir).
+	refusal    u8
+	read_fails u8
 }
+
+pub const refusal_none = u8(0)
+pub const refusal_recording = u8(1) // 1008: kayıt sürüyor
+pub const refusal_busy = u8(2) // 1017: editör düzenlemesi sürüyor
+pub const refusal_budget = u8(3) // 1015: bileşen bütçesi aşıldı
+pub const refusal_unreadable = u8(4) // dosya var ama okunamıyor
+
+// İzleyicinin okunamayan dosyayı art arda deneme sayısı (250 ms aralıkla ~2 sn).
+const watch_read_tries = u8(8)
 
 // handlers öğeleri enum adı sabitleridir: yalnız dizi bırakılır. []string.free() öğeleri de bırakır (öğeler klondur).
 // Meta yapıları işaretçidir: V, map'e yapı değeri yazarken/okurken her seferinde V heap'e geçici kopya ayırıp sızdırıyordu.
@@ -84,6 +97,7 @@ pub:
 	ok       bool // son derleme başarılı
 	nerrors  int
 	missing  bool // dosya yok (betik yüklü kalır)
+	refusal  u8   // refusal_*: izleyici yeniden yüklemesi bekliyor
 }
 
 // Yükleme sırasıyla yüklü betikler.
@@ -111,6 +125,7 @@ pub fn (s &Server) script_info_at(i int) ScriptInfo {
 			ok:       m.compile_errors.len == 0
 			nerrors:  m.compile_errors.len
 			missing:  m.missing
+			refusal:  m.refusal
 		}
 	}
 	return ScriptInfo{
@@ -631,6 +646,7 @@ fn (mut s Server) finish_reload(name string, src string, file string, from_path 
 		old.path = mpath
 		old.source = msrc
 		old.stamp, old.seen, old.retry, old.missing = stamp, stamp, false, false
+		old.refusal, old.read_fails = refusal_none, 0
 		unsafe {
 			vmemset(&old.compile_errors, 0, int(sizeof(old.compile_errors)))
 			vmemset(&old.compile_error_files, 0, int(sizeof(old.compile_error_files)))
@@ -902,6 +918,25 @@ fn (mut s Server) watch_mark(name string, st winfile.FileStamp, retry bool) {
 		m.stamp = if retry { m.stamp } else { st }
 		m.seen = st
 		m.retry = retry
+		m.refusal = refusal_none
+		if !retry {
+			m.read_fails = 0
+		}
+	}
+}
+
+fn (mut s Server) set_refusal(name string, r u8) {
+	if mut m := s.script_meta[name] {
+		m.refusal = r
+	}
+}
+
+// Reddedilmiş yeniden yüklemenin kutulanmış hata nesnesini (V heap) bırakır: her yoklamada tekrarlanabilir.
+// shortcut: IError'ın ilk alanı kutulanmış nesne göstericisidir (V iç düzeni); V sürümü değişirse bu serbest bırakma yeniden doğrulanmalı.
+fn free_boxed_err(err IError) {
+	unsafe {
+		obj := *(&voidptr(&err))
+		free(obj)
 	}
 }
 
@@ -959,8 +994,15 @@ fn (mut s Server) poll_reload(name string, st winfile.FileStamp) bool {
 		unsafe { path.free() }
 	}
 	src := load_scene_text(path) or {
-		// Yazan süreç dosyayı tutuyor olabilir: sonraki yoklamada yeniden denenir.
-		s.watch_mark(name, st, true)
+		free_boxed_err(err)
+		// Yazan süreç dosyayı tutuyor olabilir: birkaç yoklama yeniden denenir, sonra damga değişene dek beklenir.
+		mut give_up := true
+		if mut m := s.script_meta[name] {
+			m.read_fails++
+			give_up = m.read_fails >= watch_read_tries
+		}
+		s.watch_mark(name, st, !give_up)
+		s.set_refusal(name, refusal_unreadable)
 		return false
 	}
 	defer {
@@ -978,12 +1020,15 @@ fn (mut s Server) poll_reload(name string, st winfile.FileStamp) bool {
 	_ = s.reload_script(name, src, path, true, st) or {
 		busy := err.code() == code_record_state || err.code() == code_busy
 		s.watch_mark(name, st, busy)
-		// Reddedilen yeniden yükleme her yoklamada tekrarlanabilir: kutulanmış hata nesnesi (V heap) burada bırakılır.
-		// shortcut: IError'ın ilk alanı kutulanmış nesne göstericisidir (V iç düzeni); V sürümü değişirse bu serbest bırakma yeniden doğrulanmalı.
-		unsafe {
-			obj := *(&voidptr(&err))
-			free(obj)
+		// Yalnız kayıt/meşgul/bütçe reddi gösterilir; derleme hatası zaten compile_errors'ta görünür.
+		if busy || err.code() == code_component_budget {
+			s.set_refusal(name, match err.code() {
+				code_record_state { refusal_recording }
+				code_busy { refusal_busy }
+				else { refusal_budget }
+			})
 		}
+		free_boxed_err(err)
 		return true
 	}
 	s.watch_mark(name, st, false)

@@ -93,9 +93,9 @@ Betiği dosyada düzenleyip çalışan simülasyona yeniden yükleyebilirsiniz; 
 - Göç (düzen değişince): aynı ad ve tipteki alanlar değerini korur, yeni alanlar 0 ya da null ile başlar, kaldırılan alanların değeri atılır. Varlık kimlikleri ve tick korunur.
 - Reddedilen durumlar:
   - 1008: kayıt sürerken düzen değişikliği ya da yeni bileşen tanımı reddedilir; yalnız kodu değiştiren yeniden yükleme kayıtta serbesttir.
-  - 1017: bir editör düzenlemesi sürerken düzen değişikliği reddedilir; yalnız kod değişikliği yüklenir.
+  - 1017: bir editör düzenlemesi sürerken düzen değişikliği reddedilir; yalnız kodu değiştiren yeniden yükleme kabul edilir.
   - 1015: bileşen bütçesi yetmiyorsa reddedilir; hiçbir şey değişmez.
-- Dosya izleyici dosyayı her 250 ms'de yoklar ve değişikliği bir yoklama bekleyerek (dosya yazılırken yarım okunmasın diye) yükler. 1008 ya da 1017 gelirse yeniden dener. Derleme hatasında dosya yeniden kaydedilene kadar bekler. Dosya silinmişse durum "dosya yok" görünür ve yüklü sürüm çalışmaya devam eder.
+- Dosya izleyici dosyayı her 250 ms'de yoklar ve değişikliği bir yoklama bekleyerek (dosya yazılırken yarım okunmasın diye) yükler. 1008 ya da 1017 gelirse yeniden dener. Derleme hatasında dosya yeniden kaydedilene kadar bekler. Dosya silinmişse durum "dosya yok" görünür ve yüklü sürüm çalışmaya devam eder. Dosya var ama okunamıyorsa birkaç yoklama denenir, sonra dosya yeniden kaydedilene dek beklenir. Reddedilen ya da bekleyen yeniden yükleme (1008, 1017, 1015, okunamayan dosya) editörde Betikler panelinde "bekliyor" olarak, nedeniyle birlikte görünür; `script.list` bu durumu taşımaz.
 - Dosya izleyici yalnız editörde ve `vcore run`da çalışır; başsız (headless) kipte `script.reload` kullanın.
 - Editörde Betikler paneli ve Protokol menüsü bunların karşılığıdır: panel betiklerin durumunu, hatalarını ve yeniden yüklemeyi gösterir; menüden aynı çağrılar yapılır.
 

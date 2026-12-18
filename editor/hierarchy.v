@@ -180,7 +180,7 @@ fn (mut e Editor) hier_list(mut c ui.Context, mut srv protocol.Server) {
 		c.list_row_end()
 	}
 	c.virtual_list_end()
-	if c.shortcut(.delete) {
+	if !e.pm.ref_open && c.shortcut(.delete) {
 		e.delete_selected(mut srv)
 	}
 }

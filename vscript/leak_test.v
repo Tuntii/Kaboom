@@ -65,7 +65,7 @@ fn test_compile_does_not_grow_live_heap() {
 	defer {
 		reg.free()
 	}
-	// Hata yolları: her kayıtta bir hata dizesi üreten kaynaklar (derleyici geçici dizeleri sızdırmamalı).?
+	// Hata yolları: her kayıtta bir hata dizesi üreten kaynaklar (derleyici geçici dizeleri sızdırmamalı).
 	deep_expr := "@event on_tick(e) {\n var a = " + "(".repeat(300) + "1" + ")".repeat(300) + "\n}\n"
 	deep_block := "@event on_tick(e) {\n" + "if 1 {\n".repeat(300) + "}\n".repeat(300) + "}\n"
 	mut srcs := [leak_ok_src, leak_bad_src, deep_expr, deep_block]

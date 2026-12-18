@@ -330,3 +330,106 @@ fn test_command_reference_overlay_lists_methods() {
 	assert !e.reference_open()
 	assert e.reference_rect() == none
 }
+
+// Başvuru kaplaması açıkken kısayollar (Delete, F5, F10, F) arkadaki dünyaya işlemez; kapanınca Delete yine çalışır.
+fn test_reference_overlay_blocks_shortcuts() {
+	mut srv := pm_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	pm_pick(mut c, mut e, mut srv, pm_item('schema.commands'))
+	assert e.reference_open()
+	pm_spawn_selected(mut e, mut srv)
+	pm_idle(mut c, mut e, mut srv, 3, 6000)
+	has, id := e.sv.selected()
+	assert has
+	assert srv.paused()
+	tick := srv.tick()
+	vh := e.cam.view_h
+	for k in [ui.Key.delete, .f5, .f10, .f] {
+		mut inp := ui.Input{ mouse_x: -1, mouse_y: -1 }
+		inp.keys[0] = k
+		inp.key_count = 1
+		pm_frame(mut c, mut e, mut srv, inp)
+	}
+	assert srv.world().is_alive(id), 'Delete kaplama altında varlığı silmemeli'
+	assert srv.paused(), 'F5 kaplama altında oynatmamalı'
+	assert srv.tick() == tick, 'F10 kaplama altında adım atmamalı'
+	assert e.cam.view_h == vh, 'F kaplama altında kadraj değiştirmemeli'
+	// Kaplama kapanınca Delete çalışır.
+	mut esc := ui.Input{ mouse_x: -1, mouse_y: -1 }
+	esc.keys[0] = .escape
+	esc.key_count = 1
+	pm_frame(mut c, mut e, mut srv, esc)
+	assert !e.reference_open()
+	mut del := ui.Input{ mouse_x: -1, mouse_y: -1 }
+	del.keys[0] = .delete
+	del.key_count = 1
+	pm_frame(mut c, mut e, mut srv, del)
+	assert !srv.world().is_alive(id)
+}
+
+// Sıfırlama sahne yolunu temizler: sonraki Kaydet yol sorar, diskteki sahne boş dünyayla ezilmez.
+fn test_reset_clears_scene_path_so_save_asks() {
+	mut srv := pm_server()
+	p := pm_path('scn')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+	}
+	os.write_file(p, 'orijinal') or { panic(err) }
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	pm_idle(mut c, mut e, mut srv, 3, 0)
+	e.path.set(p)
+	e.sync_shown()
+	pm_pick(mut c, mut e, mut srv, pm_item('sim.reset'))
+	assert e.confirm == .reset
+	c.push_id(1)
+	ok := c.last_rect('Sıfırla') or { panic('Sıfırla yok') }
+	c.pop_id()
+	pm_click(mut c, mut e, mut srv, ok)
+	pm_idle(mut c, mut e, mut srv, 2, 4000)
+	assert e.path.len == 0, 'sıfırlama sahne yolunu temizlemeli'
+	e.save_click(mut srv)
+	assert e.file_field == .save
+	assert os.read_file(p) or { '' } == 'orijinal'
+}
+
+// Dar pencerede başvuru kaplaması sahne dikdörtgenini aşmaz; Parametreler sütunu sığmayınca gizlenir.
+fn test_reference_overlay_narrow_window() {
+	mut srv := pm_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	for k in 0 .. 3 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 800, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	e.pm_open_reference(mut srv)
+	for k in 0 .. 3 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: 100 + f64(k) * 16 }, 800, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	r := e.reference_rect() or { panic('kaplama yok') }
+	sc := c.last_rect('scene') or { panic('sahne yok') }
+	assert sc.w < 300, 'test koşulu: dar sahne ${sc.w}'
+	assert r.x >= sc.x - 0.5 && r.x + r.w <= sc.x + sc.w + 0.5, 'panel sahneyi aşmamalı: ${r} / ${sc}'
+	assert !e.reference_params_shown()
+	// Geniş pencerede sütun geri gelir.
+	for k in 0 .. 3 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: 200 + f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert e.reference_params_shown()
+}

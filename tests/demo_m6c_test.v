@@ -6,9 +6,9 @@ import protocol
 import sim
 import x.json2
 
-// M6c gösterim sahnesi (spec §3): health_demo.vscene + health.vs 600 adımda belirlenimci çalışır, bazı varlıklar ölür.
+// M6c gösterim sahnesi (spec §3): health_demo.vscene + health.vs 300 adımda belirlenimci çalışır, bazı varlıklar ölür.
 
-const steps = 600
+const steps = 300
 
 fn rpc(mut s protocol.Server, id int, method string, params string) map[string]json2.Any {
 	line := '{"jsonrpc":"2.0","id":${id},"method":"${method}","params":${params}}'

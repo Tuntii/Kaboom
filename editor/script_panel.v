@@ -39,6 +39,7 @@ mut:
 	count_n  [sp_max_rows]int
 	handlers [sp_max_rows]int
 	state    [sp_max_rows]u8
+	refus    [sp_max_rows]u8 // protocol.refusal_*: izleyici yeniden yüklemesi bekliyor
 	row_r    [sp_max_rows]ui.Rect
 	reload_r [sp_max_rows]ui.Rect
 	remove_r [sp_max_rows]ui.Rect
@@ -88,6 +89,15 @@ fn (e &Editor) sp_sel() string {
 
 // Kare başı: düzen göçü sıfırlaması, satır önbelleği, çalışma hatası yoklaması, derleme hatası metinleri.
 fn (mut e Editor) sp_frame(mut srv protocol.Server) {
+	e.sp_layout_sync(mut srv)
+	e.sp_sync(srv)
+	e.sp_poll(mut srv)
+	e.sp_ce_sync(mut srv)
+}
+
+// Düzen göçü sayacı değiştiyse yerleşim önbellekleri sıfırlanır. Kare başında ve panelin kendi göç düğmelerinden hemen sonra
+// çağrılır (inspector aynı karede daha sonra çizilir: bayat alan hatası bir kare görünmesin).
+fn (mut e Editor) sp_layout_sync(mut srv protocol.Server) {
 	lg := srv.layout_generation()
 	if lg != e.sp.layout_seen {
 		e.sp.layout_seen = lg
@@ -99,9 +109,6 @@ fn (mut e Editor) sp_frame(mut srv protocol.Server) {
 		e.ins.reset_layout()
 		e.hier.reset_layout(srv.registry())
 	}
-	e.sp_sync(srv)
-	e.sp_poll(mut srv)
-	e.sp_ce_sync(mut srv)
 }
 
 fn (mut e Editor) sp_sync(srv &protocol.Server) {
@@ -112,6 +119,7 @@ fn (mut e Editor) sp_sync(srv &protocol.Server) {
 		info := srv.script_info_at(i)
 		e.sp.name_len[i] = put_str(mut e.sp.names[i], 0, info.name)
 		e.sp.handlers[i] = info.handlers
+		e.sp.refus[i] = info.refusal
 		e.sp.count_n[i] = put_uint(mut e.sp.counts[i], 0, u64(info.handlers))
 		e.sp.state[i] = if info.missing {
 			sp_gone
@@ -393,6 +401,25 @@ pub fn (e &Editor) script_status(i int) string {
 	}
 }
 
+// İzleyici yeniden yüklemesinin neden beklediği (sabit metin, tahsis yok); bekleyen yoksa boş.
+fn sp_refusal_str(r u8) string {
+	return match r {
+		protocol.refusal_recording { 'Bekliyor: kayıt sürüyor (1008)' }
+		protocol.refusal_busy { 'Bekliyor: düzenleme sürüyor (1017)' }
+		protocol.refusal_budget { 'Bütçe aşıldı (1015); dosya yeniden kaydedilene dek beklenir' }
+		protocol.refusal_unreadable { 'Dosya okunamıyor; yeniden kaydedilene dek beklenir' }
+		else { '' }
+	}
+}
+
+// i. betiğin bekleyen izleyici yeniden yüklemesinin nedeni; yoksa boş.
+pub fn (e &Editor) script_refusal_text(i int) string {
+	if i < 0 || i >= e.sp.n {
+		return ''
+	}
+	return sp_refusal_str(e.sp.refus[i])
+}
+
 // i. derleme hatası satırı ("dosya:satır:sütun KOD ileti"); yoksa boş.
 pub fn (e &Editor) script_error_text(i int) string {
 	if i < 0 || i >= e.sp.ce_n {
@@ -471,6 +498,28 @@ fn (mut e Editor) sp_named(mut srv protocol.Server, method string, name string, 
 	r.param_str('name', name)
 	resp := editor_request(mut e, mut srv, r.end(), what) or { return }
 	e.sp_report(resp, name, done)
+	e.sp_layout_sync(mut srv)
+}
+
+// Yol eşitliği: büyük/küçük harf ve \ / farkı yok sayılır (Windows); tahsis yok.
+fn same_path(a string, b string) bool {
+	if a.len != b.len {
+		return false
+	}
+	for i in 0 .. a.len {
+		mut x := if a[i] == `\\` { u8(`/`) } else { a[i] }
+		mut y := if b[i] == `\\` { u8(`/`) } else { b[i] }
+		if x >= `A` && x <= `Z` {
+			x += 32
+		}
+		if y >= `A` && y <= `Z` {
+			y += 32
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
 }
 
 // Yol alanında Enter (mod .script_load): betik adı dosya adının uzantısız kısmıdır.
@@ -483,6 +532,14 @@ fn (mut e Editor) script_load_commit(mut srv protocol.Server, path string) {
 			break
 		}
 	}
+	// Aynı adlı başka dosyadan yüklü betik sessizce değiştirilmez (script.load aynı adı yeniden yükleme sayar ve düzeni göçürebilir).
+	for i in 0 .. srv.script_count() {
+		info := srv.script_info_at(i)
+		if info.name == stem && info.path != '' && !same_path(info.path, path) {
+			e.flash_error('aynı adlı betik başka yoldan yüklü: ', info.path)
+			return
+		}
+	}
 	mut r := ReqBuf{}
 	r.begin('script.load')
 	r.param_str('name', stem)
@@ -490,6 +547,7 @@ fn (mut e Editor) script_load_commit(mut srv protocol.Server, path string) {
 	resp := editor_request(mut e, mut srv, r.end(), 'betik yükleme') or { return }
 	e.file_field = .idle
 	e.sp_report(resp, stem, 'betik yüklendi: ')
+	e.sp_layout_sync(mut srv)
 }
 
 // Yatay ayırıcı: yukarı sürükleme paneli büyütür.
@@ -547,8 +605,11 @@ fn (mut e Editor) sp_row(mut c ui.Context, mut srv protocol.Server, i int) {
 	it := c.interact(rid, true)
 	t := c.hover_t(rid, it.hovered)
 	state := e.sp.state[i]
+	waiting := state != sp_gone && e.sp.refus[i] != protocol.refusal_none
 	cnt := if state == sp_gone {
 		'dosya yok'
+	} else if waiting {
+		'bekliyor'
 	} else {
 		unsafe { tos(&e.sp.counts[i][0], e.sp.count_n[i]) }
 	}
@@ -588,9 +649,15 @@ fn (mut e Editor) sp_row(mut c ui.Context, mut srv protocol.Server, i int) {
 		width:  ui.fit()
 		height: ui.fit()
 	})
-	c.text(cnt, .caption, if state == sp_gone { ui.warning } else { ui.text_muted })
+	c.text(cnt, .caption, if state == sp_gone || waiting { ui.warning } else { ui.text_muted })
 	c.close()
-	c.tooltip(if state == sp_gone { 'dosya bulunamadı; betik yüklü kalır' } else { 'işleyici sayısı' })
+	c.tooltip(if state == sp_gone {
+		'dosya bulunamadı; betik yüklü kalır'
+	} else if waiting {
+		sp_refusal_str(e.sp.refus[i])
+	} else {
+		'işleyici sayısı'
+	})
 	reload, rr := e.sp_icon_btn(mut c, 'reload', .refresh, 'Yeniden yükle')
 	remove, dr := e.sp_icon_btn(mut c, 'remove', .trash, 'Kaldır (geri alınamaz)')
 	c.close()
@@ -647,7 +714,7 @@ fn (mut e Editor) script_panel(mut c ui.Context, mut srv protocol.Server) {
 	room := (c.prev_rect(c.id('script_rows')) or { ui.Rect{ w: f32(1e9) } }).w - 2 * ui.space_3
 	// Betik satırları kendi kutusunda: sığmazsa kaydırılır, hata alanına en az başlık + bir satır + alt bilgi ve iç boşluk (sp_lines'ın pad_v'si) kalır.
 	lh := c.atlas().line_height(.caption)
-	has_errs := e.sp.ce_n > 0 || e.script_runtime_count() > 0
+	has_errs := e.sp.ce_n > 0 || e.script_runtime_count() > 0 || e.sp_sel_refusal() != protocol.refusal_none
 	rows_cap := e.sp.h - ui.row_h - (if has_errs { 3 * lh + 2 * ui.space_1 + ui.space_2 + 1 } else { f32(0) })
 	rows_h := f32(e.sp.n) * ui.row_h
 	rows_over := rows_h > rows_cap
@@ -681,6 +748,11 @@ fn (e &Editor) sp_sel_index() int {
 		}
 	}
 	return -1
+}
+
+fn (e &Editor) sp_sel_refusal() u8 {
+	i := e.sp_sel_index()
+	return if i >= 0 { e.sp.refus[i] } else { protocol.refusal_none }
 }
 
 // Reddedilmiş yeniden yükleme: derleme hataları var ama betik hâlâ işleyicilerle (önceki sürüm) çalışıyor.
@@ -719,11 +791,15 @@ fn (mut e Editor) sp_err_row(mut c ui.Context, text string, a int, b int, accent
 // "Çalışma hataları" (en yeni üstte). Sığmayan satırlar kaydırılır; altta "+N satır daha" yazar.
 fn (mut e Editor) sp_lines(mut c ui.Context, room f32, rows_used f32) {
 	rt_n := e.script_runtime_count()
-	if e.sp.ce_n == 0 && rt_n == 0 {
+	wait := e.sp_sel_refusal()
+	if e.sp.ce_n == 0 && rt_n == 0 && wait == protocol.refusal_none {
 		return
 	}
 	rejected := e.sp_rejected()
 	mut total := 0
+	if wait != protocol.refusal_none {
+		total++
+	}
 	if e.sp.ce_n > 0 {
 		total += 1 + e.sp.ce_n
 		if e.sp.ce_more > 0 {
@@ -767,6 +843,9 @@ fn (mut e Editor) sp_lines(mut c ui.Context, room f32, rows_used f32) {
 		clip:     true
 		scroll_y: true
 	})
+	if wait != protocol.refusal_none {
+		c.text_trunc(sp_refusal_str(wait), .caption, ui.warning, room)
+	}
 	if e.sp.ce_n > 0 {
 		c.text('Derleme hataları', .caption, ui.text_muted)
 		for i in 0 .. e.sp.ce_n {

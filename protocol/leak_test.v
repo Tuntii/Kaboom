@@ -437,6 +437,46 @@ fn test_poll_scripts_busy_retry_does_not_grow_live_heap() {
 	s.history_end_group()
 }
 
+// Dosyayı okumaya karşı kilitler (paylaşım yok): stamp okunur, içerik okunamaz. Dönüş fclose edilecek tutamak.
+#include <stdio.h>
+#include <share.h>
+
+fn C._wfsopen(&u16, &u16, int) voidptr
+fn C.fclose(voidptr) int
+
+fn leak_lock_file(path string) voidptr {
+	f := C._wfsopen(path.to_wide(), 'r'.to_wide(), 0x10)
+	assert f != unsafe { nil }
+	return f
+}
+
+// Var olan ama okunamayan dosya (okumaya karşı kilitli): okuma hatası kutusu bırakılır ve yeniden deneme biter.
+fn test_poll_scripts_unreadable_does_not_grow_live_heap() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		return
+	}
+	mut s, path := leak_watch_server('unread')
+	leak_write(path, leak_rl_v1 + "\n")
+	lk := leak_lock_file(path)
+	defer {
+		C.fclose(lk)
+		s.close()
+		os.rm(path) or {}
+	}
+	mut now := i64(0)
+	for _ in 0 .. 3 {
+		now += 250_000_000
+		assert s.poll_scripts(now) == 0
+	}
+	before := memory.heap_live_count()
+	for _ in 0 .. 60 {
+		now += 250_000_000
+		assert s.poll_scripts(now) == 0
+	}
+	leak_growth_check('okunamayan dosya yoklamasi', before)
+}
+
 // Bağımlı betik düzen değişimini kaldıramaz: reddedilen yol (dep_errs, set_compile_errors) ile başarılı yol dönüşümlü.
 fn test_script_reload_dependent_failure_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {

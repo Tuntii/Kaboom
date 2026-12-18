@@ -4,6 +4,7 @@ import ecs
 import os
 import protocol
 import sim
+import time
 import ui
 
 // Betik paneli testleri (M6c Görev 5): gerçek Server + Context, sentetik fare kareleri (GL yok).
@@ -382,4 +383,96 @@ fn test_long_file_label_does_not_break_error_row() {
 	// Kare sağlam: düğüm sayısı makul, çökme yok.
 	sp_idle(mut c, mut e, mut srv, 2, 100)
 	assert c.node_count() > 10
+}
+
+// Paneldeki "yükle" aynı dosya adlı başka yoldan bir betiği sessizce değiştirmez: hata görünür, hiçbir şey gönderilmez.
+fn test_load_same_stem_other_path_refused() {
+	mut srv := sp_server()
+	da := os.join_path(os.temp_dir(), 'vcore_sp_dira_${os.getpid()}').replace('\\', '/')
+	db := os.join_path(os.temp_dir(), 'vcore_sp_dirb_${os.getpid()}').replace('\\', '/')
+	os.mkdir_all(da) or { panic(err) }
+	os.mkdir_all(db) or { panic(err) }
+	pa := da + '/health.vs'
+	pb := db + '/health.vs'
+	defer {
+		srv.close()
+		os.rmdir_all(da) or {}
+		os.rmdir_all(db) or {}
+	}
+	sp_put(pa, sp_good)
+	sp_put(pb, sp_good2)
+	sp_load(mut srv, 'health', pa)
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	before := sp_list(mut srv)
+	e.show_field(.script_load)
+	e.field.set(pb)
+	e.field_commit(mut srv)
+	assert sp_list(mut srv) == before, 'betik değişmemeli'
+	assert srv.script_info_at(0).path == pa
+	assert e.flash_text().contains('health.vs'), e.flash_text()
+	assert e.flash_text().contains('dirb') == false && e.flash_text().contains('dira'), e.flash_text()
+	// Aynı dosya (ters eğik çizgi / büyük harf farkıyla) yine yeniden yükleme sayılır.
+	e.flash_len = 0
+	sp_put(pa, sp_good2)
+	e.field.set(pa.replace('/', '\\'))
+	e.field_commit(mut srv)
+	assert e.flash_text() == '', e.flash_text()
+	assert sp_list(mut srv) != before
+}
+
+// Paneldeki yeniden yükleme düğmesi düzeni göçürünce inspector alan hataları aynı karede sıfırlanır (bir kare bayat kalmaz).
+fn test_panel_reload_resets_inspector_errors_same_frame() {
+	mut srv := sp_server()
+	p := sp_path('m7')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+	}
+	sp_put(p, '@component Health { hp f32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n')
+	sp_load(mut srv, 'hp', p)
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	e.ins.set_range_err(ecs.EntityID(0), 0, 0, 'X', ecs.FieldSchema{})
+	assert e.ins.errs[0].used
+	sp_put(p, '@component Health { hp f32\n armor i32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n')
+	gen := srv.layout_generation()
+	sp_click(mut c, mut e, mut srv, e.script_reload_rect('hp') or { panic('yenile yok') })
+	assert srv.layout_generation() == gen + 1
+	assert !e.ins.errs[0].used, 'göçten sonraki aynı karede sıfırlanmalı'
+}
+
+// İzleyicinin reddedilen yeniden yüklemesi (kayıt sürüyor) satırda görünür; kayıt bitince silinir.
+fn test_watcher_refusal_shown_in_panel() {
+	mut srv := sp_server()
+	p := sp_path('refuse')
+	rec := sp_path('refuse_out')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+		os.rm(rec) or {}
+	}
+	sp_put(p, '@component Health { hp f32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n')
+	sp_load(mut srv, 'hp', p)
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	assert e.script_refusal_text(0) == ''
+	sp_rpc(mut srv, 'record.start', '{}')
+	time.sleep(30 * time.millisecond)
+	sp_put(p, '@component Health { hp f32\n armor i32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n')
+	assert srv.poll_scripts(250_000_000) == 0
+	assert srv.poll_scripts(500_000_000) == 1
+	sp_idle(mut c, mut e, mut srv, 2, 100)
+	assert e.script_refusal_text(0).contains('kayıt'), e.script_refusal_text(0)
+	assert e.script_status(0) == 'ok'
+	sp_rpc(mut srv, 'record.stop', '{"path":"${rec}"}')
+	assert srv.poll_scripts(750_000_000) == 1
+	sp_idle(mut c, mut e, mut srv, 2, 200)
+	assert e.script_refusal_text(0) == ''
 }

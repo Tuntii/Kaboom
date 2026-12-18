@@ -2007,6 +2007,18 @@ fn test_reload_code_while_recording_ok() {
 	r := rpc(mut s, 'script.reload', '{"name":"hp"}')
 	assert error_code(r) == -1
 	assert at(result_of(r), 'ok').as_bool()
+	// Belirlenimcilik: kayıt sürerken kod-only yeniden yükleme sonrası kayıt yeniden oynatılınca hash aynıdır.
+	_ = call(mut s, '{"jsonrpc":"2.0","id":3,"method":"entity.spawn","params":{"components":{"Transform":{"x":1},"Body":{"vx":3}}}}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":4,"method":"sim.step","params":{"n":5}}')
+	rec := rl_path('rec2_out') + '.vrec'
+	defer {
+		os.rm(rec) or {}
+	}
+	stop := result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"record.stop","params":{"path":"${rec}"}}'))
+	live := str_of(pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"sim.state_hash"}')), 'hash'))
+	assert str_of(pick(stop, 'hash')) == live
+	replay := result_of(call(mut s, '{"jsonrpc":"2.0","id":7,"method":"replay.run","params":{"path":"${rec}"}}'))
+	assert str_of(pick(replay, 'hash')) == live
 }
 
 fn test_reload_while_group_open_1017() {
@@ -2222,12 +2234,61 @@ fn test_poll_busy_retries() {
 	// Grup açıkken 1017: hash değişmez, sonraki yoklamalarda yeniden denenir.
 	assert s.poll_scripts(500_000_000) == 1
 	assert watch_hash(&s) == h0
+	assert s.script_info_at(0).refusal == refusal_busy
 	assert s.poll_scripts(750_000_000) == 1
 	s.history_end_group()
 	assert s.poll_scripts(1_000_000_000) == 1
+	assert s.script_info_at(0).refusal == refusal_none
 	assert watch_hash(&s) != h0
 	assert s.layout_generation() == 1
 	assert s.poll_scripts(1_250_000_000) == 0
+}
+
+// Dosyayı okumaya karşı kilitler (paylaşım yok): stamp okunur, içerik okunamaz. Dönüş fclose edilecek tutamak.
+#include <stdio.h>
+#include <share.h>
+
+fn C._wfsopen(&u16, &u16, int) voidptr
+fn C.fclose(voidptr) int
+
+fn srv_lock_file(path string) voidptr {
+	f := C._wfsopen(path.to_wide(), 'r'.to_wide(), 0x10)
+	assert f != unsafe { nil }
+	return f
+}
+
+// Var olan ama okunamayan dosya (okumaya karşı kilitli): sonsuza dek yeniden denenmez, durum görünür, damga değişince yeniden denenir.
+fn test_poll_unreadable_file_stops_retrying() {
+	mut s, path := watch_setup('unread')
+	// Damga değişmeden deneme olmaz: önce yeni içerik yazılır, sonra kilitlenir.
+	watch_write(path, rl_v1_rule2)
+	lk := srv_lock_file(path)
+	mut locked := true
+	defer {
+		if locked {
+			C.fclose(lk)
+		}
+		s.close()
+		os.rm(path) or {}
+	}
+	mut now := i64(0)
+	for _ in 0 .. 20 {
+		now += 250_000_000
+		assert s.poll_scripts(now) == 0
+	}
+	m := s.script_meta['hp'] or { panic('meta yok') }
+	assert !m.retry, 'okunamayan dosya sonsuz yeniden denenmemeli'
+	assert s.script_info_at(0).refusal == refusal_unreadable
+	assert !s.script_info_at(0).missing
+	// Dosya geri gelince (damga değişir) yeniden denenir ve durum silinir.
+	C.fclose(lk)
+	locked = false
+	watch_write(path, rl_v1_rule2 + '\n')
+	now += 250_000_000
+	assert s.poll_scripts(now) == 0
+	now += 250_000_000
+	assert s.poll_scripts(now) == 1
+	assert s.script_info_at(0).refusal == refusal_none
 }
 
 fn test_poll_missing_file() {
@@ -2305,6 +2366,7 @@ fn test_poll_recording_1008_retried_after_stop() {
 	assert s.poll_scripts(250_000_000) == 0
 	assert s.poll_scripts(500_000_000) == 1
 	assert watch_hash(&s) == h0
+	assert s.script_info_at(0).refusal == refusal_recording
 	assert s.poll_scripts(750_000_000) == 1
 	rec := rl_path('w_rec_out')
 	defer {
@@ -2314,6 +2376,7 @@ fn test_poll_recording_1008_retried_after_stop() {
 	assert s.poll_scripts(1_000_000_000) == 1
 	assert watch_hash(&s) != h0
 	assert s.layout_generation() == 1
+	assert s.script_info_at(0).refusal == refusal_none
 }
 
 // A, B yüzünden reddedilir; B düzeltilip yüklenince A bir kez yeniden denenir.
