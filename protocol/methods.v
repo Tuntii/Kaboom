@@ -99,17 +99,17 @@ const command_docs = [
 	CommandDoc{
 		method: 'component.define'
 		params: '{"name": string, "fields": [{"name": string, "type": "f32"|"i32"|"bool"|"entity"|"symbol", "min"?: number, "max"?: number, "unit"?: string, "desc"?: string, "readonly"?: bool}]}'
-		result: '{"id": n}; 1..16 alan; min ve max yalnız f32 ve i32 alanda (verilmeyen uç tipin tam aralığıdır); bilinmeyen anahtar, bilinmeyen tip ve geçersiz ad -32602; aynı düzenle yeniden tanım hiçbir şey yapmaz ve mevcut id döner; bileşenler asla silinmez (sim.reset ve scene.load tanımları korur); aktif kayıt varken 1008; bileşen arenası ya da 64 bileşen sınırı dolduysa 1015 component_budget; farklı düzenle yeniden tanım ya da statik bileşen adı 1016 component_conflict. Değerler JSON\'da: f32 sayı (yazarken sonlu; entity.get ve .vscene "inf", "-inf", "nan" metni), i32 aralıktaki tamsayı, bool true/false, entity tamsayı id (0..2^48-1) ya da null, symbol 0..4294967295 tamsayı; Editör karşılığı: Betikler paneli → @component bildiren bir betik yükle (ayrı form yok)'
+		result: '{"id": n}; 1..16 alan; min ve max yalnız f32 ve i32 alanda (verilmeyen uç tipin tam aralığıdır); bilinmeyen anahtar, bilinmeyen tip ve geçersiz ad -32602; aynı düzenle yeniden tanım hiçbir şey yapmaz ve mevcut id döner; bileşenler asla silinmez (sim.reset ve scene.load tanımları korur); aktif kayıt varken 1008; bileşen arenası ya da 64 bileşen sınırı dolduysa 1015 component_budget; farklı düzenle yeniden tanım ya da statik bileşen adı 1016 component_conflict. Değerler JSON\'da: f32 sayı (yazarken sonlu; entity.get ve .vscene "inf", "-inf", "nan" metni), i32 aralıktaki tamsayı, bool true/false, entity tamsayı id (0..2^48-1) ya da null, symbol 0..4294967295 tamsayı; Editör karşılığı: Betikler paneli → @component betiği yükle (ayrı form yok)'
 	},
 	CommandDoc{
 		method: 'sim.state_hash'
 		params: 'none'
-		result: '{"tick": n, "hash": "0x<16 hex>"}; Editör karşılığı: Betikler paneli → @component bildiren bir betik yükle (ayrı form yok)'
+		result: '{"tick": n, "hash": "0x<16 hex>"}; Editör karşılığı: Protokol → Durum hash\'i'
 	},
 	CommandDoc{
 		method: 'sim.physics_stats'
 		params: 'none'
-		result: '{"contacts", "dropped_contacts", "dynamic", "static_circles", "walls", "dropped_statics", "dropped_events" (on_collision olay tamponuna sığmayan temaslar), "dropped_spawn_events", "dropped_runtime_errors", "cell_size"}; son sim.step tick için sayaçlar (dropped_spawn_events ve dropped_runtime_errors birikimlidir); Editör karşılığı: Betikler paneli → @component bildiren bir betik yükle (ayrı form yok)'
+		result: '{"contacts", "dropped_contacts", "dynamic", "static_circles", "walls", "dropped_statics", "dropped_events" (on_collision olay tamponuna sığmayan temaslar), "dropped_spawn_events", "dropped_runtime_errors", "cell_size"}; son sim.step tick için sayaçlar (dropped_spawn_events ve dropped_runtime_errors birikimlidir); Editör karşılığı: Protokol → Fizik istatistikleri'
 	},
 	CommandDoc{
 		method: 'sim.pause'
@@ -124,7 +124,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'capture.screenshot'
 		params: '{"path": string}'
-		result: '{"path", "width", "height"}; pencereli çalışmada (vcore run ve vcore editor); headless modda 1013; ${root_rule}; Editör karşılığı: Protokol → Ekran görüntüsü…'
+		result: '{"path", "width", "height"}; pencereli çalışmada (vcore run ve vcore editor; editörde menüden istenirse önceki kare yazılır); headless modda 1013; ${root_rule}; Editör karşılığı: Protokol → Ekran görüntüsü…'
 	},
 	CommandDoc{
 		method: 'history.undo'
@@ -164,12 +164,12 @@ const command_docs = [
 		CommandDoc{
 			method: 'script.load'
 			params: '{"name": string, "source": string | "path": string}'
-			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}], "migrated": ["<Comp>", ...]}; aynı ad yüklüyse script.reload ile aynı atomik yoldan yerinde değişir ve script_id korunur (yükleme sırası indeksi); derleme hatasında ok false, hiçbir şey değişmez ve önceki sürüm (varsa) yüklü kalır; path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, kök verilmişken mutlak yola uygulanır; okunamazsa io_error 1010); yol kuralı: ${root_rule}; yükleme tick dışında olur; betikteki yeni @component tanımları handler\'lardan önce tanımlanır, aynı düzenli blok no-op\'tur; aynı adla yüklü betiğin yeniden yüklenmesinde betik bileşeninin düzenini değiştiren blok göçtür (migrated: düzeni değişen bileşen adları; yeni ad ya da başka betik farklı düzen bildirirse E_COMPONENT_CONFLICT): önce kuyruk uygulanır, alanlar ad+tip eşleşmesiyle korunur, yeni alanlar varsayılanını (sıfır / null) alır, yeni bileşenler aynı bölgede kurulur ve sığmazsa 1015 ile hiçbir şey değişmez, geçmiş temizlenir, varlık kimlikleri ve tick korunur; diğer yüklü betikler kayıtlı kaynaklarından yeniden derlenir ve biri derlenemezse ok false ve hata, o betiğin file değeriyle döner (hiçbir şey değişmez); çekirdek bileşen adı ve aynı dosyada çelişen bildirim E_COMPONENT_CONFLICT, bir bileşenin alanı aynı dosyada bildirimden önce kullanılıyorsa E_REDEFINE_AFTER_USE; component.define ve sürüm 2 scene.load farklı düzeni yine 1016 ile reddeder; bileşenler asla silinmez; RPC hataları: 1008 (kayıt aktif ve betik bileşen tanımlıyor ya da düzenini değiştiriyor; yalnız kod değişen yükleme kayıtta serbesttir), 1017 busy (düzen göçü gerekiyor ve editör düzenlemesi sürüyor: editör düzenlemesi sürüyor), 1015 (bileşen bütçesi; göçte eski dünya korunur). Editör karşılığı: Betik paneli'
+			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}], "migrated": ["<Comp>", ...]}; aynı ad yüklüyse script.reload ile aynı atomik yoldan yerinde değişir ve script_id korunur (yükleme sırası indeksi); derleme hatasında ok false, hiçbir şey değişmez ve önceki sürüm (varsa) yüklü kalır; path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, kök verilmişken mutlak yola uygulanır; okunamazsa io_error 1010); yol kuralı: ${root_rule}; yükleme tick dışında olur; betikteki yeni @component tanımları handler\'lardan önce tanımlanır, aynı düzenli blok no-op\'tur; aynı adla yüklü betiğin yeniden yüklenmesinde betik bileşeninin düzenini değiştiren blok göçtür (migrated: düzeni değişen bileşen adları; yeni ad ya da başka betik farklı düzen bildirirse E_COMPONENT_CONFLICT): önce kuyruk uygulanır, alanlar ad+tip eşleşmesiyle korunur, yeni alanlar varsayılanını (sıfır / null) alır, yeni bileşenler aynı bölgede kurulur ve sığmazsa 1015 ile hiçbir şey değişmez, geçmiş temizlenir, varlık kimlikleri ve tick korunur; diğer yüklü betikler kayıtlı kaynaklarından yeniden derlenir ve biri derlenemezse ok false ve hata, o betiğin file değeriyle döner (hiçbir şey değişmez); çekirdek bileşen adı ve aynı dosyada çelişen bildirim E_COMPONENT_CONFLICT, bir bileşenin alanı aynı dosyada bildirimden önce kullanılıyorsa E_REDEFINE_AFTER_USE; component.define ve sürüm 2 scene.load farklı düzeni yine 1016 ile reddeder; bileşenler asla silinmez; RPC hataları: 1008 (kayıt aktif ve betik bileşen tanımlıyor ya da düzenini değiştiriyor; yalnız kod değişen yükleme kayıtta serbesttir), 1017 busy (düzen göçü gerekiyor ve editör düzenlemesi sürüyor: editör düzenlemesi sürüyor), 1015 (bileşen bütçesi; göçte eski dünya korunur). Editör karşılığı: Betikler paneli → yükle'
 		},
 		CommandDoc{
 			method: 'script.reload'
 			params: '{"name": string}'
-			result: 'script.load ile aynı sonuç ({"ok", "script_id", "errors", "migrated"}); betiğin yüklendiği yolu yeniden okur ve script.load {path} ile aynı atomik yoldan geçirir (kod değişikliği hash\'i değiştirmez; düzen değişikliği göçtür ve sim.state_hash değişebilir); source ile yüklenen betikte -32602 ("kaynakla yüklendi; script.load ile yeniden gönder"), yüklü olmayan ad -32602, okunamayan yol io_error 1010; kayıt aktifken yalnız düzen değişikliği 1008; düzen göçü sürerken açık editör düzenlemesi varsa 1017; ok false iken hiçbir şey değişmez. Editör karşılığı: Betik paneli ve dosya izleyicisi'
+			result: 'script.load ile aynı sonuç ({"ok", "script_id", "errors", "migrated"}); betiğin yüklendiği yolu yeniden okur ve script.load {path} ile aynı atomik yoldan geçirir (kod değişikliği hash\'i değiştirmez; düzen değişikliği göçtür ve sim.state_hash değişebilir); source ile yüklenen betikte -32602 ("kaynakla yüklendi; script.load ile yeniden gönder"), yüklü olmayan ad -32602, okunamayan yol io_error 1010; kayıt aktifken yalnız düzen değişikliği 1008; düzen göçü sürerken açık editör düzenlemesi varsa 1017; ok false iken hiçbir şey değişmez. Editör karşılığı: Betikler paneli → yeniden yükle (ve dosya izleyicisi)'
 		},
 		CommandDoc{
 			method: 'script.unload'

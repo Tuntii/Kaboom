@@ -212,10 +212,11 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 		e.confirm_strip(mut c, mut srv)
 	}
 	e.body(mut c, mut srv)
-	e.reference_overlay(mut c)
 	// Sahne görünümü: önceki karenin sahne dikdörtgeni (düzen bir kare geriden; ilk karede sıfır, işlem yok).
 	scene := c.prev_rect(c.id('scene')) or { ui.Rect{} }
 	e.scene_view(mut c, mut srv, scene)
+	// Başvuru kaplaması sahne görünümünden sonra: gizmo ve seçim çerçevesinin üstünde çizilir ve isabeti alır.
+	e.reference_overlay(mut c)
 	// Kısayollar alanlar çizildikten sonra: klavye bir alandaysa (ui.Context.shortcut) atlanır.
 	if c.shortcut(.f5) {
 		if srv.paused() {

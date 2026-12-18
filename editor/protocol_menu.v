@@ -15,7 +15,8 @@ pub:
 const proto_prefix = 'Protokol → '
 const pm_max_items = 8
 const ref_w = f32(720)
-const ref_h = f32(440)
+const ref_rows = 12 // görünen satır sayısı: kaydırma alanı tam satırlara oturur
+const ref_tip_cap = 120
 const ref_name_w = f32(140)
 const ref_ui_w = f32(200)
 
@@ -268,6 +269,9 @@ fn (mut e Editor) pm_open_reference(mut srv protocol.Server) {
 	if !e.pm.ref_loaded {
 		res := e.pm_plain(mut srv, 'schema.commands', 'komut başvurusu') or { return }
 		list := res.get('commands') or { return }
+		e.pm.ref_names = []string{cap: list.len()}
+		e.pm.ref_params = []string{cap: list.len()}
+		e.pm.ref_ui = []string{cap: list.len()}
 		for i in 0 .. list.len() {
 			it := list.at(i) or { continue }
 			name := pm_text(it, 'method')
@@ -298,15 +302,19 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 		e.pm.ref_open = false
 		return
 	}
-	body := c.prev_rect(c.id('body')) or { ui.Rect{
-		w: 1280
+	// Sahne dikdörtgenine ortalanır ve genişliği onunla sınırlanır: yan panellere taşmaz.
+	body := c.prev_rect(c.id('scene')) or { ui.Rect{
+		w: 720
 	} }
-	w := if ref_w > body.w - 2 * ui.space_4 { body.w - 2 * ui.space_4 } else { ref_w }
+	mut w := if ref_w > body.w - 2 * ui.space_4 { body.w - 2 * ui.space_4 } else { ref_w }
+	if w < 360 {
+		w = 360
+	}
 	params_w := w - 2 * ui.space_3 - ref_name_w - ref_ui_w - 2 * ui.space_2 - ui.space_4
-	c.overlay('cmd_ref', body.x + (body.w - w) / 2, body.y + ui.space_6, ui.Box{
+	c.overlay('cmd_ref', body.x + (body.w - w) / 2, body.y + ui.space_4, ui.Box{
 		dir:      .column
 		width:    ui.fixed(w)
-		height:   ui.fixed(ref_h)
+		height:   ui.fit()
 		padding:  ui.pad_all(ui.space_3)
 		gap:      ui.space_2
 		bg:       ui.surface_1
@@ -359,10 +367,11 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 	}
 	c.close()
 	c.separator()
+	shown := if e.pm.ref_names.len < ref_rows { e.pm.ref_names.len } else { ref_rows }
 	c.open('ref_rows', ui.Box{
 		dir:      .column
 		width:    ui.grow()
-		height:   ui.grow()
+		height:   ui.fixed(f32(shown) * ui.row_h)
 		scroll_y: true
 	})
 	for i in 0 .. e.pm.ref_names.len {
@@ -387,6 +396,7 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 		})
 		c.text_trunc(e.pm.ref_params[i], .caption, ui.text_muted, params_w)
 		c.close()
+		c.tooltip(pm_tip(e.pm.ref_params[i]))
 		c.open('ref_ui', ui.Box{
 			width:  ui.fixed(ref_ui_w)
 			height: ui.fit()
@@ -397,6 +407,16 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 		c.pop_id()
 	}
 	c.close()
+	c.text('Tekerlekle kaydırın; tam metin schema.commands yanıtında', .caption, ui.text_muted)
 	e.pm.ref_r = c.prev_rect(c.id('cmd_ref')) or { ui.Rect{} }
 	c.close()
+}
+
+// İpucu metni: ilk ref_tip_cap bayt (kod noktası sınırında kesilir); tahsis yok.
+fn pm_tip(s string) string {
+	mut n := if s.len > ref_tip_cap { ref_tip_cap } else { s.len }
+	for n > 0 && n < s.len && (s[n] & 0xC0) == 0x80 {
+		n--
+	}
+	return unsafe { tos(s.str, n) }
 }

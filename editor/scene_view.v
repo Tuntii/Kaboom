@@ -188,10 +188,12 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 	inp := c.input()
 	mx := inp.mouse_x
 	my := inp.mouse_y
-	in_scene := in_rect(r, mx, my)
+	// Açık başvuru kaplaması ya da açılır menü sahne girdisini yutar (tıklama, tekerlek, sürükleme).
+	blocked := e.pm.ref_open || c.menu_open()
+	in_scene := in_rect(r, mx, my) && !blocked
 	mut grab := Handle.center
 	mut on_handle := false
-	if has_tf && inp.pressed[0] {
+	if has_tf && inp.pressed[0] && !blocked {
 		if it_c.pressed {
 			grab = .center
 			on_handle = true

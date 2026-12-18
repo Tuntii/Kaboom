@@ -146,6 +146,17 @@ fn (mut e Editor) proceed(mut srv protocol.Server) {
 	}
 }
 
+// Yol alanının başlığı (moda göre): Enter'ın ne yapacağını söyler; kayıt/aç modunda başlık yok.
+fn (e &Editor) field_caption() string {
+	return match e.file_field {
+		.script_load { 'Betik yolu (.vs)' }
+		.screenshot { 'Ekran görüntüsü yolu (.png)' }
+		.record { 'Kayıt yolu (.vcrec)' }
+		.replay { 'Oynatılacak kayıt yolu (.vcrec)' }
+		else { '' }
+	}
+}
+
 // Kaydet (düğme ya da Ctrl+S): yol varsa kaydeder; yoksa yol alanı kayıt modunda açılır.
 fn (mut e Editor) save_click(mut srv protocol.Server) {
 	if e.path.len == 0 {
@@ -258,7 +269,7 @@ fn (mut e Editor) confirm_strip(mut c ui.Context, mut srv protocol.Server) {
 	// Şerit düğmeleri araç çubuğu düğmeleriyle aynı etiketi taşır: ayrı kimlik yığını.
 	c.push_id(1)
 	if e.confirm == .reset {
-		if c.button_ex('Sıfırla', .primary, true) {
+		if c.button_ex('Sıfırla', .secondary, true) {
 			e.pm_reset(mut srv)
 		}
 		if c.button_ex('Vazgeç', .ghost, true) {
@@ -305,8 +316,9 @@ fn (mut e Editor) file_bar(mut c ui.Context, mut srv protocol.Server) {
 			c.focus_label('Yol')
 			e.focus_next = false
 		}
-		if e.file_field == .script_load {
-			c.text('Betik yolu (.vs)', .caption, ui.text_muted)
+		cap := e.field_caption()
+		if cap != '' {
+			c.text(cap, .caption, ui.text_muted)
 		}
 		enter := c.text_field('Yol', mut e.field, field_w)
 		if enter {
@@ -325,7 +337,8 @@ fn (mut e Editor) file_bar(mut c ui.Context, mut srv protocol.Server) {
 // Ctrl+Z geri al; Ctrl+Y ve Ctrl+Shift+Z yineler; Ctrl+S kaydeder. c.shortcut klavye bir alandayken atlar.
 fn (mut e Editor) file_shortcuts(mut c ui.Context, mut srv protocol.Server) {
 	// Esc: açık yol alanını ya da bekleyen şeridi kapatır; alan Esc'i yutsa da burada görülür.
-	if !c.menu_open() && key_hit(c.input(), .escape) && (e.file_field != .idle || e.confirm != .idle) {
+	// Başvuru kaplaması açıkken Esc yalnız onu kapatır (en üstteki).
+	if !c.menu_open() && !e.pm.ref_open && key_hit(c.input(), .escape) && (e.file_field != .idle || e.confirm != .idle) {
 		e.cancel_confirm()
 	}
 	if !c.input().ctrl {

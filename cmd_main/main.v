@@ -9,7 +9,6 @@ const usage_text = 'kullanim: vcore headless [--capacity N] [--root DIR]
        vcore gallery [--page editor|widgets] [--width W] [--height H] [--scale S] [--hidden] [--frames N]
                      [--screenshot PATH] [--open-menu] [--hover-tooltip]
        vcore editor [scene] [--width W] [--height H] [--scale S] [--hidden] [--frames N] [--screenshot PATH] [--screenshot-after-eof] [--root DIR]
-                    (görsel kapı: --open-protocol ve --open-reference Protokol menüsünü ve komut başvurusunu açar)
        (--root DIR: verilirse scene.load, scene.save, script.load {path}, record.stop, replay.run ve capture.screenshot yalnız DIR içinde çalışır, aksi 1014 path_outside_root; verilmezse yol kısıtı yoktur;
         editörde dosya çubuğunun Aç/Kaydet işlemleri ve başlangıç sahnesi de bu kurala uyar; --screenshot bayrağı uymaz; sembolik bağlar ve birleşim noktaları çözülmez)
        (--scale S: pencere W*S x H*S fiziksel piksel, DPI-farkında değil; yakalama her makinede aynı)'

@@ -1,5 +1,6 @@
 module editor
 
+import ecs
 import os
 import protocol
 import sim
@@ -107,6 +108,104 @@ fn test_every_doc_names_an_editor_counterpart() {
 		n := part.all_before('"')
 		assert part.contains('Editör karşılığı'), '${n}: docs satırında Editör karşılığı yok'
 	}
+	// Her komutun docs satırı tablodaki karşılığı aynen taşır (yanlış ya da eski ad yakalanır).
+	for g in g3_table {
+		i := resp.index('"method":"${g.method}"') or { panic('${g.method} yok') }
+		rest := resp[i + 10..]
+		part := rest.all_before('"method":"')
+		assert part.contains('Editör karşılığı: ' + g.ui), '${g.method}: docs karşılığı "${g.ui}" değil'
+	}
+}
+
+fn test_path_prompt_captions_per_mode() {
+	mut e := Editor.new('')
+	for mode, want in {
+		'screenshot': 'Ekran görüntüsü yolu (.png)'
+		'record':     'Kayıt yolu (.vcrec)'
+		'replay':     'Oynatılacak kayıt yolu (.vcrec)'
+	} {
+		e.file_field = match mode {
+			'screenshot' { FileField.screenshot }
+			'record' { FileField.record }
+			else { FileField.replay }
+		}
+		assert e.field_caption() == want, '${mode}: ${e.field_caption()}'
+	}
+	e.file_field = .script_load
+	assert e.field_caption() == 'Betik yolu (.vs)'
+	e.file_field = .save
+	assert e.field_caption() == ''
+}
+
+fn pm_spawn_selected(mut e Editor, mut srv protocol.Server) {
+	resp := srv.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":0,"y":0},"Sprite":{"size":6}}}}') or {
+		panic('yanit yok')
+	}
+	e.sv.sel = ecs.EntityID(u64(protocol.response_entity(resp) or { panic('kimlik yok') }))
+}
+
+fn pm_center(c &ui.Context) (f32, f32) {
+	r := c.last_rect('scene') or { panic('sahne yok') }
+	return r.x + r.w / 2, r.y + r.h / 2
+}
+
+// Başvuru kaplaması açıkken üstüne tıklamak seçimi, tekerlek kamerayı değiştirmez; panel sahne içinde kalır.
+fn test_reference_overlay_blocks_scene_input() {
+	mut srv := pm_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	pm_pick(mut c, mut e, mut srv, pm_item('schema.commands'))
+	assert e.reference_open()
+	pm_spawn_selected(mut e, mut srv)
+	pm_idle(mut c, mut e, mut srv, 3, 6000)
+	r := e.reference_rect() or { panic('kaplama yok') }
+	sc := c.last_rect('scene') or { panic('sahne yok') }
+	assert r.x >= sc.x && r.x + r.w <= sc.x + sc.w + 0.5, 'panel sahneyi aşmamalı: ${r} / ${sc}'
+	cx, cy := pm_center(&c)
+	assert cx > r.x && cx < r.x + r.w && cy > r.y && cy < r.y + r.h
+	has0, sel0 := e.sv.selected()
+	assert has0
+	vh := e.cam.view_h
+	// Boş bir yere (sprite dışı) tıkla: engel yoksa seçim düşerdi.
+	pm_click(mut c, mut e, mut srv, ui.Rect{ x: cx + 200, y: cy + 100, w: 2, h: 2 })
+	has1, sel1 := e.sv.selected()
+	assert has1 && sel1 == sel0, 'kaplama üstündeki tıklama seçimi değiştirmemeli'
+	mut w := pm_mouse(cx, cy, false, false, false)
+	w.wheel_y = 3
+	pm_frame(mut c, mut e, mut srv, w)
+	assert e.cam.view_h == vh, 'kaplama üstündeki tekerlek kamerayı değiştirmemeli'
+	// Esc yalnız kaplamayı kapatır.
+	mut esc := ui.Input{ mouse_x: -1, mouse_y: -1 }
+	esc.keys[0] = .escape
+	esc.key_count = 1
+	pm_frame(mut c, mut e, mut srv, esc)
+	assert !e.reference_open()
+}
+
+// Protokol menüsü açıkken (öğesi sahne üstüne düşer) bir öğeye tıklamak seçimi düşürmez.
+fn test_open_menu_does_not_click_through_to_scene() {
+	mut srv := pm_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	pm_idle(mut c, mut e, mut srv, 3, 0)
+	pm_spawn_selected(mut e, mut srv)
+	btn := e.protocol_menu_rect() or { panic('menü düğmesi yok') }
+	pm_click(mut c, mut e, mut srv, btn)
+	pm_idle(mut c, mut e, mut srv, 2, 1000)
+	r := e.protocol_item_rect(0) or { panic('menü öğesi yok') }
+	sc := c.last_rect('scene') or { panic('sahne yok') }
+	assert r.x + r.w / 2 > sc.x, 'öğe sahne üstünde olmalı (test koşulu)'
+	pm_click(mut c, mut e, mut srv, r)
+	has, _ := e.sv.selected()
+	assert has, 'menü öğesi tıklaması seçimi düşürmemeli'
 }
 
 fn test_menu_state_hash_note() {

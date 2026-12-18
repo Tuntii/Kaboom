@@ -82,10 +82,20 @@ fn editor_script_from(o EditorOpts) EditorScript {
 			kind: .settle
 		}
 	}
-	if o.open_protocol || o.open_reference {
+	if o.open_protocol || o.open_reference || o.open_record {
 		steps << EditorStep{
 			kind:  .click
 			label: 'protocol_menu'
+		}
+		steps << EditorStep{
+			kind: .settle
+		}
+	}
+	if o.open_record {
+		// Kaydı durdur… (5. öğe: indeks 4); yol istemi açılır.
+		steps << EditorStep{
+			kind: .proto_item
+			n:    4
 		}
 		steps << EditorStep{
 			kind: .settle

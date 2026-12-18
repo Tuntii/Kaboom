@@ -376,6 +376,7 @@ fn test_idle_frames_zero_alloc_with_protocol_menu_and_reference() {
 		c.end()
 	}
 	assert memory.heap_alloc_count() - before == 0
+	assert c.menu_open(), 'ölçüm boyunca menü açık kalmalı'
 	// Komut başvurusunu aç (veri bu tıklamada yüklenir), ısın, sonra ölç.
 	last := e.protocol_item_rect(7) or { panic('son öğe yok') }
 	lx := last.x + last.w / 2
@@ -394,4 +395,5 @@ fn test_idle_frames_zero_alloc_with_protocol_menu_and_reference() {
 		c.end()
 	}
 	assert memory.heap_alloc_count() - before == 0
+	assert e.reference_open(), 'ölçüm boyunca kaplama açık kalmalı'
 }

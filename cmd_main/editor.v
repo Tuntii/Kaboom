@@ -80,6 +80,7 @@ mut:
 	dirty_strip bool     // kirlet ve Aç: kaydedilmemiş değişiklik şeridi
 	open_protocol  bool  // Protokol menüsünü aç (görsel kapı)
 	open_reference bool  // Komut başvurusu kaplamasını aç (görsel kapı)
+	open_record    bool  // Kaydı durdur yol istemini aç (görsel kapı)
 	bad_value   bool     // Sprite.r alanına aralık dışı değer yaz (hata satırı)
 	root        string   // --root: yol kökü (boş: kısıt yok)
 }
@@ -108,11 +109,12 @@ fn parse_editor_opts(args []string) EditorOpts {
 			continue
 		}
 		if args[i] == '--open-menu' || args[i] == '--dirty-strip' || args[i] == '--bad-value'
-			|| args[i] == '--open-protocol' || args[i] == '--open-reference' {
+			|| args[i] == '--open-protocol' || args[i] == '--open-reference' || args[i] == '--open-record' {
 			match args[i] {
 				'--open-menu' { o.open_menu = true }
 				'--open-protocol' { o.open_protocol = true }
 				'--open-reference' { o.open_reference = true }
+				'--open-record' { o.open_record = true }
 				'--dirty-strip' { o.dirty_strip = true }
 				else { o.bad_value = true }
 			}
