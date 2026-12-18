@@ -30,7 +30,7 @@ mut:
 
 struct ScriptPanel {
 mut:
-	h        f32  = 160 // panel yüksekliği (ayırıcı değiştirir)
+	h        f32  = 272 // panel yüksekliği (ayırıcı değiştirir); plan C11'deki 160'tan sapma: 160'ta çalışma hataları kaydırmanın ardında kalıyordu
 	open     bool = true // bölüm açık mı (bir kare geriden)
 	n        int
 	names    [sp_max_rows][status_cap]u8
@@ -46,6 +46,7 @@ mut:
 	sel      [status_cap]u8
 	more     [status_cap]u8 // "+N satır daha" metni
 	more_n   int
+	errs_top bool // seçim değişti: hata alanı kaydırması başa alınır
 	sel_len  int
 	// Seçili betiğin derleme hataları.
 	ce_sig  u64
@@ -135,6 +136,7 @@ fn (mut e Editor) sp_sync(srv &protocol.Server) {
 		e.sp.last_tick = 0
 		e.sp.seen = 0
 		e.sp.polled = false
+		e.sp.errs_top = true
 	}
 }
 
@@ -144,7 +146,7 @@ fn (mut e Editor) sp_poll(mut srv protocol.Server) {
 	if e.sp.n == 0 {
 		return
 	}
-	// Boşta (duraklatılmış, tick değişmedi) yoklanmaz: script.errors her çağrıda dizi ayırır.
+	// shortcut: duraklatılmışken tick değişmeden oluşan çalışma hataları tick ilerleyene (ya da seçim değişene) dek görünmez; script.errors her çağrıda dizi ayırdığı için boşta yoklanmaz. upgrade: sunucuda hata sayacı izlenir.
 	if e.sp.polled && (srv.tick() == e.sp.poll_tick || e.now_ms - e.sp.poll_ms < sp_poll_ms) {
 		return
 	}
@@ -642,12 +644,18 @@ fn (mut e Editor) script_panel(mut c ui.Context, mut srv protocol.Server) {
 		return
 	}
 	// Hata satırları için kalan genişlik (önceki kare): hata kutusu eksi yan dolgular.
-	room := (c.prev_rect(c.id('script_errs')) or { ui.Rect{ w: f32(1e9) } }).w - 2 * ui.space_3
-	// Betik satırları kaydırmanın dışında; hata alanı kendi kırpılmış kaydırma kutusunda.
+	room := (c.prev_rect(c.id('script_rows')) or { ui.Rect{ w: f32(1e9) } }).w - 2 * ui.space_3
+	// Betik satırları kendi kutusunda: sığmazsa kaydırılır, hata alanına en az başlık + bir satır + alt bilgi kalır.
+	lh := c.atlas().line_height(.caption)
+	has_errs := e.sp.ce_n > 0 || e.script_runtime_count() > 0
+	rows_cap := e.sp.h - ui.row_h - (if has_errs { 3 * lh + 2 * ui.space_1 } else { f32(0) })
+	rows_h := f32(e.sp.n) * ui.row_h
+	rows_over := rows_h > rows_cap
 	c.open('script_rows', ui.Box{
-		dir:    .column
-		width:  ui.grow()
-		height: ui.fit()
+		dir:      .column
+		width:    ui.grow()
+		height:   if rows_over { ui.fixed(rows_cap) } else { ui.fit() }
+		scroll_y: true
 	})
 	if e.sp.n == 0 {
 		c.open('script_none', ui.Box{
@@ -662,7 +670,7 @@ fn (mut e Editor) script_panel(mut c ui.Context, mut srv protocol.Server) {
 		e.sp_row(mut c, mut srv, i)
 	}
 	c.close()
-	e.sp_lines(mut c, room)
+	e.sp_lines(mut c, room, if rows_over { rows_cap } else { rows_h })
 	c.close()
 }
 
@@ -683,10 +691,6 @@ fn (e &Editor) sp_rejected() bool {
 
 // Hata satırı: konum (ikincil renk), kod (vurgu rengi), ileti (ikincil, kısaltılır). seg: konum sonu a, kod sonu b.
 fn (mut e Editor) sp_err_row(mut c ui.Context, text string, a int, b int, accent ui.Color, room f32) {
-	// Dilim değil görünüm: text[..a] her karede yeni dize ayırırdı.
-	loc := unsafe { tos(text.str, a) }
-	code := unsafe { tos(text.str + a + 1, b - a - 1) }
-	msg := unsafe { tos(text.str + b + 1, text.len - b - 1) }
 	c.open('erow', ui.Box{
 		dir:         .row
 		width:       ui.grow()
@@ -694,6 +698,16 @@ fn (mut e Editor) sp_err_row(mut c ui.Context, text string, a int, b int, accent
 		gap:         ui.space_1
 		align_cross: .center
 	})
+	// Çok uzun dosya adı ya da kod tamponu doldurduysa bölümler geçersizdir: satır tek parça gösterilir.
+	if a < 0 || b <= a || b >= text.len {
+		c.text_trunc(text, .caption, ui.text_secondary, room)
+		c.close()
+		return
+	}
+	// Dilim değil görünüm: text[..a] her karede yeni dize ayırırdı.
+	loc := unsafe { tos(text.str, a) }
+	code := unsafe { tos(text.str + a + 1, b - a - 1) }
+	msg := unsafe { tos(text.str + b + 1, text.len - b - 1) }
 	c.text(loc, .caption, ui.text_secondary)
 	c.text(code, .caption, accent)
 	left := room - c.atlas().measure(loc, .caption) - c.atlas().measure(code, .caption) - 2 * ui.space_1
@@ -703,7 +717,7 @@ fn (mut e Editor) sp_err_row(mut c ui.Context, text string, a int, b int, accent
 
 // Seçili betiğin hata alanı: "Derleme hataları" (ipucu: tam ileti — kod açıklaması), reddedilmiş yeniden yükleme notu,
 // "Çalışma hataları" (en yeni üstte). Sığmayan satırlar kaydırılır; altta "+N satır daha" yazar.
-fn (mut e Editor) sp_lines(mut c ui.Context, room f32) {
+fn (mut e Editor) sp_lines(mut c ui.Context, room f32, rows_used f32) {
 	rt_n := e.script_runtime_count()
 	if e.sp.ce_n == 0 && rt_n == 0 {
 		return
@@ -726,7 +740,7 @@ fn (mut e Editor) sp_lines(mut c ui.Context, room f32) {
 	// tam satır sayısına sabitlenir (yarım satır kesilmez) ve altına "+N satır daha" eklenir.
 	lh := c.atlas().line_height(.caption)
 	pad_v := ui.space_1 + ui.space_2
-	avail := e.sp.h - ui.row_h - f32(e.sp.n) * ui.row_h
+	avail := e.sp.h - ui.row_h - rows_used
 	over := f32(total) * lh + pad_v > avail
 	mut vis := total
 	if over {
@@ -736,6 +750,10 @@ fn (mut e Editor) sp_lines(mut c ui.Context, room f32) {
 		}
 	}
 	hidden := total - vis
+	if e.sp.errs_top {
+		c.scroll_to('script_errs', 0)
+		e.sp.errs_top = false
+	}
 	c.open('script_errs', ui.Box{
 		dir:      .column
 		width:    ui.grow()
@@ -765,7 +783,7 @@ fn (mut e Editor) sp_lines(mut c ui.Context, room f32) {
 			c.text('+ daha fazla hata', .caption, ui.text_muted)
 		}
 		if rejected {
-			c.text_trunc('Yeniden yükleme reddedildi; önceki sürüm çalışıyor', .caption, ui.text_muted, room)
+			c.text_trunc('Reddedildi; önceki sürüm çalışıyor', .caption, ui.text_muted, room)
 		}
 	}
 	if rt_n > 0 {
@@ -788,9 +806,17 @@ fn (mut e Editor) sp_lines(mut c ui.Context, room f32) {
 				b: ui.space_1
 			}
 		})
-		mut n := put_uint(mut e.sp.more, 0, u64(hidden))
-		n = put_str(mut e.sp.more, n, ' satır daha (kaydır)')
-		e.sp.more_n = n
+		// Alt bilgi kaydırma konumunu izler: yalnız şu an görünen aralığın altında kalan satırlar sayılır.
+		mut below := hidden - int(c.scroll_offset('script_errs') / lh + 0.5)
+		if below < 0 {
+			below = 0
+		}
+		e.sp.more_n = 0
+		if below > 0 {
+			mut n := put_uint(mut e.sp.more, 0, u64(below))
+			n = put_str(mut e.sp.more, n, ' satır daha (kaydır)')
+			e.sp.more_n = n
+		}
 		c.text(unsafe { tos(&e.sp.more[0], e.sp.more_n) }, .caption, ui.text_muted)
 		c.close()
 	}

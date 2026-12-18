@@ -310,3 +310,74 @@ fn test_runtime_errors_per_selected_script() {
 	sp_idle(mut c, mut e, mut srv, 2, 200)
 	assert e.script_runtime_count() == 8
 }
+
+fn sp_load_inline(mut srv protocol.Server, name string) {
+	sp_rpc(mut srv, 'script.load', '{"name":"${name}","source":"@event on_tick(e) with Body {\\n}\\n"}')
+}
+
+// Çok betik: satır bloğu kendi kutusunda kaydırılır; son satıra ulaşılır ve tıklanır; hata alanı kalır.
+fn test_many_scripts_rows_scroll_and_click() {
+	mut srv := sp_server()
+	p := sp_path('many')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+	}
+	sp_put(p, sp_good)
+	sp_load(mut srv, 'bad', p)
+	sp_put(p, sp_typo)
+	sp_rpc(mut srv, 'script.reload', '{"name":"bad"}')
+	for i in 0 .. 11 {
+		sp_load_inline(mut srv, 's${i}')
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	assert e.script_selected() == 'bad'
+	assert e.script_error_text(0) != '', 'hata alanı satır sayısından bağımsız görünür'
+	panel_top := (e.script_load_rect() or { panic('yükle yok') }).y
+	panel_bottom := panel_top + e.sp.h
+	first := e.script_row_rect('bad') or { panic('satır yok') }
+	// Son satır başta panelin dışında (kırpılı); tekerlekle gelir.
+	last0 := e.script_row_rect('s10') or { panic('satır yok') }
+	assert last0.y + last0.h > panel_bottom
+	mut inp := ui.Input{
+		mouse_x: first.x + first.w / 2
+		mouse_y: first.y + first.h / 2
+	}
+	inp.wheel_y = -10
+	sp_frame(mut c, mut e, mut srv, inp)
+	sp_idle(mut c, mut e, mut srv, 2, 100)
+	last := e.script_row_rect('s10') or { panic('satır yok') }
+	assert last.y + last.h <= panel_bottom + 0.5, '${last.y + last.h} > ${panel_bottom}'
+	assert last.y >= panel_top
+	sp_click(mut c, mut e, mut srv, last)
+	assert e.script_selected() == 's10'
+}
+
+// Çok uzun dosya adı hata satırı tamponunu doldurur: bölümler geçersiz olsa da kare çizilir ve metin korunur.
+fn test_long_file_label_does_not_break_error_row() {
+	mut srv := sp_server()
+	long := 'a'.repeat(150)
+	p := os.join_path(os.temp_dir(), '${long}_${os.getpid()}.vs').replace('\\', '/')
+	defer {
+		srv.close()
+		os.rm(p) or {}
+	}
+	sp_put(p, sp_good)
+	sp_load(mut srv, 'lng', p)
+	sp_put(p, sp_typo)
+	sp_rpc(mut srv, 'script.reload', '{"name":"lng"}')
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	sp_idle(mut c, mut e, mut srv, 3, 0)
+	t := e.script_error_text(0)
+	assert t.starts_with('aaaa'), t
+	assert t.len > 100
+	assert e.sp.ce_b[0] <= t.len
+	// Kare sağlam: düğüm sayısı makul, çökme yok.
+	sp_idle(mut c, mut e, mut srv, 2, 100)
+	assert c.node_count() > 10
+}
