@@ -179,7 +179,7 @@ const command_docs = [
 		CommandDoc{
 			method: 'script.list'
 			params: 'none'
-			result: '{"scripts": [{"script_id": n, "name", "handlers": ["on_tick", ...], "source_hash": "0x<16 hex>", "path": string | null, "compile_errors": [{"file", "line", "col", "len", "code", "message", "hint"}]}]}; yükleme sırasıyla; source_hash kaynağın 64 bit FNV-1a değeridir; path yalnız dosyadan yüklenen betikte vardır (source ile yüklenende null, script.reload yapılamaz); compile_errors son başarısız yeniden yüklemenin derleme hatalarıdır, başarılı yüklemeden sonra []'
+			result: '{"scripts": [{"script_id": n, "name", "handlers": ["on_tick", ...], "source_hash": "0x<16 hex>", "path": string | null, "compile_errors": [{"file", "line", "col", "len", "code", "message", "hint"}], "missing": bool}]}; yükleme sırasıyla; source_hash kaynağın 64 bit FNV-1a değeridir; path yalnız dosyadan yüklenen betikte vardır (source ile yüklenende null, script.reload yapılamaz); compile_errors son başarısız yeniden yüklemenin derleme hatalarıdır, başarılı yüklemeden sonra []; missing (bool): izlenen dosya yok; yüklü sürüm çalışmaya devam eder'
 		},
 		CommandDoc{
 			method: 'script.errors'

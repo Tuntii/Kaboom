@@ -209,7 +209,11 @@ fn run_window(args []string) {
 			eof = true
 		}
 		// Dosyadan yüklenen betikler değiştiyse yeniden yüklenir (en fazla her 250 ms).
-		_ = srv.poll_scripts(i64(platform.now_ns()))
+		reloaded := srv.poll_scripts(i64(platform.now_ns()))
+		if reloaded > 0 {
+			// stderr: stdout protokol yanıtlarına ayrılmıştır; ayrıntı script.list'te (hash, compile_errors).
+			eprintln('vcore: ${reloaded} betik yeniden yüklendi (ya da denendi); ayrıntı için script.list')
+		}
 		if !win.poll() {
 			break
 		}

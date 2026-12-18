@@ -647,6 +647,7 @@ fn (mut s Server) finish_reload(name string, src string, file string, from_path 
 	if !pend_ok {
 		return internal_error('script ${name} was reloaded but a dependent script could not be loaded and was unloaded; see script.list')
 	}
+	s.arm_blocked(name)
 	out := obj()
 	out.set('ok', bool_val(true))
 	out.set('script_id', num(f64(s.script_slot(name))))
@@ -692,11 +693,13 @@ fn (s &Server) script_list() Val {
 			o.set('source_hash', str_val(m.hash))
 			o.set('path', if m.path == '' { null_val() } else { str_val(m.path) })
 			o.set('compile_errors', compile_errors_val(n, m.path, m.compile_error_files, m.compile_errors))
+			o.set('missing', bool_val(m.missing))
 		} else {
 			o.set('handlers', hs)
 			o.set('source_hash', str_val(''))
 			o.set('path', null_val())
 			o.set('compile_errors', arr())
+			o.set('missing', bool_val(false))
 		}
 		list.push(o)
 	}
@@ -911,12 +914,23 @@ pub fn (mut s Server) poll_scripts(now_ns i64) int {
 			continue
 		}
 		m.missing = false
-		if !m.retry && (st == m.stamp || st != m.seen) {
+		// Hâlâ değişiyor (ya da dosya geri geldi): yeniden denemede bile bir yoklama beklenir (yarım yazılmış dosya yüklenmez).
+		if st != m.seen {
 			m.seen = st
+			continue
+		}
+		if !m.retry && st == m.stamp {
 			continue
 		}
 		if s.poll_reload(n, st) {
 			tried++
+		}
+		// Düşen bir bağımlı dizini kaydırır: dizin ad üzerinden yeniden eşlenir.
+		for j in 0 .. s.engine.script_count() {
+			if s.engine.script_name_at(j) == n {
+				i = j + 1
+				break
+			}
 		}
 	}
 	return tried
@@ -948,8 +962,35 @@ fn (mut s Server) poll_reload(name string, st winfile.FileStamp) bool {
 	_ = s.reload_script(name, src, path, true, st) or {
 		busy := err.code() == code_record_state || err.code() == code_busy
 		s.watch_mark(name, st, busy)
+		// Reddedilen yeniden yükleme her yoklamada tekrarlanabilir: kutulanmış hata nesnesi (V heap) burada bırakılır.
+		// shortcut: IError'ın ilk alanı kutulanmış nesne göstericisidir (V iç düzeni); V sürümü değişirse bu serbest bırakma yeniden doğrulanmalı.
+		unsafe {
+			obj := *(&voidptr(&err))
+			free(obj)
+		}
 		return true
 	}
 	s.watch_mark(name, st, false)
 	return true
+}
+
+// Başarılı bir yeniden yüklemeden sonra, hataları başka bir dosyayı gösteren (o dosya yüzünden reddedilmiş) betikler bir kez
+// yeniden denenir: neden artık kalkmış olabilir. Tek deneme: başarısızsa retry kapanır (yoklama fırtınası yok).
+fn (mut s Server) arm_blocked(except string) {
+	for i in 0 .. s.engine.script_count() {
+		n := s.engine.script_name_at(i)
+		if n == except {
+			continue
+		}
+		mut m := s.script_meta[n] or { continue }
+		if m.path == '' {
+			continue
+		}
+		for f in m.compile_error_files {
+			if f != '' && f != m.path {
+				m.retry = true
+				break
+			}
+		}
+	}
 }

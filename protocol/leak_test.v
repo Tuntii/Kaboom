@@ -374,3 +374,98 @@ fn test_poll_scripts_compile_error_does_not_grow_live_heap() {
 	assert tried == 50
 	assert growth <= 16, 'hatali kaydetme yoklamasi canli tahsis artisi: ${growth}'
 }
+
+fn leak_growth_check(label string, before i64) {
+	growth := memory.heap_live_count() - before
+	assert growth <= 16, '${label} canli tahsis artisi: ${growth}'
+}
+
+// Başarılı yoklama yüklemeleri (meta_path kopyası, kaynak, arena sıfırlama): 60 döngü.
+fn test_poll_scripts_successful_reload_does_not_grow_live_heap() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		return
+	}
+	mut s, path := leak_watch_server('ok')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	srcs := [leak_rl_v1 + '\n', leak_rl_v1]
+	mut now := i64(0)
+	mut tried := 0
+	mut before := i64(0)
+	for i in 0 .. 70 {
+		if i == 10 {
+			before = memory.heap_live_count()
+			tried = 0
+		}
+		leak_write(path, srcs[i % 2])
+		now += 250_000_000
+		tried += s.poll_scripts(now)
+		now += 250_000_000
+		tried += s.poll_scripts(now)
+	}
+	assert tried == 60
+	leak_growth_check('basarili yoklama yuklemesi', before)
+}
+
+// 1017 ile reddedilip her yoklamada yeniden denenen düzen değişikliği: 50 deneme.
+fn test_poll_scripts_busy_retry_does_not_grow_live_heap() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		return
+	}
+	mut s, path := leak_watch_server('busy')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	leak_write(path, leak_rl_v2)
+	s.history_begin_group()
+	mut now := i64(250_000_000)
+	assert s.poll_scripts(now) == 0
+	mut before := i64(0)
+	for i in 0 .. 60 {
+		if i == 10 {
+			before = memory.heap_live_count()
+		}
+		now += 250_000_000
+		assert s.poll_scripts(now) == 1
+	}
+	leak_growth_check('1017 yeniden denemesi', before)
+	s.history_end_group()
+}
+
+// Bağımlı betik düzen değişimini kaldıramaz: reddedilen yol (dep_errs, set_compile_errors) ile başarılı yol dönüşümlü.
+fn test_script_reload_dependent_failure_does_not_grow_live_heap() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		return
+	}
+	mut s, path := leak_watch_server('dep')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	leak_write(path, leak_rl_v2)
+	reload_line := '{"jsonrpc":"2.0","id":3,"method":"script.reload","params":{"name":"hp"}}'
+	r0 := s.handle(reload_line) or { panic('yanıt yok') }
+	assert r0.contains('"ok":true'), r0
+	_ = s.handle('{"jsonrpc":"2.0","id":4,"method":"script.load","params":{"name":"ar","source":"@event on_tick(e) with Health {\n e.Health.armor = 1\n}\n"}}') or {
+		panic('yanıt yok')
+	}
+	srcs := [leak_rl_v1, leak_rl_v2]
+	mut before := i64(0)
+	for i in 0 .. 70 {
+		if i == 10 {
+			before = memory.heap_live_count()
+		}
+		leak_write(path, srcs[i % 2])
+		r := s.handle(reload_line) or { panic('yanıt yok') }
+		assert r.contains('"result"'), r
+		// v1 armor'u kaldırır: bağımlı betik derlenemez, yeniden yükleme reddedilir; v2 kabul edilir.
+		assert r.contains('"ok":false') == (i % 2 == 0), r
+	}
+	leak_growth_check('bagimli betik reddi', before)
+}

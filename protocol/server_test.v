@@ -2242,6 +2242,8 @@ fn test_poll_missing_file() {
 	assert s.poll_scripts(500_000_000) == 0
 	infos := s.script_infos()
 	assert infos.len == 1 && infos[0].missing && infos[0].ok
+	list := items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts'))
+	assert at(list[0], 'missing').as_bool()
 	assert watch_hash(&s) == h0
 	// Dosya geri gelince izleme sürer.
 	watch_write(path, rl_v1_rule2)
@@ -2249,4 +2251,102 @@ fn test_poll_missing_file() {
 	assert s.poll_scripts(1_000_000_000) == 1
 	assert !s.script_infos()[0].missing
 	assert watch_hash(&s) != h0
+}
+
+const watch_v1_rule3 = "@component Health { hp f32 @[min: 0, max: 100] }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 3\n}\n"
+const watch_v2b = "@component Health { hp f32 @[min: 0, max: 100]\n armor f32\n extra i32 }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 1\n}\n"
+
+fn test_poll_retry_keeps_debounce() {
+	mut s, path := watch_setup('rdeb')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	h0 := watch_hash(&s)
+	watch_write(path, rl_v2)
+	s.history_begin_group()
+	assert s.poll_scripts(250_000_000) == 0
+	assert s.poll_scripts(500_000_000) == 1
+	// retry açıkken dosya yeniden yazılır: damga bir yoklama kararlı görülmeden denenmez.
+	watch_write(path, watch_v2b)
+	assert s.poll_scripts(750_000_000) == 0
+	s.history_end_group()
+	assert s.poll_scripts(1_000_000_000) == 1
+	assert watch_hash(&s) != h0
+	assert s.layout_generation() == 1
+	assert s.script_compile_errors('hp').len == 0
+}
+
+fn test_poll_changing_file_waits_until_settled() {
+	mut s, path := watch_setup('chg')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	h0 := watch_hash(&s)
+	watch_write(path, rl_v1_rule2)
+	assert s.poll_scripts(250_000_000) == 0
+	watch_write(path, watch_v1_rule3)
+	assert s.poll_scripts(500_000_000) == 0
+	assert watch_hash(&s) == h0
+	assert s.poll_scripts(750_000_000) == 1
+	assert watch_hash(&s) != h0
+}
+
+fn test_poll_recording_1008_retried_after_stop() {
+	mut s, path := watch_setup('rec')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	h0 := watch_hash(&s)
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
+	watch_write(path, rl_v2)
+	assert s.poll_scripts(250_000_000) == 0
+	assert s.poll_scripts(500_000_000) == 1
+	assert watch_hash(&s) == h0
+	assert s.poll_scripts(750_000_000) == 1
+	rec := rl_path('w_rec_out')
+	defer {
+		os.rm(rec) or {}
+	}
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"record.stop","params":{"path":"${rec}"}}')) == -1
+	assert s.poll_scripts(1_000_000_000) == 1
+	assert watch_hash(&s) != h0
+	assert s.layout_generation() == 1
+}
+
+// A, B yüzünden reddedilir; B düzeltilip yüklenince A bir kez yeniden denenir.
+fn test_poll_blocked_script_retried_after_other_fixed() {
+	mut s := new_server()
+	pa := rl_path('wa')
+	pb := rl_path('wb')
+	defer {
+		s.close()
+		os.rm(pa) or {}
+		os.rm(pb) or {}
+	}
+	os.write_file(pa, "@component Health { hp f32\n armor i32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n") or {
+		panic(err)
+	}
+	os.write_file(pb, '@event on_tick(e) with Health {\n e.Health.armor = 5\n}\n') or { panic(err) }
+	assert at(rl_load(mut s, 'a', pa), 'ok').as_bool()
+	assert at(rl_load(mut s, 'b', pb), 'ok').as_bool()
+	ha := (s.script_meta['a'] or { panic('') }).hash
+	watch_write(pa, "@component Health { hp f32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n")
+	assert s.poll_scripts(250_000_000) == 0
+	assert s.poll_scripts(500_000_000) == 1
+	assert s.script_compile_errors('a').len >= 1
+	assert (s.script_meta['a'] or { panic('') }).hash == ha
+	// A'nın damgası değişmedi: B düzelene dek yeniden denenmez.
+	assert s.poll_scripts(750_000_000) == 0
+	watch_write(pb, '@event on_tick(e) with Health {\n e.Health.hp = 5\n}\n')
+	assert s.poll_scripts(1_000_000_000) == 0
+	assert s.poll_scripts(1_250_000_000) == 1
+	// A bir sonraki yoklamada yeniden denenir (tek deneme).
+	assert s.poll_scripts(1_500_000_000) == 1
+	assert (s.script_meta['a'] or { panic('') }).hash != ha
+	assert s.script_compile_errors('a').len == 0
+	assert s.layout_generation() == 1
+	assert s.poll_scripts(1_750_000_000) == 0
 }
