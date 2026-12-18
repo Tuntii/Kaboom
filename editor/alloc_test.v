@@ -326,3 +326,72 @@ fn test_idle_frames_zero_alloc_with_scripts() {
 	}
 	assert memory.heap_alloc_count() - before == 0
 }
+
+// Boşta kareler: Protokol menüsü açıkken ve komut başvurusu kaplaması açıkken heap tahsisi yapmaz (veri açılışta bir kez yüklenir).
+fn test_idle_frames_zero_alloc_with_protocol_menu_and_reference() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap ile calistir')
+		return
+	}
+	mut srv := protocol.Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	idle := ui.Input{
+		mouse_x: -1
+		mouse_y: -1
+	}
+	for k in 0 .. 3 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	// Menü kapalı.
+	mut before := memory.heap_alloc_count()
+	for k in 3 .. 103 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert memory.heap_alloc_count() - before == 0
+	// Menüyü aç.
+	btn := e.protocol_menu_rect() or { panic('menü düğmesi yok') }
+	x := btn.x + btn.w / 2
+	y := btn.y + btn.h / 2
+	for inp in [ui.Input{ mouse_x: x, mouse_y: y }, press_input(x, y), release_input(x, y), idle, idle] {
+		c.begin(inp, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert c.menu_open(), 'menü açık olmalı'
+	before = memory.heap_alloc_count()
+	for k in 200 .. 300 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert memory.heap_alloc_count() - before == 0
+	// Komut başvurusunu aç (veri bu tıklamada yüklenir), ısın, sonra ölç.
+	last := e.protocol_item_rect(7) or { panic('son öğe yok') }
+	lx := last.x + last.w / 2
+	ly := last.y + last.h / 2
+	for inp in [ui.Input{ mouse_x: lx, mouse_y: ly }, press_input(lx, ly), release_input(lx, ly), idle, idle, idle] {
+		c.begin(inp, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert e.reference_open()
+	assert e.reference_count() > 0
+	before = memory.heap_alloc_count()
+	for k in 400 .. 500 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert memory.heap_alloc_count() - before == 0
+}

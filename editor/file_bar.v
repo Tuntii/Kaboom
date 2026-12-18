@@ -15,6 +15,9 @@ enum FileField {
 	save
 	open
 	script_load // Betikler bölümü: Enter = script.load {name: dosya adı, path}
+	screenshot  // Protokol menüsü: Enter = capture.screenshot {path}
+	record      // Protokol menüsü: Enter = record.stop {path}
+	replay      // Protokol menüsü: Enter = replay.run {path}
 }
 
 // Kaydedilmemiş değişiklik şeridinin bekleyen eylemi: aç (target'a) ya da pencereyi kapat.
@@ -22,6 +25,7 @@ enum Confirm {
 	idle
 	open
 	close
+	reset // Protokol → Dünyayı sıfırla: onay şeridi (kirlilikten bağımsız)
 }
 
 fn (e &Editor) dirty(count u64) bool {
@@ -119,7 +123,7 @@ fn (mut e Editor) close_drag(mut srv protocol.Server) {
 // Yol alanını açar; odak bir sonraki karede alana verilir.
 fn (mut e Editor) show_field(mode FileField) {
 	e.file_field = mode
-	e.field.set(if mode == .script_load { '' } else { e.path.str() })
+	e.field.set(if mode == .save || mode == .open { e.path.str() } else { '' })
 	e.focus_next = true
 }
 
@@ -138,7 +142,7 @@ fn (mut e Editor) proceed(mut srv protocol.Server) {
 				e.show_field(.open)
 			}
 		}
-		.idle {}
+		.idle, .reset {}
 	}
 }
 
@@ -172,6 +176,10 @@ fn (mut e Editor) field_commit(mut srv protocol.Server) {
 	}
 	if e.file_field == .script_load {
 		e.script_load_commit(mut srv, p)
+		return
+	}
+	if e.file_field in [.screenshot, .record, .replay] {
+		e.pm_commit(mut srv, p)
 		return
 	}
 	if e.file_field == .save {
@@ -218,7 +226,7 @@ fn (mut e Editor) settle_confirm(mut srv protocol.Server) {
 			e.closing = true
 		}
 	}
-	if e.confirm != .idle && !e.dirty(srv.change_count()) {
+	if e.confirm != .idle && e.confirm != .reset && !e.dirty(srv.change_count()) {
 		e.proceed(mut srv)
 	}
 }
@@ -245,10 +253,22 @@ fn (mut e Editor) confirm_strip(mut c ui.Context, mut srv protocol.Server) {
 		gap:         ui.space_2
 		align_cross: .center
 	})
-	c.text('Kaydedilmemiş değişiklikler', .body_strong, ui.text_primary)
+	c.text(if e.confirm == .reset { 'Dünya sıfırlansın mı? Varlıklar silinir, geri alınamaz' } else { 'Kaydedilmemiş değişiklikler' }, .body_strong, ui.text_primary)
 	c.spacer()
 	// Şerit düğmeleri araç çubuğu düğmeleriyle aynı etiketi taşır: ayrı kimlik yığını.
 	c.push_id(1)
+	if e.confirm == .reset {
+		if c.button_ex('Sıfırla', .primary, true) {
+			e.pm_reset(mut srv)
+		}
+		if c.button_ex('Vazgeç', .ghost, true) {
+			e.cancel_confirm()
+		}
+		c.pop_id()
+		c.close()
+		c.close()
+		return
+	}
 	if c.button_ex('Kaydet', .primary, true) {
 		e.confirm_save(mut srv)
 	}
@@ -339,5 +359,5 @@ pub fn (mut e Editor) poll_close(mut srv protocol.Server) {
 
 // Kaydedilmemiş değişiklik şeridi bekliyor mu (küçültülmüş pencere bunu görmek için geri yüklenir).
 pub fn (e &Editor) confirm_pending() bool {
-	return e.confirm != .idle
+	return e.confirm != .idle && e.confirm != .reset
 }

@@ -120,6 +120,11 @@ pub fn (mut l DrawList) clear() {
 	l.n = 0
 }
 
+// Komut sayısını ayarlar (kapasiteyi aşamaz); clear sonrası önceki karenin komutları yerinde durur.
+pub fn (mut l DrawList) set_len(n u32) {
+	l.n = if n > u32(l.cmds.len) { u32(l.cmds.len) } else { n }
+}
+
 pub fn (mut l DrawList) push(c DrawCmd) bool {
 	if l.n >= u32(l.cmds.len) {
 		l.dropped_n++

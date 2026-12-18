@@ -35,6 +35,7 @@ mut:
 	hier       Hierarchy
 	ins        Inspector
 	sp         ScriptPanel
+	pm         ProtoMenu
 	path       ui.TextBuf
 	started    bool
 	timed      bool
@@ -211,6 +212,7 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 		e.confirm_strip(mut c, mut srv)
 	}
 	e.body(mut c, mut srv)
+	e.reference_overlay(mut c)
 	// Sahne görünümü: önceki karenin sahne dikdörtgeni (düzen bir kare geriden; ilk karede sıfır, işlem yok).
 	scene := c.prev_rect(c.id('scene')) or { ui.Rect{} }
 	e.scene_view(mut c, mut srv, scene)
@@ -278,6 +280,7 @@ fn (mut e Editor) toolbar(mut c ui.Context, mut srv protocol.Server) {
 	if c.icon_button_ex('Yinele', .redo, false, can_hist && redo_n > 0) {
 		e.history_step(mut srv, false)
 	}
+	e.protocol_menu(mut c, mut srv)
 	c.spacer()
 	e.file_bar(mut c, mut srv)
 	c.toolbar_end()
