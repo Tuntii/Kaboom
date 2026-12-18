@@ -233,6 +233,25 @@ pub fn (mut r Registry) define(name string, fields []FieldSchema) !u16 {
 	return id
 }
 
+// Betik bileşeninin alanlarını yeniden tanımlar (id ve ad sabit); doğrulama define ile aynıdır, hata olursa kayıt
+// değişmez. Depo göçü World.migrate_script_stores ile yapılır.
+pub fn (mut r Registry) redefine(id u16, fields []FieldSchema) ! {
+	if int(id) >= r.comps.len || !r.comps[id].script {
+		return error('yalnız betik bileşeni yeniden tanımlanabilir: ${id}')
+	}
+	// Doğrulama için boş bir kayıtta define denenir (aynı kurallar, tek kaynak).
+	mut probe := Registry{}
+	probe.define(r.comps[id].name, fields)!
+	probe.free()
+	unsafe { r.comps[id].fields.free() }
+	r.comps[id] = ComponentSchema{
+		id:     id
+		name:   r.comps[id].name
+		fields: fields.clone()
+		script: true
+	}
+}
+
 // clone'un ya da define'ların V heap'teki dizilerini bırakır; ikinci çağrı zararsızdır.
 pub fn (mut r Registry) free() {
 	for i in 0 .. r.comps.len {

@@ -307,6 +307,33 @@ pub fn (s &Sim) script_component_bytes_used() u64 {
 	return s.comp_arena.used()
 }
 
+// Betik bileşenlerinin düzen değişikliğini (proposed: aynı sayıda bileşen, değişmiş alanlar) uygular (tick dışında).
+// Kayıt açıksa kod 4. Bekleyen komutlar eski (comp, alan) indekslerini taşıdığından önce uygulanır. Yeni bir bölgede
+// tüm betik store'ları kurulur; sığmazsa kod 2 ve dünya, kayıt, bölge değişmez. Başarıda geçmiş temizlenir.
+pub fn (mut s Sim) migrate_components(proposed &ecs.Registry) ! {
+	if s.recorder.is_active() {
+		return error_with_code('kayıt açıkken bileşen düzeni değişemez', err_record_active)
+	}
+	s.flush()
+	if s.comp_region == unsafe { nil } {
+		return error('göç edecek betik bileşeni yok')
+	}
+	region := memory.reserve(s.cfg.script_component_bytes) or {
+		return error_with_code('betik bileşen arenası için ${s.cfg.script_component_bytes} bayt ayrılamadı', err_component_budget)
+	}
+	mut arena := memory.LinearArena.new(region, s.cfg.script_component_bytes)
+	s.world.migrate_script_stores(&s.reg, proposed, mut arena) or {
+		memory.release(region)
+		return error_with_code('bileşen göçü betik arenasına sığmadı: ${err.msg()}', err_component_budget)
+	}
+	memory.release(s.comp_region)
+	s.comp_region = region
+	s.comp_arena = arena
+	s.reg.free()
+	s.reg = proposed.clone()
+	s.history.clear()
+}
+
 // Çalışma zamanında bileşen tanımlar ve deposunu arenadan açar (tick dışında). Aynı düzenle yeniden tanım mevcut id'yi
 // döner; farklı düzen ya da statik adla çakışma kod 3, arena/üst sınır aşımı kod 2.
 pub fn (mut s Sim) define_component(name string, fields []ecs.FieldSchema) !u16 {

@@ -126,6 +126,8 @@ pub const err_script_region = 1
 // define_component hata kodları: arena/üst sınır aşımı, farklı düzenle çakışma.
 pub const err_component_budget = 2
 pub const err_component_conflict = 3
+// migrate_components: kayıt açıkken düzen değişemez (protokolde 1008).
+pub const err_record_active = 4
 
 // Çalışma zamanını ilk kez kurar (B2). Tick dışında, yalnız load_script'ten çağrılır; zaten varsa bir şey yapmaz.
 fn (mut s Sim) ensure_rt() ! {

@@ -246,3 +246,42 @@ fn test_step_zero_allocs_with_script_component() {
 	}
 	assert memory.heap_alloc_count() == before
 }
+
+// 50 göç (iki düzen arasında): V heap sayacı sabit kalmalı.
+fn test_repeated_migration_no_heap_growth() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap ile calistir')
+		return
+	}
+	cfg := Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	id := s.define_component('Health', [ecs.default_field('hp', .f32_), ecs.default_field('armor', .i32_)])!
+	e := s.world.spawn() or { panic('spawn none') }
+	assert s.world.add_component(e, id) == .ok
+	mut ra := s.reg.clone()
+	mut rb := s.reg.clone()
+	ra.redefine(id, [ecs.default_field('hp', .f32_), ecs.default_field('armor', .i32_)])!
+	rb.redefine(id, [ecs.default_field('hp', .f32_), ecs.default_field('shield', .f32_), ecs.default_field('armor', .f32_)])!
+	s.migrate_components(&rb)! // ısınma
+	s.migrate_components(&ra)!
+	before := memory.heap_live_count()
+	for i in 0 .. 50 {
+		if i % 2 == 0 {
+			s.migrate_components(&rb)!
+		} else {
+			s.migrate_components(&ra)!
+		}
+	}
+	after := memory.heap_live_count()
+	assert after <= before + 16 && before <= after + 16
+	ra.free()
+	rb.free()
+}
