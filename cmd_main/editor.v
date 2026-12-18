@@ -15,6 +15,54 @@ import ui
 const editor_nodes = u32(4096)
 const editor_cmds = u32(16384)
 
+// Ekran görüntüsü kancasının bağlamı (run.v RunCtx gibi C static işaretçisiyle). Kanca kare ortasında da çağrılabilir:
+// önceki karenin kullanıcı arayüzü listesi (last_n komut) ve kadrajı yeniden çizilir.
+struct EdCapCtx {
+mut:
+	win   &platform.Window
+	rend  &render.Renderer
+	ur    &render.UiRenderer
+	srv   &protocol.Server
+	list  &ui.DrawList
+	fbo   render.Fbo
+	qf    render.QuadFields
+	fr    editor.EditorFrame
+	last_n u32
+	scale f32
+}
+
+// editor modunda capture.screenshot: editörün görünümü (sahne + arayüz), --screenshot ile aynı çizim yolu.
+fn capture_editor(path string) !(int, int) {
+	mut c := unsafe { &EdCapCtx(C.vcore_run_get()) }
+	fw, fh := c.win.size()
+	if fw <= 0 || fh <= 0 {
+		return error('pencere boyutu sifir')
+	}
+	mut out := c.rend.payload()
+	n, _ := render.prepare(c.srv.world(), c.qf, 1.0, mut out)
+	c.fbo.resize(fw, fh)!
+	c.fbo.bind()
+	keep := c.list.len()
+	c.list.set_len(c.last_n)
+	cam := render.Camera{
+		cx:     c.fr.cam_cx
+		cy:     c.fr.cam_cy
+		view_h: c.fr.cam_view_h
+	}
+	draw_frame(mut c.rend, mut c.ur, c.fr.scene, cam, c.list, fw, fh, c.scale, n)
+	c.list.set_len(keep)
+	render.finish()
+	mut px := []u8{len: fw * fh * 4}
+	defer {
+		unsafe { px.free() }
+	}
+	render.read_pixels(0, 0, fw, fh, render.gl_rgba, render.gl_unsigned_byte, px.data)
+	render.unbind_fbo()
+	render.make_opaque(mut px)
+	image.write_png(path, fw, fh, px, true)!
+	return fw, fh
+}
+
 struct EditorOpts {
 mut:
 	scene      string
@@ -30,6 +78,9 @@ mut:
 	select      int = -1 // N. satırdaki varlığı seç (sahnede tıklanır)
 	open_menu   bool     // Bileşen ekle menüsünü aç
 	dirty_strip bool     // kirlet ve Aç: kaydedilmemiş değişiklik şeridi
+	open_protocol  bool  // Protokol menüsünü aç (görsel kapı)
+	open_reference bool  // Komut başvurusu kaplamasını aç (görsel kapı)
+	open_record    bool  // Kaydı durdur yol istemini aç (görsel kapı)
 	bad_value   bool     // Sprite.r alanına aralık dışı değer yaz (hata satırı)
 	root        string   // --root: yol kökü (boş: kısıt yok)
 }
@@ -57,9 +108,13 @@ fn parse_editor_opts(args []string) EditorOpts {
 			i++
 			continue
 		}
-		if args[i] == '--open-menu' || args[i] == '--dirty-strip' || args[i] == '--bad-value' {
+		if args[i] == '--open-menu' || args[i] == '--dirty-strip' || args[i] == '--bad-value'
+			|| args[i] == '--open-protocol' || args[i] == '--open-reference' || args[i] == '--open-record' {
 			match args[i] {
 				'--open-menu' { o.open_menu = true }
+				'--open-protocol' { o.open_protocol = true }
+				'--open-reference' { o.open_reference = true }
+				'--open-record' { o.open_record = true }
 				'--dirty-strip' { o.dirty_strip = true }
 				else { o.bad_value = true }
 			}
@@ -176,6 +231,23 @@ fn run_editor(args []string) {
 		fbo.close()
 	}
 
+	// İlk kareden önce gelen istek için boş liste (yalnız sahne çizilir).
+	mut blank := ui.DrawList.new(1)
+	mut capctx := EdCapCtx{
+		win:   &win
+		rend:  &rend
+		ur:    &ur
+		srv:   &srv
+		list:  &blank
+		qf:    qf
+		scale: scale
+	}
+	C.vcore_run_set(voidptr(&capctx))
+	defer {
+		capctx.fbo.close()
+	}
+	srv.set_capture(capture_editor)
+
 	ch := chan string{cap: 1024}
 	spawn read_stdin(ch)
 
@@ -189,6 +261,8 @@ fn run_editor(args []string) {
 		if drain_agent(ch, mut srv) {
 			eof = true
 		}
+		// Dosyadan yüklenen betikler değiştiyse yeniden yüklenir (en fazla her 250 ms).
+		_ = srv.poll_scripts(i64(platform.now_ns()))
 		if !win.poll() {
 			// WM_QUIT her zaman çıkar; WM_CLOSE pencereyi kapatmaz: istek editöre gider (kirliyse şerit).
 			if win.quit_requested() {
@@ -230,6 +304,9 @@ fn run_editor(args []string) {
 		fr := ed.frame(mut ctx, mut srv)
 		prev = fr
 		list := ctx.end()
+		capctx.list = list
+		capctx.last_n = list.len()
+		capctx.fr = fr
 		mut out := rend.payload()
 		n, _ := render.prepare(srv.world(), qf, alpha, mut out)
 		cam := render.Camera{

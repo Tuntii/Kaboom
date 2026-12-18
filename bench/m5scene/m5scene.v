@@ -101,7 +101,7 @@ fn add_cmd(comp u16, e ecs.EntityID) cmd.Command {
 	}
 }
 
-fn push_batched(mut s sim.Sim, cmds []cmd.Command) {
+pub fn push_batched(mut s sim.Sim, cmds []cmd.Command) {
 	for start := 0; start < cmds.len; start += int(queue_capacity) {
 		end := if start + int(queue_capacity) < cmds.len { start + int(queue_capacity) } else { cmds.len }
 		for i in start .. end {

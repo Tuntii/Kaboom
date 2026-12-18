@@ -188,10 +188,12 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 	inp := c.input()
 	mx := inp.mouse_x
 	my := inp.mouse_y
-	in_scene := in_rect(r, mx, my)
+	// Açık başvuru kaplaması ya da açılır menü sahne girdisini yutar (tıklama, tekerlek, sürükleme).
+	blocked := e.pm.ref_open || c.menu_open()
+	in_scene := in_rect(r, mx, my) && !blocked
 	mut grab := Handle.center
 	mut on_handle := false
-	if has_tf && inp.pressed[0] {
+	if has_tf && inp.pressed[0] && !blocked {
 		if it_c.pressed {
 			grab = .center
 			on_handle = true
@@ -282,7 +284,7 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 			h := read_f32(w, sel_id, ecs.sprite_id, e.sv.fields.sh) or { f32(0) }
 			e.outline_overlays(mut c, r, ox, oy, sz, sprite_h(sz, h))
 		}
-		e.gizmo_overlays(mut c, r, ox, oy, it_x.hovered, it_y.hovered, it_c.hovered)
+		e.gizmo_overlays(mut c, r, ox, oy, it_x.hovered && !blocked, it_y.hovered && !blocked, it_c.hovered && !blocked)
 	}
 }
 

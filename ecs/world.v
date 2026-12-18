@@ -77,6 +77,89 @@ pub fn (mut w World) add_store(mut arena memory.LinearArena, fields []FieldType)
 	return u16(w.stores.len - 1)
 }
 
+// Her betik store'unu (static_count()..<count()) yeni düzenle arenada yeniden kurar. Alan, eski düzende aynı ad ve
+// aynı tipte varsa kopyalanır; yoksa insert varsayılanı (0, entity için null_entity) kalır. Dense sıra ve sparse
+// eşlemesi aynı kalır (satırlar dense sırasıyla eklenir). Statik store'lara dokunulmaz. new_reg, old_reg'den fazla
+// bileşen taşıyabilir: fazlalar aynı arenada boş store olarak eklenir (bütçe hepsini kapsar). Hata olursa w değişmez.
+pub fn (mut w World) migrate_script_stores(old_reg &Registry, new_reg &Registry, mut arena memory.LinearArena) ! {
+	oldn := w.stores.len
+	total := int(new_reg.count())
+	if int(old_reg.count()) != oldn || total < oldn || total > max_components || old_reg.static_count() != new_reg.static_count() {
+		return error('göç: kayıtlar depolarla uyuşmuyor')
+	}
+	first := int(new_reg.static_count())
+	mut built := []ComponentStore{cap: total - first}
+	defer {
+		unsafe { built.free() }
+	}
+	for id in first .. total {
+		nc := new_reg.component(u16(id)) or { return error('göç: yeni bileşen yok') }
+		mut types := []FieldType{cap: nc.fields.len}
+		for f in nc.fields {
+			types << f.typ
+		}
+		made := ComponentStore.new(mut arena, types, w.capacity())
+		unsafe { types.free() }
+		mut ns := made or { return error('bileşen deposu arenaya sığmadı') }
+		if id < oldn {
+			oc := old_reg.component(u16(id)) or { return error('göç: eski bileşen yok') }
+			// Yeni alan -> eski alan (-1: eşleşme yok).
+			mut fmap := [max_fields]int{}
+			for fi, nf in nc.fields {
+				fmap[fi] = -1
+				for oi, ofd in oc.fields {
+					if ofd.name == nf.name && ofd.typ == nf.typ {
+						fmap[fi] = oi
+						break
+					}
+				}
+			}
+			old := &w.stores[id]
+			for row in u32(0) .. old.len() {
+				nrow := ns.insert(old.index_at(row)) or { return error('göç: satır eklenemedi') }
+				for fi in 0 .. nc.fields.len {
+					if fmap[fi] >= 0 {
+						ns.set_raw(nrow, u16(fi), old.get_raw(row, u16(fmap[fi])))
+					}
+				}
+			}
+		}
+		built << ns
+	}
+	// Büyüme eski tamponu bırakmaz (V, GC'siz sızdırır): elle büyütülür.
+	if total > w.stores.cap {
+		mut bigger := []ComponentStore{cap: total}
+		bigger << w.stores
+		unsafe { w.stores.free() }
+		w.stores = bigger
+	}
+	for i, ns in built {
+		if first + i < oldn {
+			w.stores[first + i] = ns
+		} else {
+			w.stores << ns
+		}
+	}
+}
+
+// Göçün arenaya sığıp sığmayacağını denemek için: new_reg'in her betik store'unu arenada kurar (satır kopyalamadan).
+// Çağıran arenayı geri sarar. Boyut yalnız kapasiteye ve alan tiplerine bağlıdır, satırlara değil.
+pub fn (w &World) script_stores_fit(new_reg &Registry, mut arena memory.LinearArena) bool {
+	for id in int(new_reg.static_count()) .. int(new_reg.count()) {
+		nc := new_reg.component(u16(id)) or { return false }
+		mut types := []FieldType{cap: nc.fields.len}
+		for f in nc.fields {
+			types << f.typ
+		}
+		made := ComponentStore.new(mut arena, types, w.capacity())
+		unsafe { types.free() }
+		if made == none {
+			return false
+		}
+	}
+	return true
+}
+
 // World'ün V heap'teki bileşen dizisini serbest bırakır (arena belleği region'la birlikte gider).
 pub fn (mut w World) free() {
 	unsafe { w.stores.free() }

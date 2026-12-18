@@ -29,6 +29,8 @@ pub enum ErrCode as u8 {
 	// M6b Görev 5
 	e_bad_component
 	e_component_conflict
+	// M6c Görev 2
+	e_redefine_after_use
 }
 
 // Ajana giden ad: E_SYNTAX gibi.
@@ -85,7 +87,9 @@ const msg_range_type = "aralık yalnız f32 ve i32 alanda olabilir: '{alan}'"
 const msg_range_order = "'{alan}' alanında min, max değerinden büyük"
 const msg_bad_component = 'geçersiz bileşen tanımı: {neden}'
 // E_COMPONENT_CONFLICT
-const msg_component_conflict = "'{ad}' bileşeni zaten tanımlı ve düzeni farklı; bileşenler değiştirilmez ya da silinmez, yeni ad seçin"
+const msg_component_conflict = "'{ad}' bileşeni zaten tanımlı ve düzeni farklı; çekirdek bileşen değişmez, betik bileşeninin düzeni yalnız betik yeniden yüklenirken değişir; düzeni eşleyin ya da yeni ad seçin"
+// E_REDEFINE_AFTER_USE
+const msg_redefine_after_use = 'bileşen yeniden tanımlanmadan önce kullanıldı; @component bloğunu kullanımlardan önceye taşı'
 // anlam hataları
 const msg_unknown_component = "bilinmeyen bileşen '{ad}'"
 const msg_unknown_field = "'{bileşen}' bileşeninde '{alan}' alanı yok"
@@ -146,6 +150,7 @@ const compile_msgs = [
 	MsgTmpl{.e_bad_component, msg_range_order},
 	MsgTmpl{.e_bad_component, msg_bad_component},
 	MsgTmpl{.e_component_conflict, msg_component_conflict},
+	MsgTmpl{.e_redefine_after_use, msg_redefine_after_use},
 	MsgTmpl{.e_unknown_component, msg_unknown_component},
 	MsgTmpl{.e_unknown_field, msg_unknown_field},
 	MsgTmpl{.e_readonly, msg_readonly},
@@ -168,10 +173,35 @@ const compile_msgs = [
 ]
 
 // fill('{a} ve {b}', 'a', '1', 'b', '2') = '1 ve 2'; kv anahtar/değer çiftleridir.
+// Tek yer tutucuyu değiştirir; cur ara sonuçsa (şablonun kendisi değilse) bırakılır. Sonuç her zaman yeni V heap dizesidir.
+fn subst(tmpl string, cur string, k string, v string) string {
+	key := '{${k}}'
+	n := cur.replace(key, v)
+	unsafe { key.free() }
+	if cur.str != tmpl.str {
+		unsafe { cur.free() }
+	}
+	return n
+}
+
+// Derleyici sabit parametreli sürümleri kullanır: değişken sayılı fill her çağrıda argüman dizisi ayırıp sızdırırdı.
+fn fill1(tmpl string, k1 string, v1 string) string {
+	return subst(tmpl, tmpl, k1, v1)
+}
+
+fn fill2(tmpl string, k1 string, v1 string, k2 string, v2 string) string {
+	return subst(tmpl, subst(tmpl, tmpl, k1, v1), k2, v2)
+}
+
+fn fill3(tmpl string, k1 string, v1 string, k2 string, v2 string, k3 string, v3 string) string {
+	return subst(tmpl, subst(tmpl, subst(tmpl, tmpl, k1, v1), k2, v2), k3, v3)
+}
+
 fn fill(tmpl string, kv ...string) string {
 	mut s := tmpl
 	for i := 0; i + 1 < kv.len; i += 2 {
-		s = s.replace('{${kv[i]}}', kv[i + 1])
+		s = subst(tmpl, s, kv[i], kv[i + 1])
 	}
-	return s
+	// Hiç yer tutucu yoksa şablon aynen dönerdi: tüketici dönen dizeyi bırakabilsin diye kopyalanır.
+	return if s.str == tmpl.str { s.clone() } else { s }
 }

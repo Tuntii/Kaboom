@@ -78,9 +78,28 @@ Betik kendi bileşenini tanımlayabilir; `script.load` bileşeni, handler yükle
 - Alan tipleri `f32 i32 bool entity symbol`; 1..16 alan, ayraç yok. Öznitelikler `@[...]` içinde virgülle ayrılır: `min`, `max` (yalnız `f32` ve `i32`; negatif olabilir), `unit`, `desc` (tek tırnaklı string), `readonly`.
 - Tek tırnaklı string yalnız öznitelik listesinde geçerlidir; başka yerde E_SYNTAX.
 - Aynı ad ve aynı düzenle yeniden tanım hiçbir şey yapmaz; farklı düzen ya da çekirdek bileşen adı E_COMPONENT_CONFLICT. Bileşenler silinmez.
-- Derleme hatasında ve çakışmada hiçbir bileşen tanımlanmaz ve betik yüklenmez. Bileşen bütçesi (1015) ya da yükleme hatası listenin ortasında olursa önceki bileşenler tanımlı kalır; aynı betiği yeniden yüklemek bunlar için no-op'tur.
+- Sıcak yeniden yüklemede (aynı betiğin reload ya da load'u) betik bileşeninin düzeni değişebilir: aynı ad ve tipteki alanlar değerini korur, yeni alanlar varsayılan değer alır, kaldırılan alanlar atılır. Statik bileşen yeniden tanımlanamaz.
+- Derleme hatasında ve çakışmada hiçbir bileşen tanımlanmaz ve betik yüklenmez. İlk yüklemede ve göçsüz bir yeniden yüklemede (yeni bileşen ekleyen, düzeni değiştirmeyen) bileşen bütçesi (1015) ya da yükleme hatası listenin ortasında olursa önceki bileşenler tanımlı kalır; aynı betiği yeniden yüklemek bunlar için no-op'tur. Düzen değiştiren sıcak yeniden yüklemede (göç) 1015 hiçbir şeyi değiştirmez: eski dünya olduğu gibi kalır.
 - `min` ve `max` yalnız protokol yazmalarında (`component.set`, `entity.spawn`, `component.add`) uygulanır; betik yazmaları sınırlanmaz. `scene.load` da bunları düzenleme kısıtı sayar: tipine uyan aralık dışı değer (sonlu olmayan `f32` dahil) yüklenir, böylece betiğin yazdığı kaydedilen sahne yeniden açılır.
 - Tek tırnaklı stringte kaçış yoktur: `'` ve satır sonu yazılamaz.
+
+## Hot-reload
+
+Betiği dosyada düzenleyip çalışan simülasyona yeniden yükleyebilirsiniz; sahne kapanmaz.
+
+- `script.reload {name}` betiği kayıtlı yolundan yeniden okur. Kaynaktan (`source`) yüklenmiş bir betikte yol yoktur: onu `script.load` ile yeniden göndermeniz gerekir.
+- Yeniden yükleme atomiktir. Yüklü betiklerden biri yeni düzene göre derlenemezse hiçbir şey değişmez; hata, sorunlu betiğin dosyasını adıyla gösterir.
+- Yalnız betik bileşenlerinin düzeni yeniden yüklemede değişebilir. Çekirdek bileşenler (Transform, Body, Sprite...) hiç değişmez ve bileşenler asla silinmez.
+- Göç (düzen değişince): aynı ad ve tipteki alanlar değerini korur, yeni alanlar 0 ya da null ile başlar, kaldırılan alanların değeri atılır. Varlık kimlikleri ve tick korunur.
+- Reddedilen durumlar:
+  - 1008: kayıt sürerken düzen değişikliği ya da yeni bileşen tanımı reddedilir; yalnız kodu değiştiren yeniden yükleme kayıtta serbesttir.
+  - 1017: bir editör düzenlemesi sürerken düzen değişikliği reddedilir; yalnız kodu değiştiren yeniden yükleme kabul edilir.
+  - 1015: bileşen bütçesi yetmiyorsa reddedilir; hiçbir şey değişmez.
+- Dosya izleyici dosyayı her 250 ms'de yoklar ve değişikliği bir yoklama bekleyerek (dosya yazılırken yarım okunmasın diye) yükler. 1008 ya da 1017 gelirse yeniden dener. Derleme hatasında dosya yeniden kaydedilene kadar bekler. Dosya silinmişse durum "dosya yok" görünür ve yüklü sürüm çalışmaya devam eder. Dosya var ama okunamıyorsa birkaç yoklama denenir, sonra dosya yeniden kaydedilene dek beklenir. Reddedilen ya da bekleyen yeniden yükleme (1008, 1017, 1015, okunamayan dosya) editörde Betikler panelinde "bekliyor" olarak, nedeniyle birlikte görünür; `script.list` bu durumu taşımaz.
+- Dosya izleyici yalnız editörde ve `vcore run`da çalışır; başsız (headless) kipte `script.reload` kullanın.
+- Editörde Betikler paneli ve Protokol menüsü bunların karşılığıdır: panel betiklerin durumunu, hatalarını ve yeniden yüklemeyi gösterir; menüden aynı çağrılar yapılır.
+
+Örnek: `examples/health/health.vs` ve `examples/health/health_demo.vscene` (5000 daire, her birinde `Health`). Sahneyi `v -gc none run bench/m6c_demo.v examples/health/health_demo.vscene` yazar.
 
 ## M6a kısıtları
 
@@ -119,7 +138,7 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `for i in a .. b { }` | a dahil, b hariç aralık döngüsü. |
 | `break / continue` | En içteki döngüden çıkar / sonraki turu başlatır. |
 | `return` | Handler'dan döner. |
-| `@component Ad { alan tip @[min: 0, max: 100, unit: 'hp', desc: 'açıklama', readonly] ... }` | Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT. Dosya yalnız `@component` içerebilir. Tek tırnaklı stringte kaçış yoktur: `'` ve satır sonu yazılamaz, `desc` ve `unit` bunları içeremez. |
+| `@component Ad { alan tip @[min: 0, max: 100, unit: 'hp', desc: 'açıklama', readonly] ... }` | Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT; sıcak yeniden yüklemede betik bileşeninin düzeni değişebilir (çekirdek bileşen değişmez), bunun için `@component` bloğu bileşenin kullanımlarından önce gelmelidir (E_REDEFINE_AFTER_USE). Dosya yalnız `@component` içerebilir. Tek tırnaklı stringte kaçış yoktur: `'` ve satır sonu yazılamaz, `desc` ve `unit` bunları içeremez. |
 | `yerleşik(...)` | Yerleşik çağrısı deyim olarak yazılabilir; deyim olarak yalnız yerleşik çağrı ve alan ataması geçerlidir, başka ifade E_SYNTAX verir. |
 
 ### İfadeler ve öncelik
@@ -193,7 +212,8 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `E_JUMP_TOO_FAR` | `atlama çok uzun (en çok 32768 buyruk); bloğu küçültün`<br>`döngü gövdesi çok uzun (en çok 32767 buyruk)` | Atlama ofseti 16 bit sBx'e sığmadı (ileri en çok 32768, geri en çok 32767 buyruk). |
 | `E_TOO_DEEP` | `blok iç içeliği sınırı aşıldı ({sinir})`<br>`ifade iç içeliği sınırı aşıldı ({sinir})` | İfade iç içeliği ve blok iç içeliği ayrı sayaçlarla sınırlıdır; her biri 256'yı aşamaz. |
 | `E_BAD_COMPONENT` | `bilinmeyen alan tipi '{ad}'; geçerli tipler: f32, i32, bool, entity, symbol`<br>`'{bileşen}.{alan}' alanı zaten tanımlı`<br>`'{bileşen}' bileşeni en çok 16 alan taşıyabilir`<br>`'{bileşen}' bileşeni en az bir alan içermeli`<br>`bilinmeyen öznitelik '{ad}'; geçerliler: min, max, unit, desc, readonly`<br>`aralık yalnız f32 ve i32 alanda olabilir: '{alan}'`<br>`'{alan}' alanında min, max değerinden büyük`<br>`geçersiz bileşen tanımı: {neden}` | `@component` tanımı geçersiz: bilinmeyen alan tipi, tekrarlı alan, 16'dan fazla ya da hiç alan yok, bilinmeyen öznitelik, `f32` ve `i32` dışında alanda `min`/`max`, `min > max` ya da tipin aralığı dışında sınır. Derleme hatasında hiçbir bileşen tanımlanmaz. |
-| `E_COMPONENT_CONFLICT` | `'{ad}' bileşeni zaten tanımlı ve düzeni farklı; bileşenler değiştirilmez ya da silinmez, yeni ad seçin` | `@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı ya da bileşen çekirdek bileşenlerden biri. Bileşenler silinmez ya da değiştirilmez; yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz. |
+| `E_COMPONENT_CONFLICT` | `'{ad}' bileşeni zaten tanımlı ve düzeni farklı; çekirdek bileşen değişmez, betik bileşeninin düzeni yalnız betik yeniden yüklenirken değişir; düzeni eşleyin ya da yeni ad seçin` | `@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı, bileşen çekirdek bileşenlerden biri ya da aynı dosyada ad iki farklı düzenle tanımlanmış. Çekirdek bileşen hiç değişmez. Betik bileşeninin düzeni yalnız sıcak yeniden yüklemede (`script.reload`, aynı betiğin `script.load`u) değişir; başka bir betik eski düzeni bildiriyorsa yeniden yükleme bu hatayla reddedilir. Bileşenler silinmez. Düzeni eşleyin ya da yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz. |
+| `E_REDEFINE_AFTER_USE` | `bileşen yeniden tanımlanmadan önce kullanıldı; @component bloğunu kullanımlardan önceye taşı` | Yeniden yükleme sırasında bir betik bileşeni yeniden tanımlanıyor ama aynı dosyada `@component` bloğundan önce `e.Ad.alan` ya da `with Ad` ile kullanıldı. Kullanımlar eski düzene göre çözülürdü; bloğu kullanımlardan önceye taşıyın. |
 | `E_TYPE` | `işlenen tipi uygun değil` | Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı). |
 | `E_DIV_ZERO` | `sıfıra bölme` | Çalışma zamanı. Yalnız iki i32 işlenenle `/` ve `%`; f64 bölme IEEE kurallarıyla çalışır. |
 | `E_MISSING_COMPONENT` | `varlıkta bileşen yok` | Çalışma zamanı. Okunan ya da yazılan alanın bileşeni varlıkta yok. |

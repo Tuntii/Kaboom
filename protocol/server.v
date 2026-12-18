@@ -75,8 +75,13 @@ mut:
 	// Son başarılı scene.load yolu (editör ajan yüklemesini benimser). Sabit tampon: yükleme yolu en fazla last_path_cap bayt.
 	last_path     [last_path_cap]u8
 	last_path_len int
-	// script.load ile yüklenen betiklerin kaynak hash'i ve handler adları (ada göre).
-	script_meta map[string]ScriptMeta
+	// script.load ile yüklenen betiklerin kaynak hash'i, handler adları, yolu ve kaynağı (ada göre).
+	script_meta map[string]&ScriptMeta
+	// Son betik dosyası yoklamasının zamanı (poll_scripts, ns).
+	watch_last i64
+	// Bileşen düzeni göç sayacı: her script.reload/script.load göçünde artar (world_gen artmaz; varlık kimlikleri korunur).
+	// Düzen-anahtarlı istemci durumu (alan indeksleri) bunu izler.
+	layout_gen u64
 	// Yol kökü (set_root): boş değilse scene.load, scene.save, script.load {path}, record.stop, replay.run ve capture.screenshot bu dizinin içinde kalmalıdır.
 	root string
 }
@@ -174,6 +179,11 @@ pub fn (s &Server) load_count() u64 {
 // Dünya kuruluş sayısı: değiştiyse önceki dünyadaki kimlikler (ve geçmiş grupları) geçersizdir.
 pub fn (s &Server) world_generation() u64 {
 	return s.world_gen
+}
+
+// Bileşen düzeni göçü sayısı: değiştiyse (comp, alan) indeksli istemci durumu geçersizdir; varlık kimlikleri geçerli kalır.
+pub fn (s &Server) layout_generation() int {
+	return int(s.layout_gen)
 }
 
 // Son başarılı scene.load yolu; hiç yüklenmediyse boş. Dönen metin sunucu belleğine bakar: hemen kopyalanmalı.
@@ -317,6 +327,7 @@ fn (mut s Server) dispatch(method string, p Val) !Val {
 		'scene.save' { return s.scene_save(p) }
 		'scene.load' { return s.scene_load(p) }
 		'script.load' { return s.script_load(p) }
+		'script.reload' { return s.script_reload(p) }
 		'script.unload' { return s.script_unload(p) }
 		'script.list' { return s.script_list() }
 		'script.errors' { return s.script_errors(p) }

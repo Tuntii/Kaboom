@@ -259,3 +259,141 @@ fn test_idle_frames_zero_alloc_with_script_component() {
 	}
 	assert memory.heap_alloc_count() - before == 0
 }
+
+// İki betik (biri derleme hatalı, biri çalışma hatası veren) yüklüyken boşta kareler (derleme hatası satırları ve ipuçları çizilirken) tahsis etmez.
+fn test_idle_frames_zero_alloc_with_scripts() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap ile calistir')
+		return
+	}
+	mut srv := protocol.Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	pa := os.join_path(os.temp_dir(), 'vcore_alloc_a_${os.getpid()}.vs').replace('\\', '/')
+	pb := os.join_path(os.temp_dir(), 'vcore_alloc_b_${os.getpid()}.vs').replace('\\', '/')
+	defer {
+		srv.close()
+		os.rm(pa) or {}
+		os.rm(pb) or {}
+	}
+	os.write_file(pa, '@event on_tick(e) with Body {\n for true {\n }\n}\n') or { panic(err) }
+	os.write_file(pb, '@event on_tick(e) with Body, Sprite {\n e.Sprite.g = 0.5\n}\n') or { panic(err) }
+	srv.handle('{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"spin","path":"${pa}"}}') or {
+		panic('yanit yok')
+	}
+	srv.handle('{"jsonrpc":"2.0","id":2,"method":"script.load","params":{"name":"good","path":"${pb}"}}') or {
+		panic('yanit yok')
+	}
+	// Derleme hatası: ikinci betiği bozup yeniden yükle (önceki sürüm kalır, hata görünür).
+	os.write_file(pb, '@event on_tick(e) with Body, Sprit {\n e.Sprite.g = 0.5\n}\n') or { panic(err) }
+	srv.handle('{"jsonrpc":"2.0","id":3,"method":"script.reload","params":{"name":"good"}}') or {
+		panic('yanit yok')
+	}
+	srv.handle('{"jsonrpc":"2.0","id":4,"method":"entity.spawn","params":{"components":{"Body":{},"Sprite":{"size":1}}}}') or {
+		panic('yanit yok')
+	}
+	srv.handle('{"jsonrpc":"2.0","id":5,"method":"sim.step","params":{"n":3}}') or { panic('yanit yok') }
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	// İlk kareler: betik listesi, hata metinleri, schema.script açıklamaları ve ilk yoklama ısınır.
+	for k in 0 .. 10 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert e.script_count() == 2
+	// Derleme hatalı betik seçilir: hata satırları ve ipuçları da çizilir.
+	r := e.script_row_rect('good') or { panic('satır yok') }
+	for inp in [ui.Input{ mouse_x: r.x + r.w / 2, mouse_y: r.y + r.h / 2 }, press_input(r.x + r.w / 2, r.y + r.h / 2), release_input(r.x + r.w / 2, r.y + r.h / 2)] {
+		c.begin(inp, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	for k in 0 .. 4 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(100 + k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert e.script_selected() == 'good'
+	assert e.script_error_text(0) != '', 'seçili betiğin derleme hatası görünür'
+	before := memory.heap_alloc_count()
+	// 200 kare * 16 ms = 3,2 sn; tick değişmediği için yoklama yok (yoklamanın sızıntısı protocol/leak_test.v'de ölçülür).
+	for k in 200 .. 400 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert memory.heap_alloc_count() - before == 0
+}
+
+// Boşta kareler: Protokol menüsü açıkken ve komut başvurusu kaplaması açıkken heap tahsisi yapmaz (veri açılışta bir kez yüklenir).
+fn test_idle_frames_zero_alloc_with_protocol_menu_and_reference() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap ile calistir')
+		return
+	}
+	mut srv := protocol.Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
+		panic(err)
+	}
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	idle := ui.Input{
+		mouse_x: -1
+		mouse_y: -1
+	}
+	for k in 0 .. 3 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	// Menü kapalı.
+	mut before := memory.heap_alloc_count()
+	for k in 3 .. 103 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert memory.heap_alloc_count() - before == 0
+	// Menüyü aç.
+	btn := e.protocol_menu_rect() or { panic('menü düğmesi yok') }
+	x := btn.x + btn.w / 2
+	y := btn.y + btn.h / 2
+	for inp in [ui.Input{ mouse_x: x, mouse_y: y }, press_input(x, y), release_input(x, y), idle, idle] {
+		c.begin(inp, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert c.menu_open(), 'menü açık olmalı'
+	before = memory.heap_alloc_count()
+	for k in 200 .. 300 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert memory.heap_alloc_count() - before == 0
+	assert c.menu_open(), 'ölçüm boyunca menü açık kalmalı'
+	// Komut başvurusunu aç (veri bu tıklamada yüklenir), ısın, sonra ölç.
+	last := e.protocol_item_rect(7) or { panic('son öğe yok') }
+	lx := last.x + last.w / 2
+	ly := last.y + last.h / 2
+	for inp in [ui.Input{ mouse_x: lx, mouse_y: ly }, press_input(lx, ly), release_input(lx, ly), idle, idle, idle] {
+		c.begin(inp, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert e.reference_open()
+	assert e.reference_count() > 0
+	before = memory.heap_alloc_count()
+	for k in 400 .. 500 {
+		c.begin(ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: f64(k) * 16 }, 1440, 900, 1.0)
+		e.frame(mut c, mut srv)
+		c.end()
+	}
+	assert memory.heap_alloc_count() - before == 0
+	assert e.reference_open(), 'ölçüm boyunca kaplama açık kalmalı'
+}

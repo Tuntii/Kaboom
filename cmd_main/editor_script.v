@@ -26,6 +26,7 @@ enum EditorStepKind {
 	settle     // zamana bağlı bekleme: menü açılış animasyonu bitsin
 	type_text  // metin girdisi (bir kare)
 	enter      // Enter tuşu (bir kare)
+	proto_item // Protokol menüsünün n. öğesi (protocol_item_rect)
 }
 
 struct EditorStep {
@@ -76,6 +77,35 @@ fn editor_script_from(o EditorOpts) EditorScript {
 	if o.open_menu {
 		steps << EditorStep{
 			kind: .add_menu
+		}
+		steps << EditorStep{
+			kind: .settle
+		}
+	}
+	if o.open_protocol || o.open_reference || o.open_record {
+		steps << EditorStep{
+			kind:  .click
+			label: 'protocol_menu'
+		}
+		steps << EditorStep{
+			kind: .settle
+		}
+	}
+	if o.open_record {
+		// Kaydı durdur… (5. öğe: indeks 4); yol istemi açılır.
+		steps << EditorStep{
+			kind: .proto_item
+			n:    4
+		}
+		steps << EditorStep{
+			kind: .settle
+		}
+	}
+	if o.open_reference {
+		// Komut başvurusu menünün son öğesidir.
+		steps << EditorStep{
+			kind: .proto_item
+			n:    7
 		}
 		steps << EditorStep{
 			kind: .settle
@@ -211,6 +241,10 @@ fn (s &EditorScript) target(c &ui.Context, ed &editor.Editor, srv &protocol.Serv
 		}
 		.add_menu {
 			r := ed.add_component_rect(c) or { return false, f32(-1), f32(-1) }
+			return true, r.x + r.w / 2, r.y + r.h / 2
+		}
+		.proto_item {
+			r := ed.protocol_item_rect(st.n) or { return false, f32(-1), f32(-1) }
 			return true, r.x + r.w / 2, r.y + r.h / 2
 		}
 		else {

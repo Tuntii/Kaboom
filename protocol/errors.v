@@ -27,12 +27,14 @@ pub const code_invalid_command = 1012
 pub const code_no_renderer = 1013
 // --root verilmişken yol kökün dışında: scene.load, scene.save, script.load {path}, record.stop, replay.run ve capture.screenshot reddedilir.
 pub const code_path_outside_root = 1014
-// component.define, script.load (@component), scene.load (sürüm 2 şeması) ve sim.reset (betik bileşen depoları yeni dünyaya sığmazsa):
+// component.define, script.load (@component), script.reload/script.load düzen göçü (yeni bölgeye sığmazsa; eski dünya korunur), scene.load (sürüm 2 şeması) ve sim.reset (betik bileşen depoları yeni dünyaya sığmazsa):
 // bileşen arenası ya da 64 bileşen sınırı doldu.
 pub const code_component_budget = 1015
 // component.define ve scene.load (sürüm 2 şeması): aynı ad farklı düzenle (ya da statik bileşen adıyla) tanımlanmak istendi.
-// script.load aynı durumu 1016 değil E_COMPONENT_CONFLICT derleme hatası olarak döner.
+// script.load/script.reload aynı adla yüklü betiğin kendi bileşeninin düzenini değiştirebilir (göç); çekirdek ad, aynı dosyadaki çelişki ya da başka bir betiğin farklı düzenli bildirimi 1016 değil E_COMPONENT_CONFLICT derleme hatası olarak döner.
 pub const code_component_conflict = 1016
+// script.reload / script.load: düzen göçü açık bir editör düzenlemesi (history_begin_group) sürerken yapılamaz; grup kapanınca yeniden denenir.
+pub const code_busy = 1017
 
 // Yapılandırılmış hata: ajan kendi hatasını düzeltebilsin diye kod, mesaj ve data taşır.
 // data bir nesne düğümüdür ve istek arenasında yaşar.

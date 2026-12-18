@@ -1,6 +1,7 @@
 module winfile
 
 import os
+import time
 
 fn test_write_and_replace_unicode_path() {
 	dir := os.join_path(os.temp_dir(), 'vcore_winfile_test')
@@ -81,4 +82,33 @@ fn test_read_file_refuses_over_cap_before_reading() {
 	// Sınır tam dosya boyutuna eşitse okunur.
 	got := read_file_capped(path, 16) or { panic(err) }
 	assert got.len == 16
+}
+
+fn test_file_stamp_changes_on_write() {
+	dir := os.join_path(os.temp_dir(), 'vcore_winfile_stamp_test')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	p := os.join_path(dir, 'damga_ğ.vs')
+	if _ := file_stamp(p) {
+		assert false, 'missing file must have no stamp'
+	}
+	write_file(p, 'AB'.bytes()) or { panic(err) }
+	a := file_stamp(p) or { panic('stamp yok') }
+	assert a.size == 2 && a.write > 0
+	assert (file_stamp(p) or { panic('stamp yok') }) == a
+	time.sleep(40 * time.millisecond)
+	write_file(p, 'ABC'.bytes()) or { panic(err) }
+	b := file_stamp(p) or { panic('stamp yok') }
+	assert b.size == 3 && b != a
+	time.sleep(40 * time.millisecond)
+	write_file(p, 'XYZ'.bytes()) or { panic(err) }
+	c := file_stamp(p) or { panic('stamp yok') }
+	assert c.size == 3 && c.write > b.write
+	// Dizin bir betik dosyası değildir.
+	if _ := file_stamp(dir) {
+		assert false, 'directory must have no stamp'
+	}
 }

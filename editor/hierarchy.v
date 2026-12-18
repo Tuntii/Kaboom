@@ -31,6 +31,11 @@ mut:
 	shown_id  ecs.EntityID
 }
 
+// Bileşen düzeni göçü: rozet harfleri kayıttan yeniden kurulur (sayı aynı kalsa da ad ya da sıra değişmiş olabilir).
+fn (mut h Hierarchy) reset_layout(reg &ecs.Registry) {
+	h.refresh_badges(reg)
+}
+
 fn (mut h Hierarchy) init(reg &ecs.Registry) {
 	h.refresh_badges(reg)
 }
@@ -175,7 +180,7 @@ fn (mut e Editor) hier_list(mut c ui.Context, mut srv protocol.Server) {
 		c.list_row_end()
 	}
 	c.virtual_list_end()
-	if c.shortcut(.delete) {
+	if !e.pm.ref_open && c.shortcut(.delete) {
 		e.delete_selected(mut srv)
 	}
 }

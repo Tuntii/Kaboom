@@ -204,9 +204,23 @@ fn run_window(args []string) {
 	mut last := platform.now_ns()
 	mut acc := u64(0)
 	mut eof := false
+	mut last_note := u64(0)
 	for {
 		if drain_agent(ch, mut srv) {
 			eof = true
+		}
+		// Dosyadan yüklenen betikler değiştiyse yeniden yüklenir (en fazla her 250 ms).
+		reloaded := srv.poll_scripts(i64(platform.now_ns()))
+		if reloaded > 0 {
+			// stderr: stdout protokol yanıtlarına ayrılmıştır; ayrıntı script.list'te (hash, compile_errors).
+			// Bekleyen 1008/1017 yeniden denemesi her yoklamada sayılır: stderr'i boğmasın (en çok 5 sn'de bir).
+			t := platform.now_ns()
+			if last_note == 0 || t - last_note >= 5_000_000_000 {
+				last_note = t
+				msg := 'vcore: ${reloaded} betik yeniden yüklendi (ya da denendi); ayrıntı için script.list'
+				eprintln(msg)
+				unsafe { msg.free() }
+			}
 		}
 		if !win.poll() {
 			break

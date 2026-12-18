@@ -205,7 +205,11 @@ pub const error_docs = [
 	},
 	ErrDoc{
 		code:     .e_component_conflict
-		desc:     '`@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı ya da bileşen çekirdek bileşenlerden biri. Bileşenler silinmez ya da değiştirilmez; yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz.'
+		desc:     '`@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı, bileşen çekirdek bileşenlerden biri ya da aynı dosyada ad iki farklı düzenle tanımlanmış. Çekirdek bileşen hiç değişmez. Betik bileşeninin düzeni yalnız sıcak yeniden yüklemede (`script.reload`, aynı betiğin `script.load`u) değişir; başka bir betik eski düzeni bildiriyorsa yeniden yükleme bu hatayla reddedilir. Bileşenler silinmez. Düzeni eşleyin ya da yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz.'
+	},
+	ErrDoc{
+		code:     .e_redefine_after_use
+		desc:     'Yeniden yükleme sırasında bir betik bileşeni yeniden tanımlanıyor ama aynı dosyada `@component` bloğundan önce `e.Ad.alan` ya da `with Ad` ile kullanıldı. Kullanımlar eski düzene göre çözülürdü; bloğu kullanımlardan önceye taşıyın.'
 	},
 	ErrDoc{
 		code:     .e_type
@@ -356,7 +360,7 @@ pub const stmt_docs = [
 	StmtDoc{'for i in a .. b { }', 'a dahil, b hariç aralık döngüsü.'},
 	StmtDoc{'break / continue', 'En içteki döngüden çıkar / sonraki turu başlatır.'},
 	StmtDoc{'return', 'Handler\'dan döner.'},
-	StmtDoc{'@component Ad { alan tip @[min: 0, max: 100, unit: \'hp\', desc: \'açıklama\', readonly] ... }', 'Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT. Dosya yalnız `@component` içerebilir. Tek tırnaklı stringte kaçış yoktur: `\'` ve satır sonu yazılamaz, `desc` ve `unit` bunları içeremez.'},
+	StmtDoc{'@component Ad { alan tip @[min: 0, max: 100, unit: \'hp\', desc: \'açıklama\', readonly] ... }', 'Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT; sıcak yeniden yüklemede betik bileşeninin düzeni değişebilir (çekirdek bileşen değişmez), bunun için `@component` bloğu bileşenin kullanımlarından önce gelmelidir (E_REDEFINE_AFTER_USE). Dosya yalnız `@component` içerebilir. Tek tırnaklı stringte kaçış yoktur: `\'` ve satır sonu yazılamaz, `desc` ve `unit` bunları içeremez.'},
 	StmtDoc{'yerleşik(...)', 'Yerleşik çağrısı deyim olarak yazılabilir; deyim olarak yalnız yerleşik çağrı ve alan ataması geçerlidir, başka ifade E_SYNTAX verir.'},
 ]
 

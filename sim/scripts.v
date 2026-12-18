@@ -126,6 +126,8 @@ pub const err_script_region = 1
 // define_component hata kodları: arena/üst sınır aşımı, farklı düzenle çakışma.
 pub const err_component_budget = 2
 pub const err_component_conflict = 3
+// migrate_components: kayıt açıkken düzen değişemez (protokolde 1008).
+pub const err_record_active = 4
 
 // Çalışma zamanını ilk kez kurar (B2). Tick dışında, yalnız load_script'ten çağrılır; zaten varsa bir şey yapmaz.
 fn (mut s Sim) ensure_rt() ! {
@@ -169,6 +171,12 @@ fn free_chunk(ch vscript.Chunk, keep vscript.Chunk) {
 		if ch.cols.data != keep.cols.data {
 			ch.cols.free()
 		}
+		if ch.redefined.data != keep.redefined.data {
+			for cs in ch.redefined {
+				cs.fields.free()
+			}
+			ch.redefined.free()
+		}
 	}
 }
 
@@ -183,15 +191,13 @@ fn (mut rt ScriptRt) refresh_flags() {
 	}
 }
 
-// Betiği yükler; aynı ad varsa yerinde değiştirir (yükleme sırası korunur) ve eski chunk'ı bırakır. Tick dışında çağrılır.
-// Sim chunk'ın sahibi olur: bir chunk tek ad, tek Sim (başka adla ya da başka Sim'e yüklenirse çift bırakma olur). Chunk başka bir registry'ye göre derlenmişse
-// (bileşen id'si, alan indeksi ya da alan tipi uymuyorsa) reddedilir.
-// İlk yükleme betik bölgesini ayırır; spawn'lar ancak bundan sonraki flush'lardan toplanır (B2).
-pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
+// Chunk'ın reg'e göre yüklenebilirliğini denetler (bileşen id'leri, alan indeksi ve tipi); Sim'i değiştirmez.
+// Göç öncesi, önerilen kayıtla (proposed) çağrılır: yükleme hatası göçten sonraya kalmasın.
+pub fn (s &Sim) check_chunk(name string, chunk vscript.Chunk, reg &ecs.Registry) ! {
 	if name == '' {
 		return error('betik adı boş olamaz')
 	}
-	n := s.world.store_count()
+	n := reg.count()
 	for h in chunk.handlers {
 		for c in h.with {
 			if c >= n {
@@ -203,7 +209,7 @@ pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
 		if f.comp >= n {
 			return error('betik ${name}: bileşen id ${f.comp} dünyada yok')
 		}
-		schema := s.reg.component(f.comp) or {
+		schema := reg.component(f.comp) or {
 			return error('betik ${name}: bileşen id ${f.comp} registry\'de yok')
 		}
 		if int(f.field) >= schema.fields.len {
@@ -213,8 +219,19 @@ pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
 			return error('betik ${name}: ${schema.name}.${schema.fields[f.field].name} tipi ${schema.fields[f.field].typ.name()}, chunk ${f.typ.name()} diyor')
 		}
 	}
+}
+
+// Betiği yükler; aynı ad varsa yerinde değiştirir (yükleme sırası korunur) ve eski chunk'ı bırakır. Tick dışında çağrılır.
+// Sim chunk'ın sahibi olur: bir chunk tek ad, tek Sim (başka adla ya da başka Sim'e yüklenirse çift bırakma olur). Chunk başka bir registry'ye göre derlenmişse
+// (bileşen id'si, alan indeksi ya da alan tipi uymuyorsa) reddedilir.
+// İlk yükleme betik bölgesini ayırır; spawn'lar ancak bundan sonraki flush'lardan toplanır (B2).
+pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
+	s.check_chunk(name, chunk, &s.reg)!
 	for sc in s.rt.scripts {
-		if sc.name != name && sc.chunk.code.data == chunk.code.data {
+		// Yalnız bileşen bildiren betiğin kodu boştur (data nil): iki boş chunk aynı diziyi paylaşmaz.
+		same_chunk := (chunk.code.data != unsafe { nil } && sc.chunk.code.data == chunk.code.data)
+			|| (chunk.redefined.data != unsafe { nil } && sc.chunk.redefined.data == chunk.redefined.data)
+		if sc.name != name && same_chunk {
 			return error('betik ${name}: chunk zaten ${sc.name} adıyla yüklü')
 		}
 	}
@@ -255,6 +272,15 @@ pub fn (s &Sim) scripts() []string {
 	return s.rt.scripts.map(it.name)
 }
 
+// Yüklü betik sayısı ve i. betiğin adı (yükleme sırası): scripts()'in dizi ayırmayan karşılığı (Sim'in sakladığı dize döner).
+pub fn (s &Sim) script_count() int {
+	return s.rt.scripts.len
+}
+
+pub fn (s &Sim) script_name_at(i int) string {
+	return s.rt.scripts[i].name
+}
+
 // Yüklü betiğin chunk'ı (V heap'te; Sim.free'den sonra da geçerli, unload ya da aynı adla yeniden yüklemeden sonra değil).
 // sim.reset yeni motora yeniden yüklemek için kullanır.
 pub fn (s &Sim) script_chunk(name string) ?vscript.Chunk {
@@ -268,7 +294,8 @@ pub fn (s &Sim) script_chunk(name string) ?vscript.Chunk {
 
 // tick >= since_tick olan halka kayıtları, eskiden yeniye. Kopyalar; tick dışında çağrılır.
 pub fn (s &Sim) runtime_errors(since_tick u64) []ScriptError {
-	mut out := []ScriptError{}
+	// Tam kapasite: büyüyen dizi -gc none altında her adımda bir tamponu sızdırırdı.
+	mut out := []ScriptError{cap: int(s.rt.ring_len)}
 	for i in 0 .. s.rt.ring_len {
 		r := unsafe { s.rt.ring[(s.rt.ring_head + i) % s.rt.ring_cap] }
 		if r.tick >= since_tick {

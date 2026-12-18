@@ -307,6 +307,43 @@ pub fn (s &Sim) script_component_bytes_used() u64 {
 	return s.comp_arena.used()
 }
 
+// Betik bileşenlerinin düzen değişikliğini (proposed: değişmiş alanlar ve sonda yeni bileşenler) uygular (tick dışında).
+// Kayıt açıksa kod 4. Yeni bölgeye sığma ÖNCEDEN denenir: sığmazsa kod 2 ve hiçbir şey (kuyruk dahil) değişmez.
+// Sonra bekleyen komutlar eski (comp, alan) indekslerini taşıdığından uygulanır ve tüm betik store'ları (yeniler dahil)
+// yeni bölgede kurulur. Başarıda geçmiş temizlenir. Yüklü betiklerin FieldRef tabloları burada yenilenmez; çağıran
+// onları proposed'a göre yeniden derler (Görev 3).
+pub fn (mut s Sim) migrate_components(proposed &ecs.Registry) ! {
+	if s.recorder.is_active() {
+		return error_with_code('kayıt açıkken bileşen düzeni değişemez', err_record_active)
+	}
+	if s.comp_region == unsafe { nil } {
+		return error('göç edecek betik bileşeni yok')
+	}
+	region := memory.reserve(s.cfg.script_component_bytes) or {
+		return error_with_code('betik bileşen arenası için ${s.cfg.script_component_bytes} bayt ayrılamadı', err_component_budget)
+	}
+	mut arena := memory.LinearArena.new(region, s.cfg.script_component_bytes)
+	m0 := arena.mark()
+	if !s.world.script_stores_fit(proposed, mut arena) {
+		memory.release(region)
+		return error_with_code('bileşen göçü betik arenasına sığmadı', err_component_budget)
+	}
+	arena.rewind(m0)
+	s.flush()
+	s.world.migrate_script_stores(&s.reg, proposed, mut arena) or {
+		memory.release(region)
+		return error_with_code('bileşen göçü betik arenasına sığmadı: ${err.msg()}', err_component_budget)
+	}
+	memory.release(s.comp_region)
+	s.comp_region = region
+	s.comp_arena = arena
+	// Önce klonlanır, sonra eski kayıt bırakılır: proposed &s.reg ise de güvenli.
+	nreg := proposed.clone()
+	s.reg.free()
+	s.reg = nreg
+	s.history.clear()
+}
+
 // Çalışma zamanında bileşen tanımlar ve deposunu arenadan açar (tick dışında). Aynı düzenle yeniden tanım mevcut id'yi
 // döner; farklı düzen ya da statik adla çakışma kod 3, arena/üst sınır aşımı kod 2.
 pub fn (mut s Sim) define_component(name string, fields []ecs.FieldSchema) !u16 {

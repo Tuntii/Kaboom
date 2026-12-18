@@ -44,149 +44,163 @@ const command_docs = [
 	CommandDoc{
 		method: 'entity.spawn'
 		params: '{"components"?: {"<Comp>": {"<field>": value}}}; ${value_forms}'
-		result: '{"entity": id}; id değerleri yalnız mevcut dünya için geçerlidir; scene.load/sim.reset sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir'
+		result: '{"entity": id}; id değerleri yalnız mevcut dünya için geçerlidir; scene.load/sim.reset sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; Editör karşılığı: Hiyerarşi → Ekle'
 	},
 	CommandDoc{
 		method: 'entity.despawn'
 		params: '{"entity": id}'
-		result: '{}'
+		result: '{}; Editör karşılığı: Hiyerarşi → Sil (Delete)'
 	},
 	CommandDoc{
 		method: 'component.add'
 		params: '{"entity": id, "component": "<Comp>", "values"?: {"<field>": value}}; ${value_forms}'
-		result: '{}'
+		result: '{}; Editör karşılığı: Inspector → Bileşen ekle'
 	},
 	CommandDoc{
 		method: 'component.remove'
 		params: '{"entity": id, "component": "<Comp>"}'
-		result: '{}'
+		result: '{}; Editör karşılığı: Inspector → bileşen başlığı, çöp kutusu'
 	},
 	CommandDoc{
 		method: 'component.set'
 		params: '{"entity": id, "component": "<Comp>", "field": "<field>", "value": value}; ${value_forms}'
-		result: '{}'
+		result: '{}; Editör karşılığı: Inspector → alanlar; sahne gizmosu'
 	},
 	CommandDoc{
 		method: 'entity.get'
 		params: '{"entity": id}'
-		result: '{"entity": id, "index": n, "generation": n, "components": {"<Comp>": {"<field>": value}}}; ${value_forms}; sonlu olmayan f32 değerler metin olarak döner'
+		result: '{"entity": id, "index": n, "generation": n, "components": {"<Comp>": {"<field>": value}}}; ${value_forms}; sonlu olmayan f32 değerler metin olarak döner; Editör karşılığı: Inspector'
 	},
 	CommandDoc{
 		method: 'query.entities'
 		params: '{"with": ["<Comp>", ...], "limit"?: n}'
-		result: '{"entities": [id, ...], "count": n}; index artan sırada; count limit oncesi toplam'
+		result: '{"entities": [id, ...], "count": n}; index artan sırada; count limit oncesi toplam; Editör karşılığı: Hiyerarşi'
 	},
 	CommandDoc{
 		method: 'schema.components'
 		params: 'none'
-		result: '{"components": [{"id", "name", "script": bool, "fields": [{"name", "type": "f32"|"i32"|"bool"|"entity"|"symbol", "unit", "min", "max", "desc", "readonly"}]}]}; script true olan bileşenler component.define ile tanımlanmıştır; bool, entity ve symbol alanlarında min ve max null'
+		result: '{"components": [{"id", "name", "script": bool, "fields": [{"name", "type": "f32"|"i32"|"bool"|"entity"|"symbol", "unit", "min", "max", "desc", "readonly"}]}]}; script true olan bileşenler component.define ile tanımlanmıştır; bool, entity ve symbol alanlarında min ve max null; Editör karşılığı: Inspector → bileşen şeması'
 	},
 	CommandDoc{
 		method: 'schema.commands'
 		params: 'none'
-		result: '{"commands": [{"method", "params", "result"}]}'
+		result: '{"commands": [{"method", "params", "result"}]}; Editör karşılığı: Protokol → Komut başvurusu'
 	},
 	CommandDoc{
 		method: 'sim.step'
 		params: '{"n": 1..1000000}'
-		result: '{"tick": n}'
+		result: '{"tick": n}; Editör karşılığı: Araç çubuğu → Adım (F10)'
 	},
 	CommandDoc{
 		method: 'sim.reset'
 		params: 'none'
-		result: '{}; dünyayı, kuyruğu, kaydı ve geçmişi sıfırlar; yüklü betikler aynı yükleme sırasıyla korunur (script_id değişmez), çalışma zamanı hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, sıfırlamadan sonra eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; aktif kayıt varken 1008; betik bileşeni varken yeni dünya kurulamazsa (bileşen depoları script_component_bytes sınırını aşarsa) 1015'
+		result: '{}; dünyayı, kuyruğu, kaydı ve geçmişi sıfırlar; yüklü betikler aynı yükleme sırasıyla korunur (script_id değişmez), çalışma zamanı hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, sıfırlamadan sonra eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; aktif kayıt varken 1008; betik bileşeni varken yeni dünya kurulamazsa (bileşen depoları script_component_bytes sınırını aşarsa) 1015; Editör karşılığı: Protokol → Dünyayı sıfırla (onay şeridiyle)'
 	},
 	CommandDoc{
 		method: 'component.define'
 		params: '{"name": string, "fields": [{"name": string, "type": "f32"|"i32"|"bool"|"entity"|"symbol", "min"?: number, "max"?: number, "unit"?: string, "desc"?: string, "readonly"?: bool}]}'
-		result: '{"id": n}; 1..16 alan; min ve max yalnız f32 ve i32 alanda (verilmeyen uç tipin tam aralığıdır); bilinmeyen anahtar, bilinmeyen tip ve geçersiz ad -32602; aynı düzenle yeniden tanım hiçbir şey yapmaz ve mevcut id döner; bileşenler asla silinmez (sim.reset ve scene.load tanımları korur); aktif kayıt varken 1008; bileşen arenası ya da 64 bileşen sınırı dolduysa 1015 component_budget; farklı düzenle yeniden tanım ya da statik bileşen adı 1016 component_conflict. Değerler JSON\'da: f32 sayı (yazarken sonlu; entity.get ve .vscene "inf", "-inf", "nan" metni), i32 aralıktaki tamsayı, bool true/false, entity tamsayı id (0..2^48-1) ya da null, symbol 0..4294967295 tamsayı'
+		result: '{"id": n}; 1..16 alan; min ve max yalnız f32 ve i32 alanda (verilmeyen uç tipin tam aralığıdır); bilinmeyen anahtar, bilinmeyen tip ve geçersiz ad -32602; aynı düzenle yeniden tanım hiçbir şey yapmaz ve mevcut id döner; bileşenler asla silinmez (sim.reset ve scene.load tanımları korur); aktif kayıt varken 1008; bileşen arenası ya da 64 bileşen sınırı dolduysa 1015 component_budget; farklı düzenle yeniden tanım ya da statik bileşen adı 1016 component_conflict. Değerler JSON\'da: f32 sayı (yazarken sonlu; entity.get ve .vscene "inf", "-inf", "nan" metni), i32 aralıktaki tamsayı, bool true/false, entity tamsayı id (0..2^48-1) ya da null, symbol 0..4294967295 tamsayı; Editör karşılığı: Betikler paneli → @component betiği yükle (ayrı form yok)'
 	},
 	CommandDoc{
 		method: 'sim.state_hash'
 		params: 'none'
-		result: '{"tick": n, "hash": "0x<16 hex>"}'
+		result: '{"tick": n, "hash": "0x<16 hex>"}; Editör karşılığı: Protokol → Durum hash\'i'
 	},
 	CommandDoc{
 		method: 'sim.physics_stats'
 		params: 'none'
-		result: '{"contacts", "dropped_contacts", "dynamic", "static_circles", "walls", "dropped_statics", "dropped_events" (on_collision olay tamponuna sığmayan temaslar), "dropped_spawn_events", "dropped_runtime_errors", "cell_size"}; son sim.step tick için sayaçlar (dropped_spawn_events ve dropped_runtime_errors birikimlidir)'
+		result: '{"contacts", "dropped_contacts", "dynamic", "static_circles", "walls", "dropped_statics", "dropped_events" (on_collision olay tamponuna sığmayan temaslar), "dropped_spawn_events", "dropped_runtime_errors", "cell_size"}; son sim.step tick için sayaçlar (dropped_spawn_events ve dropped_runtime_errors birikimlidir); Editör karşılığı: Protokol → Fizik istatistikleri'
 	},
 	CommandDoc{
 		method: 'sim.pause'
 		params: 'none'
-		result: '{"paused": true}; ilerleme durur, sim.step çalışmaya devam eder'
+		result: '{"paused": true}; ilerleme durur, sim.step çalışmaya devam eder; Editör karşılığı: Araç çubuğu → Duraklat (F5)'
 	},
 	CommandDoc{
 		method: 'sim.resume'
 		params: 'none'
-		result: '{"paused": false}'
+		result: '{"paused": false}; Editör karşılığı: Araç çubuğu → Oynat (F5)'
 	},
 	CommandDoc{
 		method: 'capture.screenshot'
 		params: '{"path": string}'
-		result: '{"path", "width", "height"}; yalnız pencereli çalışmada (vcore run); headless modda 1013; ${root_rule}'
+		result: '{"path", "width", "height"}; pencereli çalışmada (vcore run ve vcore editor; editörde menüden istenirse önceki kare yazılır); headless modda 1013; ${root_rule}; Editör karşılığı: Protokol → Ekran görüntüsü…'
 	},
 	CommandDoc{
 		method: 'history.undo'
 		params: 'none'
-		result: '{"applied": bool, "commands": n, "failed": n, "remap": [{"old": id, "new": id}]}; uygulanmadıysa applied false ve "reason": "empty" (boş yığın, hata değil) ya da "editor_group_open" (açık editör grubu içinde reddedilir); yalnız reddedilince neden alanı döner. Açık editör grubu iptali (D1) yalnız editör yazımlarını geri alır; ajan istekleri kendi geri alma adımlarıdır. Aynı alanı iki kaynak değiştirdiyse iptal editörün başlangıç değerini yazar, ajanın adımı yığında kalır; geri alma sırası grupların kapanma sırasını izler, bu yüzden aynı alanda ajan adımının geri alınması editörün ara değerini yazabilir'
+		result: '{"applied": bool, "commands": n, "failed": n, "remap": [{"old": id, "new": id}]}; uygulanmadıysa applied false ve "reason": "empty" (boş yığın, hata değil) ya da "editor_group_open" (açık editör grubu içinde reddedilir); yalnız reddedilince neden alanı döner. Açık editör grubu iptali (D1) yalnız editör yazımlarını geri alır; ajan istekleri kendi geri alma adımlarıdır. Aynı alanı iki kaynak değiştirdiyse iptal editörün başlangıç değerini yazar, ajanın adımı yığında kalır; geri alma sırası grupların kapanma sırasını izler, bu yüzden aynı alanda ajan adımının geri alınması editörün ara değerini yazabilir; Editör karşılığı: Araç çubuğu → Geri al (Ctrl+Z)'
 	},
 	CommandDoc{
 		method: 'history.redo'
 		params: 'none'
-		result: '{"applied": bool, "commands": n, "failed": n, "remap": [{"old": id, "new": id}]}; uygulanmadıysa applied false ve "reason": "empty" (boş yığın, hata değil) ya da "editor_group_open" (açık editör grubu içinde reddedilir); yalnız reddedilince neden alanı döner'
+		result: '{"applied": bool, "commands": n, "failed": n, "remap": [{"old": id, "new": id}]}; uygulanmadıysa applied false ve "reason": "empty" (boş yığın, hata değil) ya da "editor_group_open" (açık editör grubu içinde reddedilir); yalnız reddedilince neden alanı döner; Editör karşılığı: Araç çubuğu → Yinele (Ctrl+Y)'
 	},
 	CommandDoc{
 		method: 'record.start'
 		params: 'none'
-		result: '{}; her dünyada çalışır: o anki dünyanın birebir görüntüsü ve tick kayda yazılır; aktif kayıt varken scene.load ve sim.reset reddedilir'
+		result: '{}; her dünyada çalışır: o anki dünyanın birebir görüntüsü ve tick kayda yazılır; aktif kayıt varken scene.load ve sim.reset reddedilir; Editör karşılığı: Protokol → Kaydı başlat'
 	},
 	CommandDoc{
 		method: 'record.stop'
 		params: '{"path": string}'
-		result: '{"path", "commands", "end_tick", "hash"}; ${root_rule}'
+		result: '{"path", "commands", "end_tick", "hash"}; ${root_rule}; Editör karşılığı: Protokol → Kaydı durdur…'
 	},
 	CommandDoc{
 		method: 'replay.run'
 		params: '{"path": string}'
-		result: '{"end_tick", "hash"}; kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010); kayıttaki bileşen sayısı bu sunucununkinden farklıysa da 1010 ("recording has N components, this server has M"): kayıt, o anki bileşen tanımlarının aynı sırayla var olmasını ister (önce tanımlayın ya da betiği/sahneyi yükleyin, ya da taze sunucu kullanın); ${root_rule}'
+		result: '{"end_tick", "hash"}; bileşen düzenini değiştiren bir script.reload/script.load göçünden ÖNCE alınmış kayıt artık yeniden oynatılamayabilir (kayıttaki alan sayıları ve boyutları geçerli düzenle uyuşmazsa 1010); kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010); kayıttaki bileşen sayısı bu sunucununkinden farklıysa da 1010 ("recording has N components, this server has M"): kayıt, o anki bileşen tanımlarının aynı sırayla var olmasını ister (önce tanımlayın ya da betiği/sahneyi yükleyin, ya da taze sunucu kullanın); ${root_rule}; Editör karşılığı: Protokol → Kaydı oynat…'
 	},
 	CommandDoc{
 		method: 'scene.save'
 		params: '{"path": string}'
-		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; betik bileşeni varsa sürüm 2 ve "components" şeması yazılır; entity alanları dosyada varlık sırasıdır (entities dizisindeki 0 tabanlı konum), canlı olmayan ya da null başvuru null yazılır; hata io_error (1010) ve eski dosya yerinde kalır; başka betik bileşenleri olan bir sunucuya yeniden kaydetmek anlamca gidiş-dönüş güvenlidir ama bayt bayt aynı değildir; ${root_rule}'
+		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; betik bileşeni varsa sürüm 2 ve "components" şeması yazılır; entity alanları dosyada varlık sırasıdır (entities dizisindeki 0 tabanlı konum), canlı olmayan ya da null başvuru null yazılır; hata io_error (1010) ve eski dosya yerinde kalır; başka betik bileşenleri olan bir sunucuya yeniden kaydetmek anlamca gidiş-dönüş güvenlidir ama bayt bayt aynı değildir; ${root_rule}; Editör karşılığı: Araç çubuğu → Kaydet (Ctrl+S)'
 	},
 	CommandDoc{
 		method: 'scene.load'
 		params: '{"path": string}'
-		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; dosyadaki entity alanları varlık sırasıdır (entities dizisindeki 0 tabanlı konum) ya da null; sürüm 2 dosyası betik bileşenlerini kendisi tanımlar (aynı ad aynı düzenle yeniden tanım no-op, farklı düzen ya da statik ad 1016, 64 bileşen sınırı ya da bileşen arenası 1015); hatalar: -32602 (biçim, tip aralığı, varlık sırası aralık dışı; bildirilen min/max yüklemede uygulanmaz, betiğin yazdığı değer olduğu gibi yüklenir; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error, 1014 path_outside_root; yol kuralı: ${root_rule}; kök verilmişken 1024 bayt sınırı mutlak yola uygulanır; doğrulama hataları dünyayı değiştirmez'
+		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; dosyadaki entity alanları varlık sırasıdır (entities dizisindeki 0 tabanlı konum) ya da null; sürüm 2 dosyası betik bileşenlerini kendisi tanımlar (aynı ad aynı düzenle yeniden tanım no-op, farklı düzen ya da statik ad 1016, 64 bileşen sınırı ya da bileşen arenası 1015); hatalar: -32602 (biçim, tip aralığı, varlık sırası aralık dışı; bildirilen min/max yüklemede uygulanmaz, betiğin yazdığı değer olduğu gibi yüklenir; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error, 1014 path_outside_root; yol kuralı: ${root_rule}; kök verilmişken 1024 bayt sınırı mutlak yola uygulanır; doğrulama hataları dünyayı değiştirmez; Editör karşılığı: Araç çubuğu → Aç'
 	},
 		CommandDoc{
 			method: 'script.load'
 			params: '{"name": string, "source": string | "path": string}'
-			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}]}; derleme hatasında ok false ve önceki sürüm (varsa) yüklü kalır; aynı ad yerinde değişir ve script_id korunur (yükleme sırası indeksi); path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, kök verilmişken mutlak yola uygulanır; okunamazsa io_error 1010); yol kuralı: ${root_rule}; yükleme tick dışında olur; betikteki yeni @component tanımları handler\'lardan önce tanımlanır, aynı düzenli blok no-op\'tur, çakışma ok false ve E_COMPONENT_CONFLICT derleme hatası olarak döner (hiçbir şey yüklenmez); RPC hataları: 1008 (kayıt aktif ve betik yeni bileşen tanımlıyor), 1015 (bileşen bütçesi). Editör karşılığı (Betik paneli) M6c\'de gelir'
+			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}], "migrated": ["<Comp>", ...]}; aynı ad yüklüyse script.reload ile aynı atomik yoldan yerinde değişir ve script_id korunur (yükleme sırası indeksi); derleme hatasında ok false, hiçbir şey değişmez ve önceki sürüm (varsa) yüklü kalır; path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, kök verilmişken mutlak yola uygulanır; okunamazsa io_error 1010); yol kuralı: ${root_rule}; yükleme tick dışında olur; betikteki yeni @component tanımları handler\'lardan önce tanımlanır, aynı düzenli blok no-op\'tur; aynı adla yüklü betiğin yeniden yüklenmesinde betik bileşeninin düzenini değiştiren blok göçtür (migrated: düzeni değişen bileşen adları; yeni ad ya da başka betik farklı düzen bildirirse E_COMPONENT_CONFLICT): önce kuyruk uygulanır, alanlar ad+tip eşleşmesiyle korunur, yeni alanlar varsayılanını (sıfır / null) alır, yeni bileşenler aynı bölgede kurulur ve sığmazsa 1015 ile hiçbir şey değişmez, geçmiş temizlenir, varlık kimlikleri ve tick korunur; diğer yüklü betikler kayıtlı kaynaklarından yeniden derlenir ve biri derlenemezse ok false ve hata, o betiğin file değeriyle döner (hiçbir şey değişmez); çekirdek bileşen adı ve aynı dosyada çelişen bildirim E_COMPONENT_CONFLICT, bir bileşenin alanı aynı dosyada bildirimden önce kullanılıyorsa E_REDEFINE_AFTER_USE; component.define ve sürüm 2 scene.load farklı düzeni yine 1016 ile reddeder; bileşenler asla silinmez; RPC hataları: 1008 (kayıt aktif ve betik bileşen tanımlıyor ya da düzenini değiştiriyor; yalnız kod değişen yükleme kayıtta serbesttir), 1017 busy (düzen göçü gerekiyor ve editör düzenlemesi sürüyor: editör düzenlemesi sürüyor), 1015 (bileşen bütçesi; göçte eski dünya korunur). Editör karşılığı: Betikler paneli → yükle'
+		},
+		CommandDoc{
+			method: 'script.reload'
+			params: '{"name": string}'
+			result: 'script.load ile aynı sonuç ({"ok", "script_id", "errors", "migrated"}); betiğin yüklendiği yolu yeniden okur ve script.load {path} ile aynı atomik yoldan geçirir (kod değişikliği hash\'i değiştirmez; düzen değişikliği göçtür ve sim.state_hash değişebilir); source ile yüklenen betikte -32602 ("kaynakla yüklendi; script.load ile yeniden gönder"), yüklü olmayan ad -32602, okunamayan yol io_error 1010; kayıt aktifken düzen değişikliği ya da yeni bileşen tanımı 1008 (yalnız kod değişikliği serbest); düzen göçü sürerken açık editör düzenlemesi varsa 1017; ok false iken hiçbir şey değişmez. Editör karşılığı: Betikler paneli → yeniden yükle (ve dosya izleyicisi)'
 		},
 		CommandDoc{
 			method: 'script.unload'
 			params: '{"name": string}'
-			result: '{}; yüklü olmayan ad -32602'
+			result: '{}; yüklü olmayan ad -32602; Editör karşılığı: Betikler paneli → kaldır'
 		},
 		CommandDoc{
 			method: 'script.list'
 			params: 'none'
-			result: '{"scripts": [{"script_id": n, "name", "handlers": ["on_tick", ...], "source_hash": "0x<16 hex>"}]}; yükleme sırasıyla; source_hash kaynağın 64 bit FNV-1a değeridir'
+			result: '{"scripts": [{"script_id": n, "name", "handlers": ["on_tick", ...], "source_hash": "0x<16 hex>", "path": string | null, "compile_errors": [{"file", "line", "col", "len", "code", "message", "hint"}], "missing": bool}]}; yükleme sırasıyla; source_hash kaynağın 64 bit FNV-1a değeridir; path yalnız dosyadan yüklenen betikte vardır (source ile yüklenende null, script.reload yapılamaz); compile_errors son başarısız yeniden yüklemenin derleme hatalarıdır, başarılı yüklemeden sonra []; missing (bool): izlenen dosya yok; yüklü sürüm çalışmaya devam eder; Editör karşılığı: Betikler paneli → liste'
 		},
 		CommandDoc{
 			method: 'script.errors'
 			params: '{"since_tick"?: n}'
-			result: '{"errors": [{"tick", "script", "kind": "error"|"info", "line", "col", "entity", "code"?, "message", "value"?}], "dropped": n}; kind error kayıtlarında code (E_FUEL gibi), log kayıtlarında (info) value (sayı, bool, null ya da varlık id) bulunur; sonlu olmayan f64 değerler "inf", "-inf" ve "nan" metni olarak döner (null yalnız nil değeridir); eskiden yeniye'
+			result: '{"errors": [{"tick", "script", "kind": "error"|"info", "line", "col", "entity", "code"?, "message", "value"?}], "dropped": n}; kind error kayıtlarında code (E_FUEL gibi), log kayıtlarında (info) value (sayı, bool, null ya da varlık id) bulunur; sonlu olmayan f64 değerler "inf", "-inf" ve "nan" metni olarak döner (null yalnız nil değeridir); eskiden yeniye; Editör karşılığı: Betikler paneli → çalışma hataları'
 		},
 		CommandDoc{
 			method: 'schema.script'
 			params: 'none'
-			result: '{"events", "statements", "expressions", "types", "builtins": [{"id", "name", "arity", "args", "ret", "desc"}], "error_codes": [{"code", "template", "desc"}], "opcodes": [{"name", "value", "format", "meaning"}]}; docs/vscript.md ile aynı tablolardan (vscript/reference.v)'
+			result: '{"events", "statements", "expressions", "types", "builtins": [{"id", "name", "arity", "args", "ret", "desc"}], "error_codes": [{"code", "template", "desc"}], "opcodes": [{"name", "value", "format", "meaning"}]}; docs/vscript.md ile aynı tablolardan (vscript/reference.v); Editör karşılığı: Betikler paneli → hata açıklamaları'
 		},
 ]
+
+// Protokolün metot adları (command_docs sırasıyla); editör eşlik tablosu ve testler bunu kullanır.
+pub fn command_names() []string {
+	mut out := []string{cap: command_docs.len}
+	for d in command_docs {
+		out << d.method
+	}
+	return out
+}
 
 fn (mut s Server) entity_spawn(p Val) !Val {
 	comps := object_param(p, 'components')!

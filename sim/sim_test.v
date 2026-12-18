@@ -256,3 +256,113 @@ fn test_new_sim_rebuilds_script_stores() {
 	_ = b.define_component('Other', health_fields())!
 	assert a.reg.count() == b.reg.count() - 1
 }
+
+fn mig_cfg() Config {
+	return Config{
+		capacity:        16
+		queue_capacity:  64
+		record_capacity: 64
+	}
+}
+
+fn mig_setup(mut s Sim) (u16, ecs.EntityID) {
+	id := s.define_component('Health', [ecs.default_field('hp', .f32_), ecs.default_field('armor', .i32_)]) or { panic(err) }
+	e := s.world.spawn() or { panic('spawn none') }
+	assert s.world.add_component(e, id) == .ok
+	assert s.world.set_field(e, id, 0, u64(math.f32_bits(f32(4.0)))) == .ok
+	return id, e
+}
+
+fn test_metadata_only_redefine_keeps_hash() {
+	mut s, region := open_sim(mig_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	id, e := mig_setup(mut s)
+	h := s.state_hash()
+	mut nreg := s.reg.clone()
+	mut f := ecs.default_field('hp', .f32_)
+	f.unit = 'hp'
+	nreg.redefine(id, [f, ecs.default_field('armor', .i32_)])!
+	s.migrate_components(&nreg)!
+	nreg.free()
+	assert s.state_hash() == h
+	assert s.reg.component(id)?.fields[0].unit == 'hp'
+	assert read_f32(&s, e, id, 0) == 4.0
+}
+
+fn test_migrate_refused_while_recording() {
+	mut s, region := open_sim(mig_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	id, _ := mig_setup(mut s)
+	s.start_recording()
+	h := s.state_hash()
+	mut nreg := s.reg.clone()
+	nreg.redefine(id, [ecs.default_field('hp', .f32_)])!
+	defer { nreg.free() }
+	s.migrate_components(&nreg) or {
+		assert err.code() == err_record_active
+		assert s.state_hash() == h
+		assert s.reg.component(id)?.fields.len == 2
+		assert s.world.store(id).field_count() == 2
+		return
+	}
+	assert false
+}
+
+fn test_migrate_budget_keeps_world() {
+	cfg := Config{
+		capacity:               1000
+		queue_capacity:         64
+		record_capacity:        64
+		script_component_bytes: 64 * 1024
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	id, e := mig_setup(mut s)
+	h := s.state_hash()
+	used := s.script_component_bytes_used()
+	// 16 f32 alan: ~64 KiB'a sığmaz (1000 × 4 × 16 + dizinler).
+	mut big := []ecs.FieldSchema{}
+	for i in 0 .. 16 {
+		big << ecs.default_field('f${i}', .f32_)
+	}
+	mut nreg := s.reg.clone()
+	nreg.redefine(id, big)!
+	defer { nreg.free() }
+	s.migrate_components(&nreg) or {
+		assert err.code() == err_component_budget
+		assert s.state_hash() == h
+		assert s.reg.component(id)?.fields.len == 2
+		assert s.script_component_bytes_used() == used
+		assert read_f32(&s, e, id, 0) == 4.0
+		return
+	}
+	assert false
+}
+
+fn test_migrate_changes_layout_and_clears_history() {
+	mut s, region := open_sim(mig_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	id, e := mig_setup(mut s)
+	s.push(cmd.Command{ kind: .set_field, source: .agent, comp: id, field: 0, entity: e, value: u64(math.f32_bits(f32(5.0))) })
+	mut nreg := s.reg.clone()
+	nreg.redefine(id, [ecs.default_field('hp', .f32_), ecs.default_field('shield', .f32_)])!
+	s.migrate_components(&nreg)!
+	nreg.free()
+	// Bekleyen komut göçten önce uygulanmıştı, geçmiş temiz.
+	assert read_f32(&s, e, id, 0) == 5.0
+	assert s.history.undo_len() == 0
+	assert s.world.store(id).field_count() == 2
+	assert s.reg.component(id)?.fields[1].name == 'shield'
+}

@@ -34,6 +34,8 @@ mut:
 	sv         SceneState
 	hier       Hierarchy
 	ins        Inspector
+	sp         ScriptPanel
+	pm         ProtoMenu
 	path       ui.TextBuf
 	started    bool
 	timed      bool
@@ -201,6 +203,7 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 	}
 	e.measure(c.input().time_ms)
 	e.now_ms = c.input().time_ms
+	e.sp_frame(mut srv)
 	// Araç çubuğu (geri al/yinele, dosya alanı) gövdeden önce: geri alma seçimi, ölü seçim düşmeden remap eder.
 	e.toolbar(mut c, mut srv)
 	e.file_shortcuts(mut c, mut srv)
@@ -212,22 +215,26 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 	// Sahne görünümü: önceki karenin sahne dikdörtgeni (düzen bir kare geriden; ilk karede sıfır, işlem yok).
 	scene := c.prev_rect(c.id('scene')) or { ui.Rect{} }
 	e.scene_view(mut c, mut srv, scene)
+	// Başvuru kaplaması sahne görünümünden sonra: gizmo ve seçim çerçevesinin üstünde çizilir ve isabeti alır.
+	e.reference_overlay(mut c)
 	// Kısayollar alanlar çizildikten sonra: klavye bir alandaysa (ui.Context.shortcut) atlanır.
-	if c.shortcut(.f5) {
+	// Başvuru kaplaması açıkken bu kısayollar arkadaki dünyaya işlemez (sahne girdisiyle aynı kural).
+	free_keys := !e.pm.ref_open
+	if free_keys && c.shortcut(.f5) {
 		if srv.paused() {
 			e.send_plain(mut srv, 'sim.resume')
 		} else {
 			e.send_plain(mut srv, 'sim.pause')
 		}
 	}
-	if c.shortcut(.f6) {
+	if free_keys && c.shortcut(.f6) {
 		e.send_plain(mut srv, 'sim.pause')
 	}
-	if c.shortcut(.f10) {
+	if free_keys && c.shortcut(.f10) {
 		e.step(mut srv)
 	}
 	// F: seçiliyi kadrajlar; seçim yoksa hepsini.
-	if e.sv.fields_ok && scene.w > 0 && scene.h > 0 && c.shortcut(.f) {
+	if free_keys && e.sv.fields_ok && scene.w > 0 && scene.h > 0 && c.shortcut(.f) {
 		if !e.frame_selected(srv.world(), scene) {
 			e.frame_all(srv.world(), scene)
 		}
@@ -276,6 +283,7 @@ fn (mut e Editor) toolbar(mut c ui.Context, mut srv protocol.Server) {
 	if c.icon_button_ex('Yinele', .redo, false, can_hist && redo_n > 0) {
 		e.history_step(mut srv, false)
 	}
+	e.protocol_menu(mut c, mut srv)
 	c.spacer()
 	e.file_bar(mut c, mut srv)
 	c.toolbar_end()
@@ -346,6 +354,7 @@ fn (mut e Editor) body(mut c ui.Context, mut srv protocol.Server) {
 	c.tooltip('Kameranın ortasında yeni varlık')
 	c.close()
 	e.hier_list(mut c, mut srv)
+	e.script_panel(mut c, mut srv)
 	c.close()
 	c.splitter('split_l', mut &e.left_w, 160, 420, true)
 

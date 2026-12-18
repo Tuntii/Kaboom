@@ -120,3 +120,27 @@ pub fn replace_file(tmp string, dst string) ! {
 		return error('dosya yerine taşınamadı')
 	}
 }
+
+fn C.GetFileAttributesExW(name &u16, level int, info voidptr) bool
+
+// Dosyanın son yazım zamanı (FILETIME, 100 ns) ve boyutu: değişiklik algılamak için; içerik okunmaz.
+pub struct FileStamp {
+pub:
+	write u64
+	size  u64
+}
+
+// Dosya yoksa, dizinse ya da sorgulanamazsa none. WIN32_FILE_ATTRIBUTE_DATA (36 bayt) u32 dizisi olarak okunur:
+// [0] öznitelik, [5] [6] son yazım (düşük, yüksek), [7] [8] boyut (yüksek, düşük). Geniş yol yığındadır, bırakılacak bir şey yok.
+pub fn file_stamp(path string) ?FileStamp {
+	mut wpath := [1024]u16{}
+	wide_path(path, mut wpath) or { return none }
+	mut d := [9]u32{}
+	if !C.GetFileAttributesExW(&wpath[0], 0, &d[0]) || d[0] & 0x10 != 0 {
+		return none
+	}
+	return FileStamp{
+		write: (u64(d[6]) << 32) | u64(d[5])
+		size:  (u64(d[7]) << 32) | u64(d[8])
+	}
+}

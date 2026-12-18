@@ -147,3 +147,35 @@ fn test_editor_screenshot_by_frames_with_open_stdin() {
 	assert p.code == 0, out
 	assert os.exists(shot_path), 'PNG yazılmalı'
 }
+
+// G3: capture.screenshot editör modunda 1013 yerine ok döner ve editörün görünümünü (sahne + arayüz) yazar.
+fn test_editor_capture_screenshot_request_ok() {
+	tmp := os.join_path(os.temp_dir(), 'vcore_m6c6_cap_${os.getpid()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp) or {}
+	}
+	exe := os.join_path(tmp, 'vcore.exe')
+	build := os.execute('"${@VEXE}" -gc none -subsystem console -o "${exe}" "${@VMODROOT}/cmd_main"')
+	assert build.exit_code == 0, build.output
+
+	cap_path := os.join_path(tmp, 'cap.png').replace('\\', '/')
+	// Yakalama isteği son satır: önceki kareler çizilmeden de çalışabilir (boş liste), ama ok dönmelidir.
+	input := os.join_path(tmp, 'in.jsonl')
+	os.write_file(input, [
+		'{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":0,"y":0},"Sprite":{"size":2,"r":1,"g":0,"b":0}}}}',
+		'{"jsonrpc":"2.0","id":2,"method":"capture.screenshot","params":{"path":"${cap_path}"}}',
+	].join('\n') + '\n') or { panic(err) }
+	shot_path := os.join_path(tmp, 'editor.png')
+	run := os.execute('"${exe}" editor --hidden --width 640 --height 400 --scale 1 --frames 5 --screenshot-after-eof --screenshot "${shot_path}" < "${input}"')
+	if run.exit_code == 3 && run.output.contains('GL yok') {
+		eprintln('atlandi: GL yok: ${run.output.trim_space()}')
+		return
+	}
+	assert run.exit_code == 0, run.output
+	assert !run.output.contains('1013'), run.output
+	assert run.output.contains('"width":640') && run.output.contains('"height":400'), run.output
+	png := os.read_bytes(cap_path) or { panic('cap.png okunamadi: ${err}') }
+	w, h, _ := image.decode_png_stored(png) or { panic('PNG cozulemedi: ${err}') }
+	assert w == 640 && h == 400, 'PNG boyutu ${w}x${h}'
+}

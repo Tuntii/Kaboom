@@ -779,3 +779,104 @@ fn test_err_component_conflict() {
 	dup := comp('@component A { x f32 }\n@component A { x i32 }')
 	assert dup.errors.len == 1 && dup.errors[0].code == .e_component_conflict && dup.errors[0].line == 2
 }
+
+// ---- M6c Görev 2: yeniden tanım kipi ----
+
+fn redef_reg() ecs.Registry {
+	mut reg := ecs.core_registry() or { panic(err) }
+	reg.define('Health', [ecs.default_field('hp', .f32_)]) or { panic(err) }
+	return reg
+}
+
+const redef_src = '@component Health { hp f32 shield f32 }\n@event on_tick(e) with Health { e.Health.shield = e.Health.hp }'
+
+fn test_redefine_mode_accepts_layout_change() {
+	reg := redef_reg()
+	id := reg.find('Health') or { panic('yok') }
+	res := compile_with('t', redef_src, &reg, CompileOpts{ redefine: true })
+	assert res.errors.len == 0, '${res.errors}'
+	ch := res.chunk or { panic('chunk yok') }
+	assert ch.components.len == 0
+	assert ch.redefined.len == 1
+	assert ch.redefined[0].id == id && ch.redefined[0].name == 'Health' && ch.redefined[0].script
+	assert ch.redefined[0].fields.len == 2
+	// shield yeni düzende 1. alan
+	assert ch.fields.any(it.comp == id && it.field == 1)
+	assert ch.handlers[0].with == [id]
+}
+
+fn test_redefine_mode_metadata_only_change() {
+	reg := redef_reg()
+	res := compile_with('t', "@component Health { hp f32 @[unit: 'hp'] }", &reg, CompileOpts{ redefine: true })
+	assert res.errors.len == 0, '${res.errors}'
+	assert (res.chunk or { panic('') }).redefined.len == 1
+}
+
+fn test_redefine_mode_same_layout_is_noop() {
+	reg := redef_reg()
+	res := compile_with('t', '@component Health { hp f32 }', &reg, CompileOpts{ redefine: true })
+	assert res.errors.len == 0, '${res.errors}'
+	ch := res.chunk or { panic('') }
+	assert ch.redefined.len == 0 && ch.components.len == 0
+}
+
+fn test_redefine_mode_static_name_conflicts() {
+	reg := redef_reg()
+	res := compile_with('t', '@component Transform { x f32 }', &reg, CompileOpts{ redefine: true })
+	assert res.errors.len == 1 && res.errors[0].code == .e_component_conflict
+}
+
+fn test_default_mode_still_conflicts() {
+	reg := redef_reg()
+	res := compile('t', '@component Health { hp f32 shield f32 }', &reg)
+	assert res.errors.len == 1 && res.errors[0].code == .e_component_conflict
+}
+
+fn test_redefine_after_use_error() {
+	reg := redef_reg()
+	src := '@event on_tick(e) with Health { e.Health.hp = 1 }\n@component Health { hp f32 shield f32 }'
+	res := compile_with('t', src, &reg, CompileOpts{ redefine: true })
+	assert res.errors.len == 1, '${res.errors}'
+	e := res.errors[0]
+	assert e.code == .e_redefine_after_use && e.line == 2 && e.col == 12 && e.len == 6
+	assert e.message == msg_redefine_after_use
+	// kullanım yoksa sıra önemsiz: blok sonda da olsa betik başka bileşene dokunmuyorsa hata yok
+	ok := compile_with('t', '@event on_tick(e) with Transform { e.Transform.x = 1 }\n@component Health { hp f32 shield f32 }', &reg, CompileOpts{ redefine: true })
+	assert ok.errors.len == 0, '${ok.errors}'
+}
+
+fn test_redefine_duplicate_in_file() {
+	reg := redef_reg()
+	res := compile_with('t', '@component Health { hp f32 shield f32 }\n@component Health { hp i32 }', &reg, CompileOpts{ redefine: true })
+	assert res.errors.len == 1 && res.errors[0].code == .e_component_conflict && res.errors[0].line == 2
+}
+
+fn redef_err(src string) []CompileError {
+	reg := redef_reg()
+	return compile_with('t', src, &reg, CompileOpts{ redefine: true }).errors
+}
+
+const redef_blk = '@component Health { hp f32 shield f32 }'
+
+fn test_redefine_after_use_variants() {
+	// yalnız with
+	assert redef_err('@event on_tick(e) with Health { }\n' + redef_blk)[0].code == .e_redefine_after_use
+	// yalnız yerleşik (has / add)
+	assert redef_err('@event on_tick(e) { x := has(e, Health) }\n' + redef_blk)[0].code == .e_redefine_after_use
+	assert redef_err('@event on_tick(e) { add(e, Health) }\n' + redef_blk)[0].code == .e_redefine_after_use
+	// ilk olmayan handler
+	e := redef_err('@event on_tick(e) { }\n@event on_tick(e) with Health { }\n' + redef_blk)
+	assert e.len == 1 && e[0].code == .e_redefine_after_use && e[0].line == 3
+}
+
+fn test_redefine_same_file_noop_then_different() {
+	e := redef_err('@component Health { hp f32 }\n' + redef_blk)
+	assert e.len == 1 && e[0].code == .e_component_conflict && e[0].line == 2
+	// aynı düzen iki kez: hata yok
+	assert redef_err('@component Health { hp f32 }\n@component Health { hp f32 }').len == 0
+}
+
+fn test_redefine_readonly_enforced() {
+	e := redef_err('@component Health { hp f32 @[readonly] }\n@event on_tick(e) with Health { e.Health.hp = 1 }')
+	assert e.len == 1 && e[0].code == .e_readonly
+}

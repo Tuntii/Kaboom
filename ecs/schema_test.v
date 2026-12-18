@@ -238,3 +238,26 @@ fn test_unknown_attr_key_fails_fast() {
 	}
 	assert false
 }
+
+fn test_redefine_replaces_fields() {
+	mut r := core_registry()!
+	id := r.define('Health', [default_field('hp', .f32_), default_field('armor', .i32_)])!
+	r.redefine(id, [default_field('hp', .f32_), default_field('shield', .f32_)])!
+	c := r.component(id)?
+	assert c.id == id && c.name == 'Health' && c.script
+	assert c.fields.len == 2 && c.fields[1].name == 'shield'
+	// Statik bileşen değiştirilemez.
+	if _ := r.redefine(transform_id, [default_field('x', .f32_)]) {
+		assert false
+	}
+	// Geçersiz alan adı şemayı değiştirmez.
+	if _ := r.redefine(id, [default_field('1bad', .f32_)]) {
+		assert false
+	}
+	c2 := r.component(id)?
+	assert c2.fields.len == 2 && c2.fields[1].name == 'shield'
+	// Bilinmeyen id.
+	if _ := r.redefine(60, [default_field('x', .f32_)]) {
+		assert false
+	}
+}

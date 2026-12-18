@@ -55,9 +55,9 @@ pub fn ShowcaseState.new() ShowcaseState {
 const hier_names = ['#0', '#1', '#2', '#3', '#4', '#5', '#6', '#7', '#8', '#9', '#10', '#11']
 const hier_badges = ['T S', 'T B S', 'T S', 'T S', 'T B S', 'T S', 'T S', 'T B S', 'T S', 'T S', 'T B S', 'T S']
 const showcase_icons = [Icon.play, .pause, .step, .undo, .redo, .plus, .trash, .save, .folder, .chevron_right,
-	.chevron_down, .move, .eye, .warning, .close, .check]
+	.chevron_down, .move, .eye, .warning, .close, .check, .refresh]
 const icon_labels = ['Oynat', 'Duraklat', 'Adım', 'Geri al', 'Yinele', 'Ekle', 'Sil', 'Kaydet', 'Klasör', 'Sağ ok',
-	'Aşağı ok', 'Taşı', 'Göz', 'Uyarı', 'Kapat', 'Onay']
+	'Aşağı ok', 'Taşı', 'Göz', 'Uyarı', 'Kapat', 'Onay', 'Yenile']
 const role_names = ['caption', 'label', 'body', 'body_strong', 'title', 'heading', 'mono']
 const showcase_roles = [TextRole.caption, .label, .body, .body_strong, .title, .heading, .mono]
 const token_names = ['surface_0', 'surface_1', 'surface_2', 'surface_hover', 'border', 'border_strong', 'text_primary',
