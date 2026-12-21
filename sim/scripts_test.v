@@ -595,3 +595,147 @@ fn test_load_script_rejects_shared_chunk() {
 	assert s.script_chunk('a') or { panic('yok') }.lines.data == ch.lines.data
 	assert s.unload_script('a')
 }
+
+// ---- Arena Görev 1: Input bileşeni ve key() ----
+
+fn load_in(mut s Sim, name string, src string) {
+	res := vscript.compile(name, src, s.registry())
+	ch := res.chunk or { panic('derleme hatasi: ${res.errors}') }
+	s.load_script(name, ch) or { panic(err) }
+}
+
+fn add_input_entity(mut s Sim, input_id u16) ecs.EntityID {
+	e := s.world.spawn() or { panic('spawn none') }
+	assert s.world.add_component(e, input_id) == .ok
+	return e
+}
+
+fn test_key_reads_lowest_index_input_entity() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	iid := s.ensure_input() or { panic(err) }
+	low := add_input_entity(mut s, iid)
+	high := add_input_entity(mut s, iid)
+	spr := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(spr, ecs.sprite_id)
+	s.world.set_field(high, iid, 0, 1)
+	load_in(mut s, 'k', "@event on_tick(e) with Sprite {\n\tif key('left') {\n\t\te.Sprite.r = 1\n\t}\n}\n")
+	s.step()
+	s.step()
+	assert read_f32(&s, spr, ecs.sprite_id, 1) == 0
+	assert s.input_mask() == 0
+	s.world.set_field(low, iid, 0, 1)
+	s.step()
+	s.step()
+	assert read_f32(&s, spr, ecs.sprite_id, 1) == 1
+	assert s.input_mask() == 1
+	assert error_count(&s) == 0
+}
+
+fn test_key_false_without_input_entity() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	_ = s.ensure_input() or { panic(err) }
+	spr := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(spr, ecs.sprite_id)
+	load_in(mut s, 'k', "@event on_tick(e) with Sprite {\n\tif key('up') {\n\t\te.Sprite.r = 1\n\t}\n}\n")
+	s.step()
+	s.step()
+	assert read_f32(&s, spr, ecs.sprite_id, 1) == 0
+	assert error_count(&s) == 0
+}
+
+fn test_key_false_after_input_entity_despawned() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	iid := s.ensure_input() or { panic(err) }
+	inp := add_input_entity(mut s, iid)
+	s.world.set_field(inp, iid, 2, 1) // up
+	spr := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(spr, ecs.sprite_id)
+	load_in(mut s, 'k', "@event on_tick(e) with Sprite {\n\te.Sprite.g = 0\n\tif key('up') {\n\t\te.Sprite.g = 1\n\t}\n}\n")
+	s.step()
+	s.step()
+	assert read_f32(&s, spr, ecs.sprite_id, 2) == 1
+	assert s.world.despawn(inp)
+	s.step()
+	s.step()
+	assert read_f32(&s, spr, ecs.sprite_id, 2) == 0
+	assert s.input_mask() == 0
+	assert error_count(&s) == 0
+}
+
+fn test_ensure_input_idempotent_and_conflict() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	a := s.ensure_input() or { panic(err) }
+	b := s.ensure_input() or { panic(err) }
+	assert a == b
+	assert a == 6
+	// Aynı düzenli bildirim no-op.
+	same := '@component Input {\n\tleft bool\n\tright bool\n\tup bool\n\tdown bool\n\taction bool\n\trestart bool\n}\n'
+	res := vscript.compile('same', same, s.registry())
+	assert res.errors.len == 0, '${res.errors}'
+	ch := res.chunk or { panic('chunk yok') }
+	assert ch.components.len == 0
+	assert ch.redefined.len == 0
+	s.load_script('same', ch) or { panic(err) }
+	// Farklı düzen çakışmadır; yeniden yükleme kipinde bile Input değişmez.
+	for redefine in [false, true] {
+		bad := vscript.compile_with('bad', '@component Input {\n\tleft f32\n}\n', s.registry(), vscript.CompileOpts{
+			redefine: redefine
+		})
+		assert bad.errors.len == 1
+		assert bad.errors[0].code == .e_component_conflict
+	}
+}
+
+fn test_input_survives_script_reload_and_unload() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	iid := s.ensure_input() or { panic(err) }
+	inp := add_input_entity(mut s, iid)
+	s.world.set_field(inp, iid, 3, 1) // down
+	n0 := s.registry().count()
+	src := "@event on_tick(e) with Sprite {\n\tif key('down') {\n\t\te.Sprite.r = 1\n\t}\n}\n"
+	load_in(mut s, 'k', src)
+	load_in(mut s, 'k', src.replace('= 1', '= 0.5'))
+	assert s.unload_script('k')
+	assert s.registry().count() == n0
+	assert (s.registry().find(ecs.input_name) or { 0xFFFF }) == iid
+	assert s.world.has(inp, iid)
+	assert (s.world.get_field(inp, iid, 3) or { 0 }) == 1
+	assert (s.ensure_input() or { 0xFFFF }) == iid
+	// Başka bir betik bileşeni göçü Input değerlerini ve kimliğini korur.
+	_ = s.define_component('Foo', [ecs.default_field('a', .f32_)]) or { panic(err) }
+	mut proposed := s.registry().clone()
+	proposed.redefine(proposed.find('Foo') or { panic('Foo yok') }, [
+		ecs.default_field('a', .f32_),
+		ecs.default_field('b', .f32_),
+	]) or { panic(err) }
+	s.migrate_components(&proposed) or { panic(err) }
+	proposed.free()
+	assert (s.registry().find(ecs.input_name) or { 0xFFFF }) == iid
+	assert (s.world.get_field(inp, iid, 3) or { 0 }) == 1
+}
+
+fn test_core_registry_unchanged() {
+	reg := ecs.core_registry() or { panic(err) }
+	assert reg.count() == 6
+	assert reg.find(ecs.input_name) == none
+}

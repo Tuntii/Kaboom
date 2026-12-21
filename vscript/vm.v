@@ -39,6 +39,8 @@ mut:
 	log_cap u32
 	fault   ecs.EntityID // builtin hatasında ilgili varlık
 pub mut:
+	// Tuş maskesi (bit i = input_keys[i]); Sim betik aşamasının başında yazar.
+	input_mask  u8
 	dt          f64
 	tick        u64
 	log_len     u32
@@ -249,6 +251,7 @@ const b_add = 9
 const b_remove = 10
 const b_has = 11
 const b_log = 12
+const b_key = 13
 
 // R[a] = builtin[id](R[a+1 ..= a+argc]). Hata varsa kodu döner; yoksa none.
 fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQueue, line u32) ?ErrCode {
@@ -356,6 +359,14 @@ fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQ
 			}
 			unsafe {
 				regs[a] = val_nil
+			}
+		}
+		b_key {
+			if argc != 1 || tag(x) != .i32_ {
+				return .e_type
+			}
+			unsafe {
+				regs[a] = val_bool((vm.input_mask >> u8(as_i32(x) & 7)) & 1 == 1)
 			}
 		}
 		b_log {

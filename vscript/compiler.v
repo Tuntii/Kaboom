@@ -9,6 +9,7 @@ pub:
 	name     string
 	arity    int
 	comp_arg bool // 2. argüman bileşen adı: i32 bileşen id sabitine derlenir
+	key_arg  bool // 1. argüman tek tırnaklı tuş adı: i32 input_keys indeksi sabitine derlenir
 }
 
 pub const builtins = [
@@ -67,7 +68,15 @@ pub const builtins = [
 		name:  'log'
 		arity: 1
 	},
+	Builtin{
+		name:    'key'
+		arity:   1
+		key_arg: true
+	},
 ]
+
+// key() tuş adları; bit i (Vm.input_mask) ve Input bileşeninin i. alanı input_keys[i]'dir (ecs.input_fields ile aynı sıra).
+pub const input_keys = ['left', 'right', 'up', 'down', 'action', 'restart']
 
 const event_names = ['on_tick', 'on_spawn', 'on_collision']
 const max_regs = 256

@@ -719,6 +719,11 @@ fn (mut s Server) define_component(name string, fields []ecs.FieldSchema) !u16 {
 	return id
 }
 
+// Sim.ensure_input'u sarar: kayıt açıkken tanımsız Input eklenemez (define_component'in kuralı).
+pub fn (mut s Server) ensure_input() !u16 {
+	return s.define_component(ecs.input_name, ecs.input_fields())
+}
+
 fn (mut s Server) sim_pause() Val {
 	s.is_paused = true
 	return kv('paused', bool_val(true))

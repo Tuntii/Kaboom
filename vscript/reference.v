@@ -132,6 +132,12 @@ pub const builtin_docs = [
 		ret:  'nil'
 		desc: 'Değeri (ve satırı) VM log tamponuna yazar; ajan için. Tampon doluysa kayıt atılır ve sayılır, hata değildir. Handler çalışma zamanı hatasıyla biterse alan yazmaları geri alınır ama o ana kadar yazılan log kayıtları kalır (tanı için en çok gerektiği an budur).'
 	},
+	BuiltinDoc{
+		name: 'key'
+		args: ['tuş adı']
+		ret:  'bool'
+		desc: 'Girdi varlığının (`Input` taşıyan canlı varlıklardan en küçük indeksli) ilgili alanı; tick başı durumdan, betik aşaması başında kurulan maskeden okunur. Girdi varlığı yoksa `false`. Argüman tek tırnaklı tuş adı literali olmalıdır: `\'left\' \'right\' \'up\' \'down\' \'action\' \'restart\'`; derleme zamanında çözülür (bilinmeyen ad E_UNKNOWN_KEY, literal olmayan E_TYPE). `Input` bileşeni, `key` kullanan betik yüklenirken yoksa tanımlanır.'
+	},
 ]
 
 pub const error_docs = [
@@ -205,16 +211,20 @@ pub const error_docs = [
 	},
 	ErrDoc{
 		code:     .e_component_conflict
-		desc:     '`@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı, bileşen çekirdek bileşenlerden biri ya da aynı dosyada ad iki farklı düzenle tanımlanmış. Çekirdek bileşen hiç değişmez. Betik bileşeninin düzeni yalnız sıcak yeniden yüklemede (`script.reload`, aynı betiğin `script.load`u) değişir; başka bir betik eski düzeni bildiriyorsa yeniden yükleme bu hatayla reddedilir. Bileşenler silinmez. Düzeni eşleyin ya da yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz.'
+		desc:     '`@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı, bileşen çekirdek bileşenlerden biri ya da aynı dosyada ad iki farklı düzenle tanımlanmış. Çekirdek bileşen ve `Input` hiç değişmez. Betik bileşeninin düzeni yalnız sıcak yeniden yüklemede (`script.reload`, aynı betiğin `script.load`u) değişir; başka bir betik eski düzeni bildiriyorsa yeniden yükleme bu hatayla reddedilir. Bileşenler silinmez. Düzeni eşleyin ya da yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz.'
 	},
 	ErrDoc{
 		code:     .e_redefine_after_use
 		desc:     'Yeniden yükleme sırasında bir betik bileşeni yeniden tanımlanıyor ama aynı dosyada `@component` bloğundan önce `e.Ad.alan` ya da `with Ad` ile kullanıldı. Kullanımlar eski düzene göre çözülürdü; bloğu kullanımlardan önceye taşıyın.'
 	},
 	ErrDoc{
+		code:     .e_unknown_key
+		desc:     '`key()` argümanı `left right up down action restart` adlarından biri değil; en yakın ad `hint` olarak önerilir.'
+	},
+	ErrDoc{
 		code:     .e_type
 		template: msg_rt_type
-		desc:     'Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı).'
+		desc:     'Derleme zamanında `key()` argümanı tek tırnaklı string literal değilse. Çalışma zamanı: sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı).'
 	},
 	ErrDoc{
 		code:     .e_div_zero
@@ -404,7 +414,7 @@ fn builtin_doc(name string) ?BuiltinDoc {
 
 fn err_doc_line(d ErrDoc) string {
 	mut ts := compile_msgs.filter(it.code == d.code).map('`${it.tmpl}`')
-	if ts.len == 0 {
+	if d.template != '' {
 		ts << '`${d.template}`'
 	}
 	return '| `${d.code.name()}` | ${ts.join('<br>')} | ${d.desc} |\n'

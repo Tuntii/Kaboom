@@ -461,7 +461,8 @@ fn (mut c Compiler) component_decl() {
 		if old.script && ecs.same_layout(old, cand) {
 			return
 		}
-		if !old.script || !c.redefine {
+		// Input çekirdek değil ama düzeni sabittir: key() alan sırasına dayanır, yeniden yükleme de değiştiremez.
+		if !old.script || !c.redefine || cname == ecs.input_name {
 			c.add_err(nt, .e_component_conflict, fill1(msg_component_conflict, 'ad', cname), '')
 		} else if id in c.used {
 			c.add_err(nt, .e_redefine_after_use, msg_redefine_after_use, '')

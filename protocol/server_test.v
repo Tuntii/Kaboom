@@ -2413,3 +2413,51 @@ fn test_poll_blocked_script_retried_after_other_fixed() {
 	assert s.layout_generation() == 1
 	assert s.poll_scripts(1_750_000_000) == 0
 }
+
+// ---- Arena Görev 1: Input ve key() ----
+
+const key_script = "@event on_tick(e) with Body, Input {\n if key('left') {\n  e.Body.vx = 1\n } else {\n  e.Body.vx = -1\n }\n}\n"
+
+fn test_script_with_key_defines_input_and_ensure_is_idempotent() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	assert s.registry().find('Input') == none
+	// Input tanımsızken key() kullanan betik derlenmeden önce Input tanımlanır.
+	r := script_load_call(mut s, 'k', "@event on_tick(e) with Body {\n if key('up') {\n  e.Body.vy = 1\n }\n}\n")
+	assert at(r, 'ok').as_bool(), print(r)
+	id := s.registry().find('Input') or { panic('Input tanımlanmadı') }
+	assert id == 6
+	assert (s.ensure_input() or { panic(err) }) == id
+	assert (s.ensure_input() or { panic(err) }) == id
+	// Düzen farklıysa betik reddedilir.
+	bad := script_load_call(mut s, 'bad', '@component Input {\n left f32\n}\n')
+	assert !at(bad, 'ok').as_bool()
+	// Betik kaldırılınca Input yerinde kalır.
+	_ = rpc(mut s, 'script.unload', '{"name":"k"}')
+	assert (s.registry().find('Input') or { 0xFFFF }) == id
+}
+
+fn test_key_input_is_deterministic_in_replay() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	path := os.join_path(os.temp_dir(), 'vcore_replay_input_${os.getpid()}.vrec').replace('\\', '/')
+	defer {
+		os.rm(path) or {}
+	}
+	assert at(script_load_call(mut s, 'k', key_script), 'ok').as_bool()
+	_ = rpc(mut s, 'entity.spawn', '{"components":{"Transform":{"x":0},"Body":{},"Input":{}}}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
+	for i in 0 .. 12 {
+		v := if i % 3 == 1 { 'true' } else { 'false' }
+		_ = rpc(mut s, 'component.set', '{"entity":0,"component":"Input","field":"left","value":${v}}')
+		_ = rpc(mut s, 'sim.step', '{"n":10}')
+	}
+	_ = rpc(mut s, 'record.stop', '{"path":"${path}"}')
+	live := rl_hash(mut s)
+	replay := result_of(rpc(mut s, 'replay.run', '{"path":"${path}"}'))
+	assert str_of(pick(replay, 'hash')) == live
+}

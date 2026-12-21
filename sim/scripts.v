@@ -53,6 +53,7 @@ mut:
 	ring_head  u32 // en eski kayıt
 	ring_len   u32
 	dropped    u64
+	input_mask u8 // son betik aşamasının tuş maskesi (bit i = vscript.input_keys[i])
 }
 
 fn scratch_cap(c Config) u32 {
@@ -414,6 +415,8 @@ fn (mut s Sim) call(si int, h &vscript.Handler) {
 // Betik aşaması (spec §7 adım 4): yükleme sırasıyla betikler, betik içinde dosya sırasıyla handler'lar.
 // Okumalar tick başı durumu görür; yazmalar kuyruğa gider (sonraki tick'in bariyeri).
 fn (mut s Sim) run_scripts(nsp u32, nev u32) {
+	s.rt.input_mask = s.build_input_mask()
+	s.rt.vm.input_mask = s.rt.input_mask
 	s.rt.vm.dt = f64(dt)
 	s.rt.vm.tick = s.current_tick
 	alloc := s.world.entities()
@@ -474,4 +477,49 @@ fn (mut s Sim) run_scripts(nsp u32, nev u32) {
 			}
 		}
 	}
+}
+
+// Girdi bileşenini tanımlar (yoksa) ve kimliğini döner; aynı düzenle tanımlıysa o kimliği, farklıysa err_component_conflict verir.
+// Input çekirdek değildir (kimlikler kaymasın): betik bileşeni olarak dünyaya eklenir. Betik yeniden yükleme/kaldırma ve
+// göç bileşenleri silmez, derleyici de Input düzenini yeniden tanımlamaz; bu yüzden id ve değerler yerinde kalır. Tick dışında.
+pub fn (mut s Sim) ensure_input() !u16 {
+	return s.define_component(ecs.input_name, ecs.input_fields())
+}
+
+// Son betik aşamasında key() için kullanılan maske (bit i = vscript.input_keys[i]); testler içindir.
+pub fn (s &Sim) input_mask() u8 {
+	return s.rt.input_mask
+}
+
+// Girdi varlığı = Input taşıyan canlı varlıklardan en küçük indeksli; tuş alanları tick başı durumdan okunur.
+// Tahsis yapmaz; Input tanımsızsa ya da düzeni beklenenden farklıysa 0.
+fn (s &Sim) build_input_mask() u8 {
+	id := s.reg.find(ecs.input_name) or { return 0 }
+	if id >= s.world.store_count() {
+		return 0
+	}
+	st := s.world.store(id)
+	n := u16(vscript.input_keys.len)
+	if st.field_count() < n {
+		return 0
+	}
+	mut best_row := u32(0)
+	mut best_idx := u32(0xFFFFFFFF)
+	for row in 0 .. st.len() {
+		ix := st.index_at(row)
+		if ix < best_idx {
+			best_idx = ix
+			best_row = row
+		}
+	}
+	if best_idx == 0xFFFFFFFF {
+		return 0
+	}
+	mut m := u8(0)
+	for i in u16(0) .. n {
+		if st.get_raw(best_row, i) != 0 {
+			m |= u8(1) << i
+		}
+	}
+	return m
 }

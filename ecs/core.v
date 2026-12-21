@@ -57,6 +57,21 @@ pub mut:
 	hy f32 @[unit: 'm'; min: '0']
 }
 
+// Girdi bileşeni çekirdek değildir (kimlikler kaymasın): betik bileşenleri gibi Sim.define_component ile tanımlanır.
+// Düzen derleyicinin `@component Input { left bool ... }` bildiriminden çıkan şemayla aynıdır (same_layout).
+pub const input_name = 'Input'
+
+pub fn input_fields() []FieldSchema {
+	mut out := []FieldSchema{cap: 6}
+	for n in ['left', 'right', 'up', 'down', 'action', 'restart'] {
+		out << FieldSchema{
+			name: n
+			typ:  .bool_
+		}
+	}
+	return out
+}
+
 pub fn core_registry() !Registry {
 	mut r := Registry{}
 	_ = r.register[Transform]()!

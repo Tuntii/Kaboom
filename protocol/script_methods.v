@@ -405,6 +405,10 @@ fn abort_reload(mut chunk vscript.Chunk, mut proposed ecs.Registry, pend []Pendi
 // betiğin kendisi yerinde yüklenir (script_id korunur). file hata konumudur; from_path ise meta'ya path olarak da yazılır.
 fn (mut s Server) reload_script(name string, src string, file string, from_path bool, stamp winfile.FileStamp) !Val {
 	loaded := s.script_slot(name) >= 0
+	// key() kullanan betik derlenmeden önce Input tanımlanır (agent ve editör yolu da): aksi halde girdi varlığı kurulamazdı.
+	if src.contains('key(') && s.reg().find(ecs.input_name) == none {
+		s.ensure_input()!
+	}
 	opt_chunk, cerrs := compile_parts(name, src, s.reg(), loaded)
 	mut chunk := opt_chunk or {
 		s.store_compile_errors(name, cerrs)

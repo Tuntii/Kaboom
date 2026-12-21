@@ -271,7 +271,28 @@ fn (mut c Compiler) call(nt Token) int {
 	mut argc := 0
 	if c.cur.kind != .rparen {
 		for {
-			if id >= 0 && builtins[id].comp_arg && argc == 1 {
+			if id >= 0 && builtins[id].key_arg && argc == 0 {
+				kt := c.cur
+				if kt.kind == .string_lit {
+					// Kaynak dilimi (kopya yok); kapanış tırnağı lexer'da denetlenmiştir.
+					kname := c.lex.src[kt.start + 1..kt.start + kt.len - 1]
+					c.advance()
+					kidx := input_keys.index(kname)
+					if kidx < 0 {
+						mut nr := Near{
+							name: kname
+						}
+						for k in input_keys {
+							nr.offer(k)
+						}
+						c.add_err(kt, .e_unknown_key, fill1(msg_unknown_key, 'ad', kname), nr.result())
+					}
+					c.load_const(val_i32(i32(if kidx < 0 { 0 } else { kidx })), kt)
+				} else {
+					c.to_next(c.expr(0), nt)
+					c.add_err(kt, .e_type, msg_key_literal, '')
+				}
+			} else if id >= 0 && builtins[id].comp_arg && argc == 1 {
 				ct := c.cur
 				if !c.expect(.ident, 'bileşen adı') {
 					return base

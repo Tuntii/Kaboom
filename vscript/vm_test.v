@@ -192,8 +192,21 @@ fn test_builtin_ids_match_names() {
 	assert builtins[b_dt].name == 'dt' && builtins[b_tick].name == 'tick'
 	assert builtins[b_despawn].name == 'despawn' && builtins[b_add].name == 'add'
 	assert builtins[b_remove].name == 'remove' && builtins[b_has].name == 'has'
-	assert builtins[b_log].name == 'log'
+	assert builtins[b_log].name == 'log' && builtins[b_key].name == 'key'
 }
+
+fn test_key_reads_mask_bits() {
+	mut en := new_env()
+	defer { en.close() }
+	en.vm.input_mask = 0b100101 // left, up, restart
+	for i, k in input_keys {
+		want := (en.vm.input_mask >> u8(i)) & 1 == 1
+		assert as_bool(en.one("key('${k}')")) == want, k
+	}
+	en.vm.input_mask = 0
+	assert !as_bool(en.one("key('left')"))
+}
+
 
 // Elle derlenmiş chunk: i32 işlenenler dil yüzeyinden gelmez.
 fn mk_chunk(code []u32, consts []Value) Chunk {

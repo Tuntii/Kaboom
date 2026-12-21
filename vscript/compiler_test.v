@@ -1,4 +1,4 @@
-module vscript
+﻿module vscript
 
 import os
 import ecs
@@ -88,7 +88,7 @@ fn test_field_table() {
 fn test_builtin_ids_stable() {
 	names := builtins.map(it.name)
 	assert names == ['abs', 'min', 'max', 'clamp', 'floor', 'sqrt', 'dt', 'tick', 'despawn', 'add',
-		'remove', 'has', 'log']
+		'remove', 'has', 'log', 'key']
 }
 
 fn test_err_syntax() {
@@ -879,4 +879,32 @@ fn test_redefine_same_file_noop_then_different() {
 fn test_redefine_readonly_enforced() {
 	e := redef_err('@component Health { hp f32 @[readonly] }\n@event on_tick(e) with Health { e.Health.hp = 1 }')
 	assert e.len == 1 && e[0].code == .e_readonly
+}
+
+// ---- Arena Görev 1: key() ----
+
+fn test_unknown_key_is_compile_error() {
+	e := first_err(h("if key('jump') {\n log(1)\n}"))
+	assert e.code == .e_unknown_key
+	assert e.message == "bilinmeyen tuş 'jump'; geçerliler: left, right, up, down, action, restart", e.message
+	assert e.hint == 'up'
+	e2 := first_err(h("if key('actoin') {\n log(1)\n}"))
+	assert e2.code == .e_unknown_key
+	assert e2.hint == 'action'
+	// Literal olmayan argüman.
+	e3 := first_err(h('x := 1\nif key(x) {\n log(1)\n}'))
+	assert e3.code == .e_type
+	assert comp(h("if key('left') && !key('restart') {\n log(1)\n}")).errors.len == 0
+}
+
+fn test_key_compiles_to_index_const() {
+	res := comp(h("log(key('action'))"))
+	assert res.errors.len == 0
+	ch := res.chunk or { panic('chunk yok') }
+	assert ch.consts.any(it == val_i32(4))
+}
+
+fn test_string_literal_elsewhere_still_syntax_error() {
+	assert first_err(h("x := 'left'")).code == .e_syntax
+	assert first_err(h("log('left')")).code == .e_syntax
 }

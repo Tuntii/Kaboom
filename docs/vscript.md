@@ -83,6 +83,22 @@ Betik kendi bileşenini tanımlayabilir; `script.load` bileşeni, handler yükle
 - `min` ve `max` yalnız protokol yazmalarında (`component.set`, `entity.spawn`, `component.add`) uygulanır; betik yazmaları sınırlanmaz. `scene.load` da bunları düzenleme kısıtı sayar: tipine uyan aralık dışı değer (sonlu olmayan `f32` dahil) yüklenir, böylece betiğin yazdığı kaydedilen sahne yeniden açılır.
 - Tek tırnaklı stringte kaçış yoktur: `'` ve satır sonu yazılamaz.
 
+## Girdi (`key`)
+
+`key('left')` girdi varlığının ilgili tuş alanını okur ve `bool` döner.
+
+```v
+@event on_tick(e) with Body {
+    if key('left') {
+        e.Body.vx = -5
+    }
+}
+```
+
+- Tuşlar: `left right up down action restart`. Argüman tek tırnaklı string literal olmalıdır ve derleme zamanında çözülür. Bilinmeyen ad E_UNKNOWN_KEY (en yakın ad `hint` olarak), literal olmayan argüman (`key(x)`) E_TYPE verir. Tek tırnaklı string bu yerleşiğin argümanında ve `@component` öznitelik listesinde geçerlidir; başka yerde E_SYNTAX.
+- `Input` çekirdek bileşen değildir (çekirdek kimlikleri kaymaz); betik bileşenleri gibi dinamik tanımlanır, düzeni `left right up down action restart` (hepsi `bool`, varsayılan `false`). `key` kullanan bir betik `script.load` ile yüklenirken `Input` yoksa tanımlanır; `@component Input { ... }` aynı düzenle no-op, farklı düzenle E_COMPONENT_CONFLICT'tir (yeniden yüklemede de). Betik yeniden yüklense ya da kaldırılsa da `Input` ve değerleri kalır.
+- Girdi varlığı, `Input` taşıyan canlı varlıklardan en küçük indeksli olandır; yoksa bütün tuşlar `false`. Tuş durumu betik aşamasının başında bir kez, tick başı durumdan okunur; aynı tick'te yazılan `Input` değeri sonraki tick'te görünür. Tuşlar `component.set` ile yazıldığı için kayda girer ve tekrar oynatılır.
+
 ## Hot-reload
 
 Betiği dosyada düzenleyip çalışan simülasyona yeniden yükleyebilirsiniz; sahne kapanmaz.
@@ -103,7 +119,7 @@ Betiği dosyada düzenleyip çalışan simülasyona yeniden yükleyebilirsiniz; 
 
 ## M6a kısıtları
 
-- String literal yoktur. Çift tırnaklı string yoktur, `"` bir sözcük hatasıdır; tek tırnaklı string yalnız `@component` öznitelik listesinde geçer.
+- String literal yoktur. Çift tırnaklı string yoktur, `"` bir sözcük hatasıdır; tek tırnaklı string yalnız `@component` öznitelik listesinde ve `key(...)` argümanında geçer.
 - Betikler varlık oluşturamaz (`spawn` yoktur). Varlık oluşturma motor tarafındadır.
 - Sayı literalleri f64'tür. Bileşen alanı okunurken tipine göre kutulanır, yazılırken alan tipine dönüştürülür. Dönüşemeyen değer (ör. `f32` alana `bool`) çalışma zamanı hatasıdır.
 
@@ -190,6 +206,7 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | 10 | `remove` | varlık, bileşen | nil | Varlıktan bileşeni çıkarır (komut). |
 | 11 | `has` | varlık, bileşen | bool | Varlığın bileşeni var mı; tick başındaki duruma göre. |
 | 12 | `log` | değer | nil | Değeri (ve satırı) VM log tamponuna yazar; ajan için. Tampon doluysa kayıt atılır ve sayılır, hata değildir. Handler çalışma zamanı hatasıyla biterse alan yazmaları geri alınır ama o ana kadar yazılan log kayıtları kalır (tanı için en çok gerektiği an budur). |
+| 13 | `key` | tuş adı | bool | Girdi varlığının (`Input` taşıyan canlı varlıklardan en küçük indeksli) ilgili alanı; tick başı durumdan, betik aşaması başında kurulan maskeden okunur. Girdi varlığı yoksa `false`. Argüman tek tırnaklı tuş adı literali olmalıdır: `'left' 'right' 'up' 'down' 'action' 'restart'`; derleme zamanında çözülür (bilinmeyen ad E_UNKNOWN_KEY, literal olmayan E_TYPE). `Input` bileşeni, `key` kullanan betik yüklenirken yoksa tanımlanır. |
 
 ### Hata kodları
 
@@ -212,9 +229,10 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `E_JUMP_TOO_FAR` | `atlama çok uzun (en çok 32768 buyruk); bloğu küçültün`<br>`döngü gövdesi çok uzun (en çok 32767 buyruk)` | Atlama ofseti 16 bit sBx'e sığmadı (ileri en çok 32768, geri en çok 32767 buyruk). |
 | `E_TOO_DEEP` | `blok iç içeliği sınırı aşıldı ({sinir})`<br>`ifade iç içeliği sınırı aşıldı ({sinir})` | İfade iç içeliği ve blok iç içeliği ayrı sayaçlarla sınırlıdır; her biri 256'yı aşamaz. |
 | `E_BAD_COMPONENT` | `bilinmeyen alan tipi '{ad}'; geçerli tipler: f32, i32, bool, entity, symbol`<br>`'{bileşen}.{alan}' alanı zaten tanımlı`<br>`'{bileşen}' bileşeni en çok 16 alan taşıyabilir`<br>`'{bileşen}' bileşeni en az bir alan içermeli`<br>`bilinmeyen öznitelik '{ad}'; geçerliler: min, max, unit, desc, readonly`<br>`aralık yalnız f32 ve i32 alanda olabilir: '{alan}'`<br>`'{alan}' alanında min, max değerinden büyük`<br>`geçersiz bileşen tanımı: {neden}` | `@component` tanımı geçersiz: bilinmeyen alan tipi, tekrarlı alan, 16'dan fazla ya da hiç alan yok, bilinmeyen öznitelik, `f32` ve `i32` dışında alanda `min`/`max`, `min > max` ya da tipin aralığı dışında sınır. Derleme hatasında hiçbir bileşen tanımlanmaz. |
-| `E_COMPONENT_CONFLICT` | `'{ad}' bileşeni zaten tanımlı ve düzeni farklı; çekirdek bileşen değişmez, betik bileşeninin düzeni yalnız betik yeniden yüklenirken değişir; düzeni eşleyin ya da yeni ad seçin` | `@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı, bileşen çekirdek bileşenlerden biri ya da aynı dosyada ad iki farklı düzenle tanımlanmış. Çekirdek bileşen hiç değişmez. Betik bileşeninin düzeni yalnız sıcak yeniden yüklemede (`script.reload`, aynı betiğin `script.load`u) değişir; başka bir betik eski düzeni bildiriyorsa yeniden yükleme bu hatayla reddedilir. Bileşenler silinmez. Düzeni eşleyin ya da yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz. |
+| `E_COMPONENT_CONFLICT` | `'{ad}' bileşeni zaten tanımlı ve düzeni farklı; çekirdek bileşen değişmez, betik bileşeninin düzeni yalnız betik yeniden yüklenirken değişir; düzeni eşleyin ya da yeni ad seçin` | `@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı, bileşen çekirdek bileşenlerden biri ya da aynı dosyada ad iki farklı düzenle tanımlanmış. Çekirdek bileşen ve `Input` hiç değişmez. Betik bileşeninin düzeni yalnız sıcak yeniden yüklemede (`script.reload`, aynı betiğin `script.load`u) değişir; başka bir betik eski düzeni bildiriyorsa yeniden yükleme bu hatayla reddedilir. Bileşenler silinmez. Düzeni eşleyin ya da yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz. |
 | `E_REDEFINE_AFTER_USE` | `bileşen yeniden tanımlanmadan önce kullanıldı; @component bloğunu kullanımlardan önceye taşı` | Yeniden yükleme sırasında bir betik bileşeni yeniden tanımlanıyor ama aynı dosyada `@component` bloğundan önce `e.Ad.alan` ya da `with Ad` ile kullanıldı. Kullanımlar eski düzene göre çözülürdü; bloğu kullanımlardan önceye taşıyın. |
-| `E_TYPE` | `işlenen tipi uygun değil` | Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı). |
+| `E_UNKNOWN_KEY` | `bilinmeyen tuş '{ad}'; geçerliler: left, right, up, down, action, restart` | `key()` argümanı `left right up down action restart` adlarından biri değil; en yakın ad `hint` olarak önerilir. |
+| `E_TYPE` | `key() argümanı tek tırnaklı tuş adı olmalı, örneğin key('left')`<br>`işlenen tipi uygun değil` | Derleme zamanında `key()` argümanı tek tırnaklı string literal değilse. Çalışma zamanı: sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı). |
 | `E_DIV_ZERO` | `sıfıra bölme` | Çalışma zamanı. Yalnız iki i32 işlenenle `/` ve `%`; f64 bölme IEEE kurallarıyla çalışır. |
 | `E_MISSING_COMPONENT` | `varlıkta bileşen yok` | Çalışma zamanı. Okunan ya da yazılan alanın bileşeni varlıkta yok. |
 | `E_DEAD_ENTITY` | `varlık canlı değil` | Çalışma zamanı. Alan erişimi ya da `despawn`, `add`, `remove` canlı olmayan varlığa yapıldı. |

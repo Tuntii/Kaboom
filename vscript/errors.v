@@ -31,6 +31,8 @@ pub enum ErrCode as u8 {
 	e_component_conflict
 	// M6c Görev 2
 	e_redefine_after_use
+	// Arena Görev 1
+	e_unknown_key
 }
 
 // Ajana giden ad: E_SYNTAX gibi.
@@ -90,6 +92,10 @@ const msg_bad_component = 'geçersiz bileşen tanımı: {neden}'
 const msg_component_conflict = "'{ad}' bileşeni zaten tanımlı ve düzeni farklı; çekirdek bileşen değişmez, betik bileşeninin düzeni yalnız betik yeniden yüklenirken değişir; düzeni eşleyin ya da yeni ad seçin"
 // E_REDEFINE_AFTER_USE
 const msg_redefine_after_use = 'bileşen yeniden tanımlanmadan önce kullanıldı; @component bloğunu kullanımlardan önceye taşı'
+// E_UNKNOWN_KEY
+const msg_unknown_key = "bilinmeyen tuş '{ad}'; geçerliler: left, right, up, down, action, restart"
+// E_TYPE (derleme zamanı)
+const msg_key_literal = "key() argümanı tek tırnaklı tuş adı olmalı, örneğin key('left')"
 // anlam hataları
 const msg_unknown_component = "bilinmeyen bileşen '{ad}'"
 const msg_unknown_field = "'{bileşen}' bileşeninde '{alan}' alanı yok"
@@ -151,6 +157,8 @@ const compile_msgs = [
 	MsgTmpl{.e_bad_component, msg_bad_component},
 	MsgTmpl{.e_component_conflict, msg_component_conflict},
 	MsgTmpl{.e_redefine_after_use, msg_redefine_after_use},
+	MsgTmpl{.e_unknown_key, msg_unknown_key},
+	MsgTmpl{.e_type, msg_key_literal},
 	MsgTmpl{.e_unknown_component, msg_unknown_component},
 	MsgTmpl{.e_unknown_field, msg_unknown_field},
 	MsgTmpl{.e_readonly, msg_readonly},
