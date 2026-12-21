@@ -207,6 +207,9 @@ fn test_key_reads_mask_bits() {
 	assert !as_bool(en.one("key('left')"))
 }
 
+fn test_input_keys_match_input_fields() {
+	assert ecs.input_fields().map(it.name) == input_keys
+}
 
 // Elle derlenmiş chunk: i32 işlenenler dil yüzeyinden gelmez.
 fn mk_chunk(code []u32, consts []Value) Chunk {

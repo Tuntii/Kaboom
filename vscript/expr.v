@@ -274,8 +274,8 @@ fn (mut c Compiler) call(nt Token) int {
 			if id >= 0 && builtins[id].key_arg && argc == 0 {
 				kt := c.cur
 				if kt.kind == .string_lit {
-					// Kaynak dilimi (kopya yok); kapanış tırnağı lexer'da denetlenmiştir.
-					kname := c.lex.src[kt.start + 1..kt.start + kt.len - 1]
+					// Kaynak dilimi (kopya yok; kaynak derleme boyunca yaşar); kapanış tırnağı lexer'da denetlenmiştir.
+					kname := c.lex.src.substr_unsafe(int(kt.start) + 1, int(kt.start + kt.len) - 1)
 					c.advance()
 					kidx := input_keys.index(kname)
 					if kidx < 0 {

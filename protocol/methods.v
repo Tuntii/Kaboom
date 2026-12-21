@@ -719,8 +719,23 @@ fn (mut s Server) define_component(name string, fields []ecs.FieldSchema) !u16 {
 	return id
 }
 
+// Kayıtlı Input bileşeni ecs.input_fields() düzeniyle birebir aynı mı (key() alan sırasına dayanır).
+fn (s &Server) input_layout_ok(id u16) bool {
+	old := s.reg().component(id) or { return false }
+	return old.script && ecs.same_layout(old, ecs.ComponentSchema{
+		name:   ecs.input_name
+		fields: ecs.input_fields()
+	})
+}
+
 // Sim.ensure_input'u sarar: kayıt açıkken tanımsız Input eklenemez (define_component'in kuralı).
 pub fn (mut s Server) ensure_input() !u16 {
+	// Zaten aynı düzenle tanımlıysa kayıt açıkken de no-op (idempotent).
+	if id := s.reg().find(ecs.input_name) {
+		if s.input_layout_ok(id) {
+			return id
+		}
+	}
 	return s.define_component(ecs.input_name, ecs.input_fields())
 }
 

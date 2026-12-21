@@ -285,3 +285,38 @@ fn test_repeated_migration_no_heap_growth() {
 	ra.free()
 	rb.free()
 }
+
+// Arena Görev 1: Input varlığı ve key() çağıran betikle tick yolu tahsissiz.
+fn test_key_step_zero_heap_allocs() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap ile calistir')
+		return
+	}
+	mut s, region := open_sim(Config{
+		capacity:        64
+		queue_capacity:  256
+		record_capacity: 4096
+		error_ring:      16
+	})
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	iid := s.ensure_input() or { panic(err) }
+	inp := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(inp, iid)
+	spr := s.world.spawn() or { panic('spawn none') }
+	s.world.add_component(spr, ecs.sprite_id)
+	res := vscript.compile('k', "@event on_tick(e) with Sprite {\n\tif key('left') && !key('up') {\n\t\te.Sprite.r = 1\n\t} else {\n\t\te.Sprite.r = 0\n\t}\n}\n", s.registry())
+	ch := res.chunk or { panic('derleme hatasi: ${res.errors}') }
+	s.load_script('k', ch) or { panic(err) }
+	s.step()
+	before := memory.heap_alloc_count()
+	for i in 0 .. 200 {
+		s.world.set_field(inp, iid, 0, u64(i % 2))
+		s.step()
+	}
+	assert memory.heap_alloc_count() == before
+	assert s.input_mask() <= 1
+	assert s.runtime_errors(0).filter(it.kind == .error).len == 0
+}

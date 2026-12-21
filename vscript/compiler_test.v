@@ -1,4 +1,4 @@
-﻿module vscript
+module vscript
 
 import os
 import ecs

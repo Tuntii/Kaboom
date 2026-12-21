@@ -406,8 +406,28 @@ fn abort_reload(mut chunk vscript.Chunk, mut proposed ecs.Registry, pend []Pendi
 fn (mut s Server) reload_script(name string, src string, file string, from_path bool, stamp winfile.FileStamp) !Val {
 	loaded := s.script_slot(name) >= 0
 	// key() kullanan betik derlenmeden önce Input tanımlanır (agent ve editör yolu da): aksi halde girdi varlığı kurulamazdı.
-	if src.contains('key(') && s.reg().find(ecs.input_name) == none {
-		s.ensure_input()!
+	if src.contains('key(') {
+		if id := s.reg().find(ecs.input_name) {
+			if !s.input_layout_ok(id) {
+				// Düzen farklı: key() yanlış alanı okurdu; betik yüklenmez.
+				cerrs := [
+					vscript.CompileError{
+						line:    1
+						col:     1
+						code:    .e_component_conflict
+						message: "'Input' bileşeni zaten tanımlı ve düzeni farklı; key() için düzen: left, right, up, down, action, restart (hepsi bool)".clone()
+						hint:    ''.clone()
+					},
+				]
+				s.store_compile_errors(name, cerrs)
+				errs := arr()
+				errs.push(compile_error_val(file, cerrs[0]))
+				free_errors(cerrs)
+				return reload_failure(errs)
+			}
+		} else {
+			s.ensure_input()!
+		}
 	}
 	opt_chunk, cerrs := compile_parts(name, src, s.reg(), loaded)
 	mut chunk := opt_chunk or {

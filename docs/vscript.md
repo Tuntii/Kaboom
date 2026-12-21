@@ -76,7 +76,7 @@ Betik kendi bileşenini tanımlayabilir; `script.load` bileşeni, handler yükle
 ```
 
 - Alan tipleri `f32 i32 bool entity symbol`; 1..16 alan, ayraç yok. Öznitelikler `@[...]` içinde virgülle ayrılır: `min`, `max` (yalnız `f32` ve `i32`; negatif olabilir), `unit`, `desc` (tek tırnaklı string), `readonly`.
-- Tek tırnaklı string yalnız öznitelik listesinde geçerlidir; başka yerde E_SYNTAX.
+- Tek tırnaklı string yalnız öznitelik listesinde ve `key(...)` argümanında geçerlidir; başka yerde E_SYNTAX.
 - Aynı ad ve aynı düzenle yeniden tanım hiçbir şey yapmaz; farklı düzen ya da çekirdek bileşen adı E_COMPONENT_CONFLICT. Bileşenler silinmez.
 - Sıcak yeniden yüklemede (aynı betiğin reload ya da load'u) betik bileşeninin düzeni değişebilir: aynı ad ve tipteki alanlar değerini korur, yeni alanlar varsayılan değer alır, kaldırılan alanlar atılır. Statik bileşen yeniden tanımlanamaz.
 - Derleme hatasında ve çakışmada hiçbir bileşen tanımlanmaz ve betik yüklenmez. İlk yüklemede ve göçsüz bir yeniden yüklemede (yeni bileşen ekleyen, düzeni değiştirmeyen) bileşen bütçesi (1015) ya da yükleme hatası listenin ortasında olursa önceki bileşenler tanımlı kalır; aynı betiği yeniden yüklemek bunlar için no-op'tur. Düzen değiştiren sıcak yeniden yüklemede (göç) 1015 hiçbir şeyi değiştirmez: eski dünya olduğu gibi kalır.
@@ -96,7 +96,7 @@ Betik kendi bileşenini tanımlayabilir; `script.load` bileşeni, handler yükle
 ```
 
 - Tuşlar: `left right up down action restart`. Argüman tek tırnaklı string literal olmalıdır ve derleme zamanında çözülür. Bilinmeyen ad E_UNKNOWN_KEY (en yakın ad `hint` olarak), literal olmayan argüman (`key(x)`) E_TYPE verir. Tek tırnaklı string bu yerleşiğin argümanında ve `@component` öznitelik listesinde geçerlidir; başka yerde E_SYNTAX.
-- `Input` çekirdek bileşen değildir (çekirdek kimlikleri kaymaz); betik bileşenleri gibi dinamik tanımlanır, düzeni `left right up down action restart` (hepsi `bool`, varsayılan `false`). `key` kullanan bir betik `script.load` ile yüklenirken `Input` yoksa tanımlanır; `@component Input { ... }` aynı düzenle no-op, farklı düzenle E_COMPONENT_CONFLICT'tir (yeniden yüklemede de). Betik yeniden yüklense ya da kaldırılsa da `Input` ve değerleri kalır.
+- `Input` çekirdek bileşen değildir (çekirdek kimlikleri kaymaz); betik bileşenleri gibi dinamik tanımlanır, düzeni `left right up down action restart` (hepsi `bool`, varsayılan `false`). `key` kullanan bir betik `script.load` ile yüklenirken `Input` yoksa tanımlanır; `@component Input { ... }` aynı düzenle no-op, farklı düzenle E_COMPONENT_CONFLICT'tir (yeniden yüklemede de). Betik yeniden yüklense ya da kaldırılsa da `Input` ve değerleri kalır; `key` kullanan betik derleme hatası verse bile, `Input` yoksa derlemeden önce tanımlandığı için tanımlı kalır (bileşenler silinmez). `Input` farklı düzenle zaten tanımlıysa `key` kullanan betik E_COMPONENT_CONFLICT ile reddedilir.
 - Girdi varlığı, `Input` taşıyan canlı varlıklardan en küçük indeksli olandır; yoksa bütün tuşlar `false`. Tuş durumu betik aşamasının başında bir kez, tick başı durumdan okunur; aynı tick'te yazılan `Input` değeri sonraki tick'te görünür. Tuşlar `component.set` ile yazıldığı için kayda girer ve tekrar oynatılır.
 
 ## Hot-reload
@@ -213,7 +213,7 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | Kod | Mesaj şablonu | Açıklama |
 |---|---|---|
 | `E_SYNTAX` | `{ne} bekleniyor, {bulunan} bulundu`<br>`ifade bekleniyor, {bulunan} bulundu`<br>`deyim sonu bekleniyor, {bulunan} bulundu`<br>`geçersiz sayı {bulunan}`<br>`bilinmeyen blok {ad}; yalnız @event ve @component var`<br>`üst düzeyde yalnız @event ve @component bloğu olabilir`<br>`betik boş: en az bir @event ya da @component bekleniyor`<br>`ifade deyim olarak kullanılamaz; atama ya da yerleşik çağrı bekleniyor` | Dilbilgisine uymayan yapı. Derleyici deyim sonuna kadar atlar; o aralıktaki ek hatalar bastırılır. |
-| `E_BAD_TOKEN` | `beklenmeyen karakter '{karakter}'`<br>`string desteklenmiyor`<br>`kapanmamış blok yorumu`<br>`ASCII olmayan karakter`<br>`geçersiz token`<br>`kapanmamış string` | Sözcük hatası. Çift tırnaklı string yok, `"` reddedilir; tek tırnaklı string yalnız `@component` öznitelik listesinde geçerlidir ve satır sonuna kadar kapanmazsa bu hata verilir. |
+| `E_BAD_TOKEN` | `beklenmeyen karakter '{karakter}'`<br>`string desteklenmiyor`<br>`kapanmamış blok yorumu`<br>`ASCII olmayan karakter`<br>`geçersiz token`<br>`kapanmamış string` | Sözcük hatası. Çift tırnaklı string yok, `"` reddedilir; tek tırnaklı string yalnız `@component` öznitelik listesinde ve `key(...)` argümanında geçerlidir; satır sonuna kadar kapanmazsa bu hata verilir. |
 | `E_UNKNOWN_COMPONENT` | `bilinmeyen bileşen '{ad}'` | Kayıtlı olmayan bileşen adı (`with` listesi ya da `e.Bileşen`). `hint` en yakın adı önerir. |
 | `E_UNKNOWN_FIELD` | `'{bileşen}' bileşeninde '{alan}' alanı yok` | Bileşen şemasında olmayan alan. `hint` en yakın adı önerir. |
 | `E_READONLY` | `'{bileşen}.{alan}' salt okunur` | Şemada salt okunur işaretli alana atama. |

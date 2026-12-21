@@ -2434,6 +2434,7 @@ fn test_script_with_key_defines_input_and_ensure_is_idempotent() {
 	// Düzen farklıysa betik reddedilir.
 	bad := script_load_call(mut s, 'bad', '@component Input {\n left f32\n}\n')
 	assert !at(bad, 'ok').as_bool()
+	assert str_of(at(items(at(bad, 'errors'))[0], 'code')) == 'E_COMPONENT_CONFLICT'
 	// Betik kaldırılınca Input yerinde kalır.
 	_ = rpc(mut s, 'script.unload', '{"name":"k"}')
 	assert (s.registry().find('Input') or { 0xFFFF }) == id
@@ -2451,13 +2452,33 @@ fn test_key_input_is_deterministic_in_replay() {
 	assert at(script_load_call(mut s, 'k', key_script), 'ok').as_bool()
 	_ = rpc(mut s, 'entity.spawn', '{"components":{"Transform":{"x":0},"Body":{},"Input":{}}}')
 	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
+	mut seen_pos := false
+	mut seen_neg := false
 	for i in 0 .. 12 {
 		v := if i % 3 == 1 { 'true' } else { 'false' }
 		_ = rpc(mut s, 'component.set', '{"entity":0,"component":"Input","field":"left","value":${v}}')
 		_ = rpc(mut s, 'sim.step', '{"n":10}')
+		vx := rl_comp(mut s, 0, 'Body', 'vx')
+		seen_pos = seen_pos || vx == 1
+		seen_neg = seen_neg || vx == -1
 	}
+	// Canlı çalışmada key() iki yöne de etki etti; yoksa eşitlik anlamsız olurdu.
+	assert seen_pos && seen_neg
 	_ = rpc(mut s, 'record.stop', '{"path":"${path}"}')
 	live := rl_hash(mut s)
 	replay := result_of(rpc(mut s, 'replay.run', '{"path":"${path}"}'))
 	assert str_of(pick(replay, 'hash')) == live
+}
+
+fn test_key_script_refused_when_input_layout_differs() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	assert at(script_load_call(mut s, 'wrong', '@component Input {\n x f32\n}\n'), 'ok').as_bool()
+	r := script_load_call(mut s, 'k', key_script)
+	assert !at(r, 'ok').as_bool()
+	assert str_of(at(items(at(r, 'errors'))[0], 'code')) == 'E_COMPONENT_CONFLICT'
+	assert (s.registry().find('Input') or { 0xFFFF }) == 6
+	assert (s.ensure_input() or { 0xFFFF }) == 0xFFFF
 }

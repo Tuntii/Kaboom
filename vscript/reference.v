@@ -147,7 +147,7 @@ pub const error_docs = [
 	},
 	ErrDoc{
 		code:     .e_bad_token
-		desc:     'Sözcük hatası. Çift tırnaklı string yok, `"` reddedilir; tek tırnaklı string yalnız `@component` öznitelik listesinde geçerlidir ve satır sonuna kadar kapanmazsa bu hata verilir.'
+		desc:     'Sözcük hatası. Çift tırnaklı string yok, `"` reddedilir; tek tırnaklı string yalnız `@component` öznitelik listesinde ve `key(...)` argümanında geçerlidir; satır sonuna kadar kapanmazsa bu hata verilir.'
 	},
 	ErrDoc{
 		code:     .e_unknown_component
