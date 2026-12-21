@@ -61,6 +61,10 @@ pub fn replay(rec cmd.Recording, reg &ecs.Registry) !ReplayResult {
 		if e.cmd.kind == .spawn && r.entity != e.cmd.entity {
 			return error('replay diverged: tick ${e.tick} entry ${i} status ok expected_entity ${e.cmd.entity} got ${r.entity}')
 		}
+		// Clone'un ürettiği id de kayıtla aynı olmalı (kayıtta value'da).
+		if e.cmd.kind == .clone && r.entity != ecs.EntityID(e.cmd.value) {
+			return error('replay diverged: tick ${e.tick} entry ${i} status ok expected_entity ${ecs.EntityID(e.cmd.value)} got ${r.entity}')
+		}
 	}
 	for s.tick() < rec.end_tick {
 		s.step()

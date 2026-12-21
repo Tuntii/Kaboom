@@ -605,3 +605,55 @@ fn test_despawn_undo_with_wide_script_component() {
 	}
 	assert seen == ecs.max_fields
 }
+
+// Editör kaynaklı clone: undo klonu siler, redo aynı bileşen değerleriyle yeni bir varlık getirir.
+fn test_clone_undo_redo_roundtrip() {
+	region, mut w, mut h := hist_env(32, 8)
+	defer {
+		memory.release(region)
+	}
+	t := w.spawn() or { panic('spawn') }
+	assert w.add_component(t, ecs.transform_id) == .ok
+	assert w.add_component(t, ecs.sprite_id) == .ok
+	assert w.set_field(t, ecs.transform_id, 0, hist_bits(3.5)) == .ok
+	assert w.set_field(t, ecs.sprite_id, 0, hist_bits(2.0)) == .ok
+	r := hist_step(mut h, mut w, Command{ kind: .clone, source: .editor, entity: t })
+	assert r.status == .ok && r.entity != t
+	n := w.alive_count()
+	// Undo: ters blok klonun despawn'ıdır.
+	g := h.pop_undo() or { panic('pop') }
+	mut inv := []Command{}
+	for c in g.block(0) {
+		inv << c
+	}
+	assert inv.len == 1 && inv[0].kind == .despawn && inv[0].entity == r.entity
+	h.set_mode(.undoing)
+	for c in inv {
+		assert hist_step(mut h, mut w, c).status == .ok
+	}
+	h.set_mode(.normal)
+	assert !w.is_alive(r.entity) && w.alive_count() == n - 1
+	// Redo: despawn'ın tersi olan geri yükleme bloğu (spawn + add + set) yeni id ile uygulanır.
+	rg := h.pop_redo() or { panic('redo pop') }
+	mut restore := []Command{}
+	for c in rg.block(0) {
+		restore << c
+	}
+	assert restore[0].kind == .spawn
+	first := apply(mut w, restore[0])
+	assert first.status == .ok
+	for i in 1 .. restore.len {
+		mut c := restore[i]
+		if c.entity == restore[0].entity {
+			c.entity = first.entity
+		}
+		assert apply(mut w, c).status == .ok
+	}
+	assert w.alive_count() == n
+	for comp in [ecs.transform_id, ecs.sprite_id] {
+		for f in u16(0) .. w.store(comp).field_count() {
+			assert w.get_field(first.entity, comp, f)? == w.get_field(t, comp, f)?
+		}
+	}
+	assert w.get_field(first.entity, ecs.transform_id, 0)? == hist_bits(3.5)
+}

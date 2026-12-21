@@ -103,6 +103,9 @@ pub fn (mut q CommandQueue) flush(mut w ecs.World, tick u64, mut rec Recorder, m
 				mut rc := c
 				if c.kind == .spawn {
 					rc.entity = r.entity
+				} else if c.kind == .clone {
+					// entity şablon kalır; yeni id value'da tutulur, replay ayrışmayı bununla yakalar.
+					rc.value = u64(r.entity)
 				}
 				rec.append(tick, rc)
 			} else if c.source == .script {

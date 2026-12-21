@@ -81,6 +81,11 @@ pub fn (mut vm Vm) clear_log() {
 	vm.log_dropped = 0
 }
 
+// Çalışma zamanı (derleme dışı) kodları: e_type..e_bad_pc aralığı ve sonradan eklenen e_capacity.
+pub fn is_runtime(code ErrCode) bool {
+	return (u8(code) >= u8(ErrCode.e_type) && u8(code) <= u8(ErrCode.e_bad_pc)) || code == .e_capacity
+}
+
 // Çalışma zamanı hata kodunun sabit mesajı; sim, apply bariyerinde reddedilen komutları buradan yazar.
 pub fn err_message(code ErrCode) string {
 	return match code {

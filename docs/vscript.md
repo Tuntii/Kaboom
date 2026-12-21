@@ -99,6 +99,13 @@ Betik kendi bileşenini tanımlayabilir; `script.load` bileşeni, handler yükle
 - `Input` çekirdek bileşen değildir (çekirdek kimlikleri kaymaz); betik bileşenleri gibi dinamik tanımlanır, düzeni `left right up down action restart` (hepsi `bool`, varsayılan `false`). `key` kullanan bir betik `script.load` ile yüklenirken `Input` yoksa tanımlanır; `@component Input { ... }` aynı düzenle no-op, farklı düzenle E_COMPONENT_CONFLICT'tir (yeniden yüklemede de). Betik yeniden yüklense ya da kaldırılsa da `Input` ve değerleri kalır; `key` kullanan betik derleme hatası verse bile, `Input` yoksa derlemeden önce tanımlandığı için tanımlı kalır (bileşenler silinmez). `Input` farklı düzenle zaten tanımlıysa `key` kullanan betik E_COMPONENT_CONFLICT ile reddedilir.
 - Girdi varlığı, `Input` taşıyan canlı varlıklardan en küçük indeksli olandır; yoksa bütün tuşlar `false`. Tuş durumu betik aşamasının başında bir kez, tick başı durumdan okunur; aynı tick'te yazılan `Input` değeri sonraki tick'te görünür. Tuşlar `component.set` ile yazıldığı için kayda girer ve tekrar oynatılır.
 
+## Çoğaltma (`clone`)
+
+- `clone(e)` bir komuttur: bir sonraki bariyerde şablonun bütün bileşenleri ve alan bitleri (`prev_*` dahil) yeni bir varlığa kopyalanır. `entity` tipli alanlar olduğu gibi kopyalanır; şablona kendini gösteren bir alan kopyada da şablonu gösterir.
+- Yeni varlık için `on_spawn` bariyerden sonraki betik aşamasında çalışır, `spawn` ile aynı kurallarla.
+- Şablon push sırasında ölüyse handler E_DEAD_ENTITY ile geri alınır. Şablon bariyere kadar ölürse ya da dünya doluysa (E_CAPACITY) komut bariyerde reddedilir: `script_rejected` artar ve hata `script.errors` tamponuna yazılır. Bu hatanın betik atfı yoktur (`script: ''`, satır 0): komut kuyruğu hangi betikten geldiğini tutmaz. Hata `script.errors` içinde görünür ama editörün Script panelinde görünmez.
+- Kayıtta komutun `entity` alanı şablondur, üretilen kimlik `value` alanındadır; replay kimlik farklıysa ayrışma bildirir.
+
 ## Hot-reload
 
 Betiği dosyada düzenleyip çalışan simülasyona yeniden yükleyebilirsiniz; sahne kapanmaz.

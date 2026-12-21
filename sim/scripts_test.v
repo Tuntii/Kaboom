@@ -806,6 +806,33 @@ fn test_clone_recorded_and_replayed() {
 	r := replay(rec, s.registry()) or { panic(err) }
 	assert r.end_tick == s.tick()
 	assert r.hash == s.state_hash()
+	// Kayıtta yeni id value'dadır, şablon entity'de; value kurcalanırsa replay ayrışmayı bildirir.
+	assert rec.entries.filter(it.cmd.kind == .clone).all(ecs.EntityID(it.cmd.value) != it.cmd.entity && !ecs.EntityID(it.cmd.value).is_null())
+	mut bad := rec.entries.clone()
+	for i, en in bad {
+		if en.cmd.kind == .clone {
+			bad[i] = cmd.RecordEntry{
+				tick: en.tick
+				cmd:  cmd.Command{
+					...en.cmd
+					value: en.cmd.value + 1
+				}
+			}
+			break
+		}
+	}
+	tampered := cmd.Recording{
+		capacity:   rec.capacity
+		start_tick: rec.start_tick
+		end_tick:   rec.end_tick
+		snapshot:   rec.snapshot
+		entries:    bad
+	}
+	replay(tampered, s.registry()) or {
+		assert err.msg().starts_with('replay diverged')
+		return
+	}
+	assert false, 'kurcalanmis clone kimligi ayrisma vermedi'
 }
 
 fn test_script_clone_rejections_reach_error_buffer() {
@@ -831,7 +858,9 @@ fn test_script_clone_rejections_reach_error_buffer() {
 	assert s.script_rejected() > 0
 	caps := s.runtime_errors(0).filter(it.kind == .error && it.code == .e_capacity)
 	assert caps.len > 0
-	assert caps[0].entity == tpl || s.world.is_alive(caps[0].entity)
+	assert caps[0].message == 'dünya kapasitesi dolu'
+	assert caps[0].script == '' && caps[0].line == 0
+	assert s.world.is_alive(caps[0].entity)
 
 	mut s2, region2 := open_sim(small_cfg())
 	defer {
@@ -846,7 +875,9 @@ fn test_script_clone_rejections_reach_error_buffer() {
 	s2.step()
 	s2.step()
 	assert s2.script_rejected() == 1
-	assert s2.runtime_errors(0).filter(it.kind == .error && it.code == .e_dead_entity).len == 1
+	dead := s2.runtime_errors(0).filter(it.kind == .error && it.code == .e_dead_entity)
+	assert dead.len == 1
+	assert dead[0].message == 'varlık canlı değil' && dead[0].entity == t2
 }
 
 // Spec'in açık bıraktığı doğrulama: entity tipli alandan okunan yerel, alan erişiminin kökü olabilir.

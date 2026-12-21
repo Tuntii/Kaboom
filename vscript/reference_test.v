@@ -39,7 +39,7 @@ fn test_every_error_code_has_row() {
 fn test_runtime_rows_match_vm_messages() {
 	mut n := 0
 	for d in error_docs {
-		if (u8(d.code) >= u8(ErrCode.e_type) && u8(d.code) <= u8(ErrCode.e_bad_pc)) || d.code == .e_capacity {
+		if is_runtime(d.code) {
 			assert d.template != '' && d.template == err_message(d.code), '${d.code.name()}: şablon VM mesajıyla uyuşmuyor'
 			n++
 		} else {
