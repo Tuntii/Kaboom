@@ -403,7 +403,7 @@ pub fn (mut h History) capture_before(w &ecs.World, c Command) {
 	h.scratch_n = 0
 	h.prep_kind = c.kind
 	match c.kind {
-		.spawn {
+		.spawn, .clone {
 			// Yeni id commit_capture'da yazılır.
 			h.put(Command{
 				kind:   .despawn
@@ -571,7 +571,7 @@ pub fn (mut h History) commit_capture(r ApplyResult) {
 	}
 	// Atlama yalnız blok başı başarıyla uygulandıysa kurulur: başarısız başın tersi yoktur, set'ler yakalanmalı.
 	if head {
-		h.block_skip = h.head_kind == .spawn || h.head_kind == .add_component
+		h.block_skip = h.head_kind == .spawn || h.head_kind == .clone || h.head_kind == .add_component
 		h.block_add = h.head_kind == .add_component
 		h.block_ent = h.head_ent
 		h.block_comp = h.head_comp
@@ -581,7 +581,7 @@ pub fn (mut h History) commit_capture(r ApplyResult) {
 		h.begin_group()
 	}
 	// Spawn'ın ters bloğu yeni id'yi siler; id ancak uygulamadan sonra bilinir.
-	if h.prep_kind == .spawn {
+	if h.prep_kind == .spawn || h.prep_kind == .clone {
 		mut c := unsafe { h.scratch[0] }
 		c.entity = r.entity
 		unsafe {

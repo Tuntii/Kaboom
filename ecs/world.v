@@ -169,6 +169,24 @@ pub fn (mut w World) spawn() ?EntityID {
 	return w.alloc.create()
 }
 
+// src'nin bütün bileşenlerini ve alan bitlerini (prev_* ve entity alanları dahil, olduğu gibi) yeni bir varlığa kopyalar.
+// src ölüyse ya da kapasite doluysa none döner ve hiçbir şey değişmez. Tahsis yapmaz.
+pub fn (mut w World) clone_entity(src EntityID) ?EntityID {
+	if !w.alloc.is_alive(src) {
+		return none
+	}
+	dup := w.alloc.create()?
+	for i in 0 .. w.stores.len {
+		srow := w.stores[i].row_of(src.index()) or { continue }
+		// Kapasite iki store'da da aynı ve dup yeni (hiçbir store'da yok): insert başarısız olamaz.
+		drow := w.stores[i].insert(dup.index()) or { continue }
+		for f in u16(0) .. w.stores[i].field_count() {
+			w.stores[i].set_raw(drow, f, w.stores[i].get_raw(srow, f))
+		}
+	}
+	return dup
+}
+
 // Önce ayırıcıdan siler, sonra her store'dan çıkarır. Canlı değilse false.
 pub fn (mut w World) despawn(e EntityID) bool {
 	if !w.alloc.destroy(e) {

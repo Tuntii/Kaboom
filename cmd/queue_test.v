@@ -224,3 +224,28 @@ fn test_push_after_flush_resets_queue() {
 	assert q.flush(mut w, 1, mut rec, mut hist) == 1
 	assert w.alive_count() == 3
 }
+
+// clone kaydı şablon kimliğini tutar (spawn gibi yeni kimlikle değiştirilmez); replay yeni kimliği yeniden üretir.
+fn test_flush_records_clone_with_template_id() {
+	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
+	defer {
+		memory.release(region)
+	}
+	t := w.spawn()?
+	w.add_component(t, ecs.transform_id)
+	rec.start([]u8{}, 0)
+	q.push(Command{ kind: .clone, source: .script, entity: t })
+	q.push(Command{ kind: .clone, source: .script, entity: ecs.make_entity(99, 0) }) // ölü şablon
+	assert q.flush(mut w, 3, mut rec, mut hist) == 1
+	assert q.result(0).status == .ok && q.result(0).entity != t
+	assert q.result(1).status == .dead_entity
+	assert q.script_rejected() == 1
+	assert rec.len() == 1
+	path := os.join_path(os.temp_dir(), 'vcore_cmd_clone_rec.vcrc')
+	defer {
+		os.rm(path) or {}
+	}
+	rec.save(path, 8, 3) or { panic(err) }
+	got := load_recording(path) or { panic(err) }
+	assert got.entries[0].cmd.kind == .clone && got.entries[0].cmd.entity == t
+}

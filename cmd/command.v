@@ -9,6 +9,7 @@ pub enum CommandKind as u8 {
 	add_component
 	remove_component
 	set_field
+	clone
 }
 
 // Kaynak sınıfı; uygulama sırası budur (script < editor < agent).
@@ -35,8 +36,26 @@ pub:
 	entity ecs.EntityID
 }
 
-// Tick yolunda çağrılır, tahsis yapmaz. spawn'da entity yeni id'dir; diğer komutlarda c.entity.
+// Tick yolunda çağrılır, tahsis yapmaz. spawn ve clone'da entity yeni id'dir (clone'da c.entity şablondur); diğer komutlarda c.entity.
 pub fn apply(mut w ecs.World, c Command) ApplyResult {
+	if c.kind == .clone {
+		if !w.is_alive(c.entity) {
+			return ApplyResult{
+				status: .dead_entity
+				entity: ecs.null_entity
+			}
+		}
+		e := w.clone_entity(c.entity) or {
+			return ApplyResult{
+				status: .capacity_full
+				entity: ecs.null_entity
+			}
+		}
+		return ApplyResult{
+			status: .ok
+			entity: e
+		}
+	}
 	if c.kind == .spawn {
 		e := w.spawn() or {
 			return ApplyResult{

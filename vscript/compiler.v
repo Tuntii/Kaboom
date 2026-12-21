@@ -73,6 +73,10 @@ pub const builtins = [
 		arity:   1
 		key_arg: true
 	},
+	Builtin{
+		name:  'clone'
+		arity: 1
+	},
 ]
 
 // key() tuş adları; bit i (Vm.input_mask) ve Input bileşeninin i. alanı input_keys[i]'dir (ecs.input_fields ile aynı sıra).

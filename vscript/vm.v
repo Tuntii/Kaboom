@@ -81,7 +81,8 @@ pub fn (mut vm Vm) clear_log() {
 	vm.log_dropped = 0
 }
 
-fn err_message(code ErrCode) string {
+// Çalışma zamanı hata kodunun sabit mesajı; sim, apply bariyerinde reddedilen komutları buradan yazar.
+pub fn err_message(code ErrCode) string {
 	return match code {
 		.e_type { msg_rt_type }
 		.e_div_zero { msg_rt_div_zero }
@@ -90,6 +91,7 @@ fn err_message(code ErrCode) string {
 		.e_fuel { msg_rt_fuel }
 		.e_queue_full { msg_rt_queue_full }
 		.e_bad_pc { msg_rt_bad_pc }
+		.e_capacity { msg_rt_capacity }
 		else { 'çalışma zamanı hatası' }
 	}
 }
@@ -252,6 +254,7 @@ const b_remove = 10
 const b_has = 11
 const b_log = 12
 const b_key = 13
+const b_clone = 14
 
 // R[a] = builtin[id](R[a+1 ..= a+argc]). Hata varsa kodu döner; yoksa none.
 fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQueue, line u32) ?ErrCode {
@@ -318,7 +321,7 @@ fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQ
 				regs[a] = val_f64(f64(vm.tick))
 			}
 		}
-		b_despawn, b_add, b_remove, b_has {
+		b_despawn, b_add, b_remove, b_has, b_clone {
 			if argc < 1 || tag(x) != .entity {
 				return .e_type
 			}
@@ -342,7 +345,9 @@ fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQ
 				source: .script
 				entity: e
 			}
-			if id != b_despawn {
+			if id == b_clone {
+				c.kind = .clone
+			} else if id != b_despawn {
 				comp := if argc >= 2 { unsafe { regs[a + 2] } } else { val_nil }
 				if argc < 2 || tag(comp) != .i32_ {
 					return .e_type

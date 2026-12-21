@@ -186,3 +186,60 @@ fn test_migrate_keeps_entity_reference() {
 	assert w.get_field(e, id, 3)? == u64(null_entity)
 	assert w.get_field(e, id, 0)? == 0
 }
+
+fn test_clone_copies_all_components() {
+	mut reg := core_registry() or { panic('registry basarisiz') }
+	reg.define('Chase', [default_field('speed', .f32_), default_field('target', .entity)]) or { panic(err) }
+	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	mut a := memory.LinearArena.new(region, 1 << 20)
+	mut w := World.new(mut a, &reg, 8) or { panic('World.new none') }
+	cid := w.add_store(mut a, [FieldType.f32_, .entity])!
+	other := w.spawn()?
+	src := w.spawn()?
+	for c in [transform_id, sprite_id, cid] {
+		assert w.add_component(src, c) == .ok
+	}
+	for f in u16(0) .. w.store(transform_id).field_count() {
+		assert w.set_field(src, transform_id, f, u64(0x3f800000) + u64(f)) == .ok
+	}
+	for f in u16(0) .. w.store(sprite_id).field_count() {
+		assert w.set_field(src, sprite_id, f, u64(0x40000000) + u64(f)) == .ok
+	}
+	assert w.set_field(src, cid, 0, u64(0x41200000)) == .ok
+	assert w.set_field(src, cid, 1, u64(other)) == .ok
+	n := w.entities().alive_count()
+	dup := w.clone_entity(src)?
+	assert dup != src && w.is_alive(dup) && w.entities().alive_count() == n + 1
+	for c in u16(0) .. w.store_count() {
+		assert w.has(src, c) == w.has(dup, c)
+		if !w.has(src, c) {
+			continue
+		}
+		for f in u16(0) .. w.store(c).field_count() {
+			assert w.get_field(dup, c, f)? == w.get_field(src, c, f)?
+		}
+	}
+	// entity alanı olduğu gibi kopyalanır.
+	assert w.get_field(dup, cid, 1)? == u64(other)
+}
+
+fn test_clone_dead_or_full_changes_nothing() {
+	mut w := new_world()
+	e := w.spawn()?
+	w.add_component(e, transform_id)
+	dead := w.spawn()?
+	assert w.despawn(dead)
+	before := w.snapshot()
+	assert w.clone_entity(dead) == none
+	assert w.snapshot() == before
+	// Kapasite dolu (8).
+	for _ in 0 .. 7 {
+		w.spawn()?
+	}
+	assert w.spawn() == none
+	full := w.snapshot()
+	n := w.entities().alive_count()
+	assert w.clone_entity(e) == none
+	assert w.entities().alive_count() == n
+	assert w.snapshot() == full
+}

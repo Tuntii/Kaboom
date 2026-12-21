@@ -465,3 +465,20 @@ fn test_pc_out_of_range_is_error() {
 	assert (rj.err or { panic('hata yok') }).code == .e_bad_pc
 	assert en.q.len() == before
 }
+
+fn test_clone_pushes_command_and_rejects_bad_args() {
+	mut en := new_env()
+	defer { en.close() }
+	assert builtins[b_clone].name == 'clone'
+	r, _ := en.eval('clone(e)')
+	assert r.ok
+	assert en.q.len() == 1 && en.q.command(0).kind == .clone && en.q.command(0).source == .script
+	assert en.q.command(0).entity == en.ent
+	// Varlık olmayan argüman E_TYPE; ölü şablon E_DEAD_ENTITY (kuyruk geri alınır).
+	r2, _ := en.eval('clone(1)')
+	assert (r2.err or { panic('') }).code == .e_type
+	ch := build('@event on_tick(e) {\n clone(e)\n}')
+	assert en.w.despawn(en.ent)
+	r3 := en.go(&ch, [val_entity(en.ent)], 100)
+	assert (r3.err or { panic('') }).code == .e_dead_entity
+}

@@ -33,6 +33,8 @@ pub enum ErrCode as u8 {
 	e_redefine_after_use
 	// Arena Görev 1
 	e_unknown_key
+	// Arena Görev 2
+	e_capacity
 }
 
 // Ajana giden ad: E_SYNTAX gibi.
@@ -126,6 +128,7 @@ const msg_rt_dead_entity = 'varlık canlı değil'
 const msg_rt_fuel = 'buyruk bütçesi bitti'
 const msg_rt_queue_full = 'komut kuyruğu dolu'
 const msg_rt_bad_pc = 'buyruk sayacı kodun dışında (bozuk chunk)'
+const msg_rt_capacity = 'dünya kapasitesi dolu'
 
 struct MsgTmpl {
 	code ErrCode

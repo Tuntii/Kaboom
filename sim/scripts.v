@@ -339,11 +339,13 @@ fn (mut rt ScriptRt) push_error(r ScriptError) {
 // Son flush'ın uygulanan spawn'larını biriktirir; anahtar index << 16 | nesil. Tampon doluysa düşer ve sayılır.
 fn (mut s Sim) note_spawns() {
 	for i in 0 .. s.queue.len() {
-		if s.queue.command(i).kind != .spawn {
+		k := s.queue.command(i).kind
+		if k != .spawn && k != .clone {
 			continue
 		}
 		r := s.queue.result(i)
 		if r.status != .ok {
+			s.note_clone_rejected(i, r.status)
 			continue
 		}
 		if s.rt.sp_n >= s.rt.sp_cap {
@@ -355,6 +357,23 @@ fn (mut s Sim) note_spawns() {
 		}
 		s.rt.sp_n++
 	}
+}
+
+// Reddedilen script clone'unu (ölü şablon, dolu dünya) hata tamponuna yazar; script_rejected sayacı kuyrukta zaten arttı.
+fn (mut s Sim) note_clone_rejected(i u32, st ecs.Status) {
+	c := s.queue.command(i)
+	if c.source != .script || c.kind != .clone {
+		return
+	}
+	code := if st == .dead_entity { vscript.ErrCode.e_dead_entity } else { vscript.ErrCode.e_capacity }
+	s.rt.push_error(ScriptError{
+		tick:    s.current_tick
+		kind:    .error
+		entity:  c.entity
+		code:    code
+		message: vscript.err_message(code)
+		value:   vscript.val_nil
+	})
 }
 
 // Birikmiş spawn'lar indeks sırasıyla (P8); step sonunda sp_n sıfırlanır.

@@ -90,3 +90,22 @@ fn test_unknown_kind_is_rejected_without_mutation() {
 	assert w.alive_count() == before
 	assert w.is_alive(e)
 }
+
+fn test_clone_apply_results() {
+	region, mut w := new_world(4)
+	defer {
+		memory.release(region)
+	}
+	t := w.spawn()?
+	w.add_component(t, ecs.transform_id)
+	w.set_field(t, ecs.transform_id, 0, 77)
+	r := apply(mut w, Command{ kind: .clone, source: .script, entity: t })
+	assert r.status == .ok && r.entity != t && w.is_alive(r.entity)
+	assert w.get_field(r.entity, ecs.transform_id, 0)? == 77
+	w.despawn(t)
+	assert apply(mut w, Command{ kind: .clone, source: .script, entity: t }).status == .dead_entity
+	w.spawn()?
+	w.spawn()?
+	w.spawn()?
+	assert apply(mut w, Command{ kind: .clone, source: .script, entity: r.entity }).status == .capacity_full
+}

@@ -123,7 +123,7 @@ fn test_load_rejects_bad_kind_with_index() {
 		os.rm(path) or {}
 	}
 	write_valid_recording(path)
-	patch_entry_byte(path, 48 + 32 + 8, 5) // entry 1, cmd.kind = 5 (geçersiz)
+	patch_entry_byte(path, 48 + 32 + 8, 6) // entry 1, cmd.kind = 6 (geçersiz)
 	load_recording(path) or {
 		assert err.msg().contains('kayit 1')
 		return
@@ -313,4 +313,16 @@ fn test_load_rejects_entry_before_start_tick() {
 		return
 	}
 	assert false
+}
+
+// clone (5) geçerli bir komut türüdür; kayıtta entity şablon olarak kalır.
+fn test_load_accepts_clone_kind() {
+	path := temp_record_path('clone_kind')
+	defer {
+		os.rm(path) or {}
+	}
+	write_valid_recording(path)
+	patch_entry_byte(path, 48 + 32 + 8, 5)
+	got := load_recording(path) or { panic(err) }
+	assert got.entries[1].cmd.kind == .clone
 }

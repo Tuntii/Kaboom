@@ -207,6 +207,7 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | 11 | `has` | varlık, bileşen | bool | Varlığın bileşeni var mı; tick başındaki duruma göre. |
 | 12 | `log` | değer | nil | Değeri (ve satırı) VM log tamponuna yazar; ajan için. Tampon doluysa kayıt atılır ve sayılır, hata değildir. Handler çalışma zamanı hatasıyla biterse alan yazmaları geri alınır ama o ana kadar yazılan log kayıtları kalır (tanı için en çok gerektiği an budur). |
 | 13 | `key` | tuş adı | bool | Girdi varlığının (`Input` taşıyan canlı varlıklardan en küçük indeksli) ilgili alanı; tick başı durumdan, betik aşaması başında kurulan maskeden okunur. Girdi varlığı yoksa `false`. Argüman tek tırnaklı tuş adı literali olmalıdır: `'left' 'right' 'up' 'down' 'action' 'restart'`; derleme zamanında çözülür (bilinmeyen ad E_UNKNOWN_KEY, literal olmayan E_TYPE). `Input` bileşeni, `key` kullanan betik yüklenirken yoksa tanımlanır. |
+| 14 | `clone` | varlık | nil | Varlığı çoğaltır (komut; bir sonraki bariyerde uygulanır). Şablonun bütün bileşenleri ve alan değerleri (`prev_*` dahil) yeni varlığa olduğu gibi kopyalanır; `entity` tipli alanlar da olduğu gibi kopyalanır, yani şablona kendini gösteren bir alan kopyada da şablonu gösterir. Yeni varlık için `on_spawn` aynı bariyerden sonraki betik aşamasında çalışır. Şablon ölüyse E_DEAD_ENTITY, dünya doluysa E_CAPACITY hata tamponuna yazılır. |
 
 ### Hata kodları
 
@@ -235,10 +236,11 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `E_TYPE` | `key() argümanı tek tırnaklı tuş adı olmalı, örneğin key('left')`<br>`işlenen tipi uygun değil` | Derleme zamanında `key()` argümanı tek tırnaklı string literal değilse. Çalışma zamanı: sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı). |
 | `E_DIV_ZERO` | `sıfıra bölme` | Çalışma zamanı. Yalnız iki i32 işlenenle `/` ve `%`; f64 bölme IEEE kurallarıyla çalışır. |
 | `E_MISSING_COMPONENT` | `varlıkta bileşen yok` | Çalışma zamanı. Okunan ya da yazılan alanın bileşeni varlıkta yok. |
-| `E_DEAD_ENTITY` | `varlık canlı değil` | Çalışma zamanı. Alan erişimi ya da `despawn`, `add`, `remove` canlı olmayan varlığa yapıldı. |
+| `E_DEAD_ENTITY` | `varlık canlı değil` | Çalışma zamanı. Alan erişimi ya da `despawn`, `add`, `remove` canlı olmayan varlığa yapıldı. `clone` için şablon push sırasında canlı değilse handler geri alınır; bariyere kadar ölürse (aynı tick'te `despawn` sonrası) komut reddedilir ve hata tamponuna yazılır. |
 | `E_FUEL` | `buyruk bütçesi bitti` | Çalışma zamanı. Handler çağrısı bütçesindeki buyruk sayısını aştı (her buyruk 1). Sonsuz döngü bu hatayı verir. |
 | `E_QUEUE_FULL` | `komut kuyruğu dolu` | Çalışma zamanı. Komut kuyruğu kapasitesi doldu; handler geri alınır. |
 | `E_BAD_PC` | `buyruk sayacı kodun dışında (bozuk chunk)` | Çalışma zamanı. Buyruk sayacı kodun dışına çıktı (`ret` olmadan biten ya da dışarı atlayan elle yapılmış chunk); derleyici çıktısında görülmez. Handler geri alınır. |
+| `E_CAPACITY` | `dünya kapasitesi dolu` | Çalışma zamanı. `clone` bariyerde uygulanırken dünya kapasitesi doluydu; klon oluşmaz, `script_rejected` sayacı artar. Handler geri alınmaz (komut push anında geçerliydi). |
 
 ### Bayt kodu
 

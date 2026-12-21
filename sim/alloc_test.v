@@ -320,3 +320,43 @@ fn test_key_step_zero_heap_allocs() {
 	assert s.input_mask() <= 1
 	assert s.runtime_errors(0).filter(it.kind == .error).len == 0
 }
+
+// Her tick'te clone + despawn: tick yolu (flush, note_spawns, on_spawn) tahsissiz olmalı.
+fn test_clone_despawn_loop_zero_heap_allocs() {
+	if !memory.heap_tracking_enabled() {
+		eprintln('atlandi: -d track_heap ile calistir')
+		return
+	}
+	cfg := Config{
+		capacity:        64
+		queue_capacity:  256
+		record_capacity: 100_000
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	tpl := s.world.spawn() or { panic('spawn none') }
+	assert s.world.add_component(tpl, ecs.transform_id) == .ok
+	assert s.world.add_component(tpl, ecs.sprite_id) == .ok
+	// on_spawn varlıkları yok eder: her tick klon doğar ve ölür.
+	reg := s.registry()
+	res := vscript.compile('cl', '@event on_spawn(e) with Sprite {\n\te.Transform.x = 1\n\tdespawn(e)\n}\n', reg)
+	ch := res.chunk or { panic('derleme hatasi: ${res.errors}') }
+	s.load_script('cl', ch) or { panic(err) }
+	s.start_recording()
+	// Isınma: ilk tick'lerin tek seferlik ayırmaları ölçüme girmesin.
+	for _ in 0 .. 5 {
+		s.push(cmd.Command{ kind: .clone, source: .agent, entity: tpl })
+		s.step()
+	}
+	before := memory.heap_alloc_count()
+	for _ in 0 .. 500 {
+		s.push(cmd.Command{ kind: .clone, source: .agent, entity: tpl })
+		s.step()
+	}
+	assert memory.heap_alloc_count() == before
+	// Döngü gerçekten klonladı: şablon + bekleyen son klon canlı (öncekiler on_spawn'da despawn edildi).
+	assert s.world.entities().alive_count() == 2
+}

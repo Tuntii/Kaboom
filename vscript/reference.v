@@ -138,6 +138,12 @@ pub const builtin_docs = [
 		ret:  'bool'
 		desc: 'Girdi varlığının (`Input` taşıyan canlı varlıklardan en küçük indeksli) ilgili alanı; tick başı durumdan, betik aşaması başında kurulan maskeden okunur. Girdi varlığı yoksa `false`. Argüman tek tırnaklı tuş adı literali olmalıdır: `\'left\' \'right\' \'up\' \'down\' \'action\' \'restart\'`; derleme zamanında çözülür (bilinmeyen ad E_UNKNOWN_KEY, literal olmayan E_TYPE). `Input` bileşeni, `key` kullanan betik yüklenirken yoksa tanımlanır.'
 	},
+	BuiltinDoc{
+		name: 'clone'
+		args: ['varlık']
+		ret:  'nil'
+		desc: 'Varlığı çoğaltır (komut; bir sonraki bariyerde uygulanır). Şablonun bütün bileşenleri ve alan değerleri (`prev_*` dahil) yeni varlığa olduğu gibi kopyalanır; `entity` tipli alanlar da olduğu gibi kopyalanır, yani şablona kendini gösteren bir alan kopyada da şablonu gösterir. Yeni varlık için `on_spawn` aynı bariyerden sonraki betik aşamasında çalışır. Şablon ölüyse E_DEAD_ENTITY, dünya doluysa E_CAPACITY hata tamponuna yazılır.'
+	},
 ]
 
 pub const error_docs = [
@@ -239,7 +245,7 @@ pub const error_docs = [
 	ErrDoc{
 		code:     .e_dead_entity
 		template: msg_rt_dead_entity
-		desc:     'Çalışma zamanı. Alan erişimi ya da `despawn`, `add`, `remove` canlı olmayan varlığa yapıldı.'
+		desc:     'Çalışma zamanı. Alan erişimi ya da `despawn`, `add`, `remove` canlı olmayan varlığa yapıldı. `clone` için şablon push sırasında canlı değilse handler geri alınır; bariyere kadar ölürse (aynı tick\'te `despawn` sonrası) komut reddedilir ve hata tamponuna yazılır.'
 	},
 	ErrDoc{
 		code:     .e_fuel
@@ -255,6 +261,11 @@ pub const error_docs = [
 		code:     .e_bad_pc
 		template: msg_rt_bad_pc
 		desc:     'Çalışma zamanı. Buyruk sayacı kodun dışına çıktı (`ret` olmadan biten ya da dışarı atlayan elle yapılmış chunk); derleyici çıktısında görülmez. Handler geri alınır.'
+	},
+	ErrDoc{
+		code:     .e_capacity
+		template: msg_rt_capacity
+		desc:     'Çalışma zamanı. `clone` bariyerde uygulanırken dünya kapasitesi doluydu; klon oluşmaz, `script_rejected` sayacı artar. Handler geri alınmaz (komut push anında geçerliydi).'
 	},
 ]
 

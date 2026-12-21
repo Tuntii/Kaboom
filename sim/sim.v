@@ -198,8 +198,9 @@ pub fn (mut s Sim) push(c cmd.Command) cmd.PushResult {
 // Uygulanan spawn'lar on_spawn için biriktirilir (P8: önceki adımın betik aşamasından beri); betik çalışma
 // zamanı ilk load_script'te kurulduğundan, ondan önceki flush'ların spawn'ları toplanmaz (B2).
 pub fn (mut s Sim) flush() u32 {
+	rej0 := s.queue.script_rejected()
 	ok := s.queue.flush(mut s.world, s.current_tick, mut s.recorder, mut s.history)
-	if ok > 0 && s.rt.ready() {
+	if (ok > 0 || s.queue.script_rejected() != rej0) && s.rt.ready() {
 		s.note_spawns()
 	}
 	return ok

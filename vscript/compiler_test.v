@@ -88,7 +88,7 @@ fn test_field_table() {
 fn test_builtin_ids_stable() {
 	names := builtins.map(it.name)
 	assert names == ['abs', 'min', 'max', 'clamp', 'floor', 'sqrt', 'dt', 'tick', 'despawn', 'add',
-		'remove', 'has', 'log', 'key']
+		'remove', 'has', 'log', 'key', 'clone']
 }
 
 fn test_err_syntax() {

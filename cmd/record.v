@@ -191,7 +191,7 @@ pub fn load_recording(path string) !Recording {
 	mut prev_tick := start_tick
 	for i, e in entries {
 		kind := u8(e.cmd.kind)
-		if kind >= 5 {
+		if kind >= 6 {
 			return error('kayit ${i}: gecersiz komut turu ${kind}')
 		}
 		source := u8(e.cmd.source)

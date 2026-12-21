@@ -739,3 +739,132 @@ fn test_core_registry_unchanged() {
 	assert reg.count() == 6
 	assert reg.find(ecs.input_name) == none
 }
+
+const clone_src = '@component Chase {\n\ttarget entity\n}\n@event on_tick(e) with Chase {\n\tif tick() == 0 {\n\t\tclone(e)\n\t}\n}\n@event on_spawn(e) with Chase {\n\tlog(e)\n\te.Transform.x = 5\n}\n'
+
+fn test_script_clone_runs_on_spawn_same_tick() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	_ = s.define_component('Chase', [ecs.default_field('target', .entity)]) or { panic(err) }
+	load_in(mut s, 'cl', clone_src)
+	cid := s.registry().find('Chase') or { panic('Chase yok') }
+	tpl := s.world.spawn() or { panic('spawn none') }
+	assert s.world.add_component(tpl, ecs.transform_id) == .ok
+	assert s.world.add_component(tpl, cid) == .ok
+	set_f32(mut s, tpl, ecs.transform_id, 0, 1)
+	set_f32(mut s, tpl, ecs.transform_id, 1, 2)
+	s.step()
+	// tick 0: clone komutu kuyrukta, henüz uygulanmadı.
+	assert s.world.entities().alive_count() == 1
+	s.step()
+	// Bariyerde klon doğar ve on_spawn aynı adımda çalışır (log kanıtı); konumlama yazması sonraki bariyerde.
+	assert s.world.entities().alive_count() == 2
+	assert logged(&s, 'cl', 0) == [u32(1)]
+	dup := ecs.make_entity(1, 0)
+	assert read_f32(&s, dup, ecs.transform_id, 0) == 1
+	s.step()
+	assert read_f32(&s, dup, ecs.transform_id, 0) == 5
+	assert read_f32(&s, tpl, ecs.transform_id, 0) == 1
+	assert read_f32(&s, dup, ecs.transform_id, 1) == 2
+	assert s.world.has(dup, cid)
+	assert error_count(&s) == 0
+}
+
+fn test_clone_recorded_and_replayed() {
+	path := os.join_path(os.temp_dir(), 'vcore_sim_clone_replay.vcrc')
+	defer { os.rm(path) or {} }
+	cfg := Config{
+		capacity:        64
+		queue_capacity:  4096
+		record_capacity: 65_536
+	}
+	mut s, region := open_sim(cfg)
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	add_wall(mut s, 0, -0.5, 2.5, 0.5)
+	_ = s.define_component('Chase', [ecs.default_field('target', .entity)]) or { panic(err) }
+	load_in(mut s, 'cl', '@component Chase {\n\ttarget entity\n}\n@event on_tick(e) with Chase {\n\tif tick() == 5 || tick() == 30 {\n\t\tclone(e)\n\t}\n}\n@event on_spawn(e) with Chase {\n\te.Transform.x = 0.5\n}\n')
+	cid := s.registry().find('Chase') or { panic('Chase yok') }
+	tpl := add_disc(mut s, 1, 2, 0.1)
+	assert s.world.add_component(tpl, cid) == .ok
+	s.start_recording()
+	for _ in 0 .. 60 {
+		s.step()
+	}
+	assert error_count(&s) == 0
+	// Klonlar gerçekten doğmuş olmalı: tick 5'te şablon, tick 30'da şablon ve ilk klon çoğalır; + şablon + duvar.
+	assert s.world.entities().alive_count() == 5
+	s.recorder.save(path, cfg.capacity, s.tick()) or { panic(err) }
+	s.recorder.stop()
+	rec := cmd.load_recording(path) or { panic(err) }
+	assert rec.entries.filter(it.cmd.kind == .clone).len == 3
+	r := replay(rec, s.registry()) or { panic(err) }
+	assert r.end_tick == s.tick()
+	assert r.hash == s.state_hash()
+}
+
+fn test_script_clone_rejections_reach_error_buffer() {
+	mut s, region := open_sim(Config{
+		capacity:        3
+		queue_capacity:  64
+		record_capacity: 64
+	})
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	_ = s.define_component('Chase', [ecs.default_field('target', .entity)]) or { panic(err) }
+	load_in(mut s, 'cl', '@component Chase {\n\ttarget entity\n}\n@event on_tick(e) with Chase {\n\tclone(e)\n}\n')
+	cid := s.registry().find('Chase') or { panic('Chase yok') }
+	tpl := s.world.spawn() or { panic('spawn none') }
+	assert s.world.add_component(tpl, cid) == .ok
+	for _ in 0 .. 6 {
+		s.step()
+	}
+	// Dünya (3) dolunca klonlar reddedilir: hata tamponunda E_CAPACITY ve sayaç.
+	assert s.world.entities().alive_count() == 3
+	assert s.script_rejected() > 0
+	caps := s.runtime_errors(0).filter(it.kind == .error && it.code == .e_capacity)
+	assert caps.len > 0
+	assert caps[0].entity == tpl || s.world.is_alive(caps[0].entity)
+
+	mut s2, region2 := open_sim(small_cfg())
+	defer {
+		s2.free()
+		memory.release(region2)
+	}
+	_ = s2.define_component('Chase', [ecs.default_field('target', .entity)]) or { panic(err) }
+	load_in(mut s2, 'dd', '@component Chase {\n\ttarget entity\n}\n@event on_tick(e) with Chase {\n\tdespawn(e)\n\tclone(e)\n}\n')
+	cid2 := s2.registry().find('Chase') or { panic('Chase yok') }
+	t2 := s2.world.spawn() or { panic('spawn none') }
+	assert s2.world.add_component(t2, cid2) == .ok
+	s2.step()
+	s2.step()
+	assert s2.script_rejected() == 1
+	assert s2.runtime_errors(0).filter(it.kind == .error && it.code == .e_dead_entity).len == 1
+}
+
+// Spec'in açık bıraktığı doğrulama: entity tipli alandan okunan yerel, alan erişiminin kökü olabilir.
+fn test_entity_local_field_access() {
+	mut s, region := open_sim(small_cfg())
+	defer {
+		s.free()
+		memory.release(region)
+	}
+	_ = s.define_component('Chase', [ecs.default_field('target', .entity)]) or { panic(err) }
+	load_in(mut s, 'ch', '@component Chase {\n\ttarget entity\n}\n@event on_tick(e) with Chase {\n\tt := e.Chase.target\n\te.Transform.x = t.Transform.x\n}\n')
+	cid := s.registry().find('Chase') or { panic('Chase yok') }
+	goal := add_disc(mut s, 7, 0, 0.1)
+	chaser := add_disc(mut s, 0, 3, 0.1)
+	assert s.world.add_component(chaser, cid) == .ok
+	assert s.world.set_field(chaser, cid, 0, u64(goal)) == .ok
+	s.step()
+	s.step()
+	assert read_f32(&s, chaser, ecs.transform_id, 0) == 7
+	assert error_count(&s) == 0
+}
