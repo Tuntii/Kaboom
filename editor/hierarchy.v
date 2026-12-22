@@ -16,6 +16,15 @@ const spawn_size_div = f32(20) // new Sprite size = view height / 20
 const spawn_r = f32(0.8)
 const spawn_b = f32(0.85)
 
+const double_click_ms = f64(500) // Windows default
+
+// What the selected row's buttons or shortcuts asked for in this frame; it runs after the inspector (see body).
+enum HierAction {
+	none
+	duplicate
+	delete
+}
+
 struct Hierarchy {
 mut:
 	letters   [ecs.max_components]u8 // badge letters in registry order (built at init, rebuilt when the registry changes)
@@ -29,7 +38,8 @@ mut:
 	first     int // first drawn row (overscan rows included); follows the list scroll
 	shown     bool // whether shown_id holds the selection last scrolled into view
 	shown_id  ecs.EntityID
-	dup       bool // Duplicate was requested in this frame; it runs after the inspector (see body)
+	action    HierAction
+	click_ms  f64 = -double_click_ms // time of the last row click
 }
 
 // Component layout migration: badge letters are rebuilt from the registry (even if the count is the same, the name or order may have changed).
@@ -132,15 +142,15 @@ fn row_of(w &ecs.World, id ecs.EntityID) ?int {
 	return row
 }
 
-// Remaining width for the badges: the row box from the previous frame minus the label, the gaps, the margins and the row's button.
-fn badge_room(c &ui.Context, row string, label_w f32, button bool) f32 {
+// Remaining width for the badges: the row box from the previous frame minus the label, the gaps, the margins and the row's two buttons.
+fn badge_room(c &ui.Context, row string, label_w f32, buttons bool) f32 {
 	r := c.prev_rect(c.id(row)) or { return f32(1e9) }
-	btn := if button { ui.row_h + ui.space_2 } else { f32(0) }
+	btn := if buttons { 2 * (ui.row_h + ui.space_2) } else { f32(0) }
 	return r.w - 2 * ui.space_3 - 2 * ui.space_2 - label_w - btn
 }
 
 // List: if the selection changed, the row is made visible before begin; then only the visible rows.
-// Delete (while the keyboard is not captured) deletes the selected entity. The selected row carries the Duplicate button.
+// Delete (while the keyboard is not captured) deletes the selected entity. The selected row carries the Duplicate and Delete buttons.
 fn (mut e Editor) hier_list(mut c ui.Context, mut srv protocol.Server) {
 	w := srv.world()
 	if int(srv.registry().count()) != e.hier.nletters {
@@ -173,6 +183,7 @@ fn (mut e Editor) hier_list(mut c ui.Context, mut srv protocol.Server) {
 		it := c.list_row_begin(lbl, selected)
 		if it.clicked {
 			e.sv.sel = id
+			e.hier.click_ms = c.input().time_ms
 		}
 		c.text(lbl, .body, ui.text_primary)
 		c.spacer()
@@ -182,16 +193,20 @@ fn (mut e Editor) hier_list(mut c ui.Context, mut srv protocol.Server) {
 		}
 		if selected {
 			dup, _ := e.sp_icon_btn(mut c, 'Duplicate', .copy, 'Duplicate (Ctrl+D)')
-			e.hier.dup = e.hier.dup || dup
+			del, _ := e.sp_icon_btn(mut c, 'Delete', .trash, 'Delete (Delete)')
+			// The buttons appear under the pointer when a row is clicked: the second click of a double-click is not theirs.
+			if (dup || del) && c.input().time_ms - e.hier.click_ms >= double_click_ms {
+				e.hier.action = if dup { .duplicate } else { .delete }
+			}
 		}
 		c.list_row_end()
 	}
 	c.virtual_list_end()
 	if !e.pm.ref_open && c.shortcut(.delete) {
-		e.delete_selected(mut srv)
+		e.hier.action = .delete
 	}
 	if !e.pm.ref_open && c.input().ctrl && c.shortcut(.d) {
-		e.hier.dup = true
+		e.hier.action = .duplicate
 	}
 }
 
@@ -234,14 +249,14 @@ fn (mut e Editor) spawn_at_camera(mut srv protocol.Server) {
 	e.sv.sel = id
 }
 
-// Deletes the selected entity. If a gizmo drag is open, the group closes first, then it is deleted: writes do not go to the deleted entity.
+// Deletes the selected entity. If a drag is open, its group closes first: writes do not go to the deleted entity, and the
+// deletion is its own undo step.
 fn (mut e Editor) delete_selected(mut srv protocol.Server) {
 	has, id := e.sv.selected()
 	if !has {
 		return
 	}
-	e.leave_drag(mut srv)
-	e.sv.mode = .idle
+	e.close_drag(mut srv)
 	mut r := ReqBuf{}
 	r.begin('entity.despawn')
 	r.param_entity('entity', id)

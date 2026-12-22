@@ -674,3 +674,64 @@ fn test_duplicate_tap_keeps_typed_value() {
 	assert ins_field_value(&srv, id, ecs.transform_id, 'x') == 2.5
 	assert ins_field_value(&srv, 1, ecs.transform_id, 'x') == 2.5
 }
+
+// Delete while a number field is dragged: the drag closes first, so undo brings the entity back without undoing the drag.
+fn test_delete_during_field_drag_is_its_own_undo_step() {
+	mut srv := ins_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	ins_setup(mut c, mut e, mut srv)
+	r := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'x')
+	x0 := r.x + r.w / 2
+	y0 := r.y + r.h / 2
+	undo0 := ins_undo_count(&srv)
+	ins_frame(mut c, mut e, mut srv, ins_hover(x0, y0))
+	ins_frame(mut c, mut e, mut srv, ins_down(x0, y0, true))
+	ins_frame(mut c, mut e, mut srv, ins_down(x0 + 40, y0, false))
+	mut del := ins_down(x0 + 40, y0, false)
+	del.keys[0] = .delete
+	del.key_count = 1
+	ins_frame(mut c, mut e, mut srv, del)
+	ins_frame(mut c, mut e, mut srv, ins_up(x0 + 40, y0))
+	assert srv.world().alive_count() == 0
+	assert ins_undo_count(&srv) == undo0 + 2
+	srv.history_undo() or { panic(err) }
+	assert srv.world().alive_count() == 1
+	st := srv.world().store(ecs.transform_id)
+	fx := ins_field_index(&srv, ecs.transform_id, 'x')
+	assert unsafe { st.column_f32(fx)[0] } > 1
+}
+
+// An entity with many components is taller than the panel: the wheel brings "Add component" into view.
+fn test_inspector_scrolls_to_add_component() {
+	mut srv := ins_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	id := ins_setup(mut c, mut e, mut srv)
+	for comp in ['Body', 'Dynamics', 'Collider'] {
+		srv.handle('{"jsonrpc":"2.0","id":1,"method":"component.add","params":{"entity":${id},"component":"${comp}"}}') or {
+			panic('no response')
+		}
+	}
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	panel := c.last_rect('inspector') or { panic('no panel') }
+	before := e.inspector_rect(&c, hit_add, 0, 0) or { panic('no add button') }
+	assert before.y + before.h > panel.y + panel.h
+	f := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'x')
+	for _ in 0 .. 20 {
+		mut inp := ins_hover(f.x + 4, f.y + 4)
+		inp.wheel_y = -1
+		ins_frame(mut c, mut e, mut srv, inp)
+	}
+	after := e.inspector_rect(&c, hit_add, 0, 0) or { panic('no add button') }
+	assert after.y >= panel.y && after.y + after.h <= panel.y + panel.h
+}

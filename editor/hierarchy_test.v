@@ -263,3 +263,70 @@ fn test_hierarchy_duplicate_button_and_ctrl_d() {
 	hier_frame(mut c, mut e, mut srv, plain)
 	assert srv.world().alive_count() == 4
 }
+
+fn test_delete_button_on_selected_row() {
+	mut srv := hier_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	hier_spawn(mut srv, 0, 0, 1)
+	id := hier_spawn(mut srv, 3, 4, 2)
+	e.sv.sel = ecs.EntityID(id)
+	hier_warm(mut c, mut e, mut srv)
+	row := c.last_rect('#1') or { panic('no row') }
+	dup := c.last_rect('Duplicate') or { panic('no Duplicate button') }
+	del := c.last_rect('Delete') or { panic('no Delete button') }
+	assert del.y == row.y && dup.y == row.y
+	assert del.x >= dup.x + dup.w && del.x + del.w <= row.x + row.w
+	hier_click(mut c, mut e, mut srv, del.x + del.w / 2, del.y + del.h / 2)
+	assert srv.world().alive_count() == 1
+	assert !srv.world().is_alive(ecs.EntityID(id))
+	assert e.sv.sel == none
+	srv.history_undo() or { panic(err) }
+	assert srv.world().alive_count() == 2
+}
+
+// The first click selects the row and its buttons appear under the pointer: the second click of a double-click must not hit them.
+fn test_double_click_on_row_end_only_selects() {
+	mut srv := hier_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	id := hier_spawn(mut srv, 0, 0, 1)
+	other := hier_spawn(mut srv, 3, 4, 2)
+	e.sv.sel = ecs.EntityID(other)
+	hier_warm(mut c, mut e, mut srv)
+	row := c.last_rect('#0') or { panic('no row') }
+	for name in ['Duplicate', 'Delete'] {
+		e.sv.sel = ecs.EntityID(other)
+		hier_warm(mut c, mut e, mut srv)
+		b := c.last_rect(name) or { panic('no ${name} button') }
+		x := b.x + b.w / 2
+		y := row.y + row.h / 2
+		hier_click_at(mut c, mut e, mut srv, x, y, 10_000)
+		hier_click_at(mut c, mut e, mut srv, x, y, 10_200)
+		assert srv.world().alive_count() == 2, name
+		assert hier_sel(&e) == id, name
+	}
+	// A later, separate click works.
+	d := c.last_rect('Delete') or { panic('no Delete button') }
+	hier_click_at(mut c, mut e, mut srv, d.x + d.w / 2, d.y + d.h / 2, 12_000)
+	assert !srv.world().is_alive(ecs.EntityID(id))
+}
+
+fn hier_click_at(mut c ui.Context, mut e Editor, mut srv protocol.Server, x f32, y f32, ms f64) {
+	hier_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: x, mouse_y: y, time_ms: ms })
+	mut down := ui.Input{ mouse_x: x, mouse_y: y, time_ms: ms + 16 }
+	down.down[0] = true
+	down.pressed[0] = true
+	hier_frame(mut c, mut e, mut srv, down)
+	mut up := ui.Input{ mouse_x: x, mouse_y: y, time_ms: ms + 32 }
+	up.released[0] = true
+	hier_frame(mut c, mut e, mut srv, up)
+}

@@ -367,20 +367,24 @@ fn (mut e Editor) body(mut c ui.Context, mut srv protocol.Server) {
 
 	c.splitter('split_r', mut &e.right_w, 240, 420, false)
 	c.open('inspector', ui.Box{
-		dir:     .column
-		width:   ui.fixed(e.right_w)
-		height:  ui.grow()
-		padding: ui.pad_all(ui.space_3)
-		gap:     ui.space_2
-		bg:      ui.surface_1
+		dir:      .column
+		width:    ui.fixed(e.right_w)
+		height:   ui.grow()
+		padding:  ui.pad_all(ui.space_3)
+		gap:      ui.space_2
+		bg:       ui.surface_1
+		scroll_y: true
 	})
 	e.inspector(mut c, mut srv)
 	c.close()
 	c.close()
-	// After the inspector: a value being typed is committed before it is copied.
-	if e.hier.dup {
-		e.hier.dup = false
-		e.duplicate_selected(mut srv)
+	// After the inspector: a value being typed is committed before the entity is copied or deleted.
+	action := e.hier.action
+	e.hier.action = .none
+	match action {
+		.none {}
+		.duplicate { e.duplicate_selected(mut srv) }
+		.delete { e.delete_selected(mut srv) }
 	}
 }
 
