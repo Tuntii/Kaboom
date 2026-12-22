@@ -2588,3 +2588,87 @@ fn test_entity_clone_recorded_and_replay_matches() {
 	replay := result_of(rpc(mut s, 'replay.run', '{"path":"${path}"}'))
 	assert pick(replay, 'hash').str() == hash
 }
+
+// Without allow_truncated an overflowed recording is refused as before: io_error 1010, and the recording is stopped.
+fn test_record_stop_default_still_refuses_overflow() {
+	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 2 }) or { panic(err) }
+	defer {
+		s.close()
+	}
+	path := os.join_path(os.temp_dir(), 'vcore_protocol_default_refuse_${os.getpid()}.vrec').replace('\\', '/')
+	defer {
+		os.rm(path) or {}
+	}
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
+	for id in 2 .. 5 {
+		_ = call(mut s, '{"jsonrpc":"2.0","id":${id},"method":"entity.spawn"}')
+	}
+	failed := call(mut s, '{"jsonrpc":"2.0","id":6,"method":"record.stop","params":{"path":"${path}"}}')
+	assert error_code(failed) == 1010
+	assert str_of(at(at(at(failed, 'error'), 'data'), 'hint')).contains('overflowed')
+	assert !os.exists(path)
+	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":7,"method":"record.stop","params":{"path":"${path}"}}')) == 1008
+}
+
+// With allow_truncated true the file holds the entries before the overflow tick; the result has no hash.
+fn test_record_stop_allow_truncated_reports() {
+	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 2 }) or { panic(err) }
+	defer {
+		s.close()
+	}
+	path := os.join_path(os.temp_dir(), 'vcore_protocol_truncated_${os.getpid()}.vrec').replace('\\', '/')
+	defer {
+		os.rm(path) or {}
+	}
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":2,"method":"entity.spawn"}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":3,"method":"sim.step","params":{"n":1}}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":4,"method":"entity.spawn"}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":5,"method":"sim.step","params":{"n":1}}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":6,"method":"entity.spawn"}')
+	stop := result_of(call(mut s,
+		'{"jsonrpc":"2.0","id":7,"method":"record.stop","params":{"path":"${path}","allow_truncated":true}}'))
+	assert pick(stop, 'truncated').is_bool() && pick(stop, 'truncated').as_bool()
+	assert pick(stop, 'commands').f64() == 2
+	assert pick(stop, 'end_tick').f64() == 2
+	assert !has(stop, 'hash')
+	replay := result_of(call(mut s,
+		'{"jsonrpc":"2.0","id":8,"method":"replay.run","params":{"path":"${path}"}}'))
+	assert pick(replay, 'end_tick').f64() == 2
+}
+
+// allow_truncated true with nothing overflowed: the normal result, plus truncated false.
+fn test_record_stop_allow_truncated_without_overflow() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	path := os.join_path(os.temp_dir(), 'vcore_protocol_no_overflow_${os.getpid()}.vrec').replace('\\', '/')
+	defer {
+		os.rm(path) or {}
+	}
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
+	_ = call(mut s, '{"jsonrpc":"2.0","id":2,"method":"entity.spawn"}')
+	stop := result_of(call(mut s,
+		'{"jsonrpc":"2.0","id":3,"method":"record.stop","params":{"path":"${path}","allow_truncated":true}}'))
+	assert pick(stop, 'truncated').is_bool() && !pick(stop, 'truncated').as_bool()
+	assert pick(stop, 'commands').f64() == 1
+	assert has(stop, 'hash')
+}
+
+// allow_truncated must be a bool; anything else is refused before the recording is stopped.
+fn test_record_stop_allow_truncated_must_be_bool() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	path := os.join_path(os.temp_dir(), 'vcore_protocol_bool_${os.getpid()}.vrec').replace('\\', '/')
+	defer {
+		os.rm(path) or {}
+	}
+	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
+	assert error_code(call(mut s,
+		'{"jsonrpc":"2.0","id":2,"method":"record.stop","params":{"path":"${path}","allow_truncated":"yes"}}')) == -32602
+	assert !os.exists(path)
+	assert has(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"record.stop","params":{"path":"${path}"}}'), 'result')
+}

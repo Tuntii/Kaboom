@@ -148,8 +148,8 @@ const command_docs = [
 	},
 	CommandDoc{
 		method: 'record.stop'
-		params: '{"path": string}'
-		result: '{"path", "commands", "end_tick", "hash"}; ${root_rule}; Editor equivalent: Protocol → Stop recording…'
+		params: '{"path": string, "allow_truncated"?: bool}; allow_truncated defaults to false; not a bool gives -32602 and nothing is stopped or written'
+		result: '{"path", "commands", "end_tick", "hash"}; without allow_truncated an overflowed recording (the record capacity was full) gives 1010 and is not written, and it is stopped anyway; with allow_truncated true it is written up to the first dropped command: end_tick is that tick, commands counts the entries before it, "truncated" is true and "hash" is absent (the live hash of that tick was not kept, and the current hash would not match replay.run); with allow_truncated true and no overflow the result is the same with "truncated": false; a failed write keeps the recording active so that it can be retried; ${root_rule}; Editor equivalent: Protocol → Stop recording…'
 	},
 	CommandDoc{
 		method: 'replay.run'
@@ -819,25 +819,39 @@ fn (mut s Server) record_start() !Val {
 
 fn (mut s Server) record_stop(p Val) !Val {
 	path := s.path_param(p)!
+	mut allow_truncated := false
+	if av := p.get('allow_truncated') {
+		if !av.is_bool() {
+			return invalid_params('allow_truncated must be true or false')
+		}
+		allow_truncated = av.as_bool()
+	}
 	if !s.engine.recorder.is_active() {
 		return record_error('no recording is active; call record.start first')
 	}
 	tick := s.engine.tick()
-	// An overflowed recording is not written; the recording is stopped anyway so that the next record.start can run.
-	if s.engine.recorder.overflowed() {
+	overflowed := s.engine.recorder.overflowed()
+	// An overflowed recording is not written unless allow_truncated; it is stopped anyway so that the next record.start can run.
+	if overflowed && !allow_truncated {
 		s.engine.recorder.stop()
 		return io_error(path, 'recording buffer overflowed; restart with a larger record capacity')
 	}
 	// The recording is not stopped without a successful write: on an I/O error the recording stays active and can be retried.
-	s.engine.recorder.save(path, s.cfg.capacity, tick) or {
+	end_tick := s.engine.recorder.save_truncated(path, s.cfg.capacity, tick) or {
 		return io_error(path, 'could not write file; retry record.stop with another path')
 	}
 	s.engine.recorder.stop()
 	res := obj()
 	res.set('path', str_val(path))
-	res.set('commands', num(f64(s.engine.recorder.len())))
-	res.set('end_tick', num(f64(u64(tick))))
-	res.set('hash', hash_val(s.engine.state_hash()))
+	res.set('commands', num(f64(s.engine.recorder.saved_len())))
+	res.set('end_tick', num(f64(end_tick)))
+	if allow_truncated {
+		res.set('truncated', bool_val(overflowed))
+	}
+	// A truncated recording has no hash: the live hash of the overflow tick was not kept.
+	if !overflowed {
+		res.set('hash', hash_val(s.engine.state_hash()))
+	}
 	return res
 }
 

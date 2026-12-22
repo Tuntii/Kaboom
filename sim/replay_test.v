@@ -473,3 +473,58 @@ fn test_replay_with_physics() {
 	r := replay(rec, &reg) or { panic(err) }
 	assert r.hash == live && r.end_tick == 400
 }
+
+// A recording that overflowed is saved up to the overflow tick and replays to the live state at the start of that tick.
+fn test_truncated_recording_replays_to_overflow_tick() {
+	reg := ecs.core_registry() or { panic(err) }
+	path := replay_test_path('truncated')
+	defer {
+		os.rm(path) or {}
+	}
+	cfg := Config{
+		capacity:        64
+		queue_capacity:  64
+		record_capacity: 64
+	}
+	need := cfg.bytes_needed(&reg)
+	region := memory.reserve(need) or { panic('reserve failed') }
+	defer { memory.release(region) }
+	mut a := memory.LinearArena.new(region, need)
+	mut s := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
+
+	// hashes[t] is the live hash at the start of tick t, before any command of that tick is applied.
+	mut hashes := []u64{len: 20}
+	s.start_recording()
+	for t in 0 .. 20 {
+		hashes[t] = s.state_hash()
+		if t == 0 {
+			for _ in 0 .. 10 {
+				s.push(cmd.Command{
+					kind:   .spawn
+					source: .agent
+				})
+			}
+			for i in 0 .. 10 {
+				s.push(cmd.Command{
+					kind:   .add_component
+					source: .agent
+					comp:   ecs.transform_id
+					entity: ecs.make_entity(u32(i), 0)
+				})
+			}
+		} else {
+			for i in 0 .. 10 {
+				push_set(mut s, ecs.make_entity(u32(i), 0), ecs.transform_id, 0, f32(t * 10 + i))
+			}
+		}
+		s.step()
+	}
+	overflow_tick := s.recorder.save_truncated(path, cfg.capacity, s.tick()) or { panic(err) }
+	s.recorder.stop()
+	assert overflow_tick > 0 && overflow_tick < 20
+	rec := cmd.load_recording(path) or { panic(err) }
+	assert rec.end_tick == overflow_tick
+	r := replay(rec, &reg) or { panic(err) }
+	assert r.end_tick == overflow_tick
+	assert r.hash == hashes[int(overflow_tick)]
+}

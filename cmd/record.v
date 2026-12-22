@@ -37,7 +37,9 @@ mut:
 	count      u32
 	active     bool
 	overflow   bool
-	start_tick u64
+	// Tick of the first dropped entry; the entries before it are a complete prefix.
+	overflow_tick u64
+	start_tick    u64
 	// The world snapshot when recording starts; released on stop.
 	snap []u8
 }
@@ -58,6 +60,7 @@ pub fn (mut r Recorder) start(snapshot []u8, start_tick u64) {
 	r.start_tick = start_tick
 	r.count = 0
 	r.overflow = false
+	r.overflow_tick = 0
 	r.active = true
 }
 
@@ -79,7 +82,10 @@ pub fn (mut r Recorder) append(tick u64, c Command) {
 		return
 	}
 	if r.count >= r.capacity {
-		r.overflow = true
+		if !r.overflow {
+			r.overflow = true
+			r.overflow_tick = tick
+		}
 		return
 	}
 	unsafe {
@@ -103,12 +109,40 @@ pub fn (r &Recorder) overflowed() bool {
 	return r.overflow
 }
 
+// Number of entries save_truncated writes: all of them, or those before the overflow tick.
+pub fn (r &Recorder) saved_len() u32 {
+	if !r.overflow {
+		return r.count
+	}
+	// Ticks never decrease, so the entries of the overflow tick are at the end.
+	mut n := r.count
+	for n > 0 && unsafe { r.buf[n - 1].tick } >= r.overflow_tick {
+		n--
+	}
+	return n
+}
+
 // File I/O; outside the tick. Does not write an overflowed recording: an incomplete recording is not saved silently.
 pub fn (r &Recorder) save(path string, world_capacity u32, end_tick u64) ! {
 	if r.overflow {
 		return error('recording buffer overflowed, file not written')
 	}
-	n := int(r.count)
+	r.write_file(path, world_capacity, r.count, end_tick)!
+}
+
+// Saves an overflowed recording up to the overflow tick, which becomes the end tick; returns the end tick written.
+pub fn (r &Recorder) save_truncated(path string, world_capacity u32, end_tick u64) !u64 {
+	if !r.overflow {
+		r.write_file(path, world_capacity, r.count, end_tick)!
+		return end_tick
+	}
+	r.write_file(path, world_capacity, r.saved_len(), r.overflow_tick)!
+	return r.overflow_tick
+}
+
+// Writes the header, the snapshot and the first `entries` entries; end_tick is written as given.
+fn (r &Recorder) write_file(path string, world_capacity u32, entries u32, end_tick u64) ! {
+	n := int(entries)
 	snap_len := r.snap.len
 	entries_off := int(record_header_size + record_prefix_v2) + snap_len
 	mut buf := []u8{len: entries_off + n * int(sizeof(RecordEntry))}
@@ -117,7 +151,7 @@ pub fn (r &Recorder) save(path string, world_capacity u32, end_tick u64) ! {
 	put_u32(mut buf, 8, world_capacity)
 	put_u32(mut buf, 12, 0)
 	put_u64(mut buf, 16, end_tick)
-	put_u64(mut buf, 24, u64(r.count))
+	put_u64(mut buf, 24, u64(n))
 	put_u64(mut buf, int(record_header_size), r.start_tick)
 	put_u64(mut buf, int(record_header_size) + 8, u64(snap_len))
 	if snap_len > 0 {

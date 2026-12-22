@@ -326,3 +326,91 @@ fn test_load_accepts_clone_kind() {
 	got := load_recording(path) or { panic(err) }
 	assert got.entries[1].cmd.kind == .clone
 }
+
+// The tick that overflowed is cut out: its entry recorded before the overflow is not in the truncated file.
+fn test_save_truncated_drops_partly_recorded_tick() {
+	region, mut rec := recorder_env(3)
+	defer {
+		memory.release(region)
+	}
+	rec.start([]u8{}, 0)
+	rec.append(1, Command{ kind: .spawn, source: .agent })
+	rec.append(2, Command{ kind: .spawn, source: .agent })
+	rec.append(3, Command{ kind: .spawn, source: .agent })
+	rec.append(3, Command{ kind: .spawn, source: .agent })
+	assert rec.overflowed()
+	path := temp_record_path('truncated_partial')
+	defer {
+		os.rm(path) or {}
+	}
+	end := rec.save_truncated(path, 100, 9) or { panic(err) }
+	assert end == 3
+	got := load_recording(path) or { panic(err) }
+	assert got.end_tick == 3
+	assert got.entries.len == 2
+	assert got.entries[1].tick == 2
+}
+
+// The overflow is on the first entry of the recording: nothing is written, the file still loads.
+fn test_save_truncated_overflow_in_first_tick() {
+	region, mut rec := recorder_env(0)
+	defer {
+		memory.release(region)
+	}
+	rec.start([]u8{}, 7)
+	rec.append(7, Command{ kind: .spawn, source: .agent })
+	assert rec.overflowed()
+	assert rec.saved_len() == 0
+	path := temp_record_path('truncated_first_tick')
+	defer {
+		os.rm(path) or {}
+	}
+	end := rec.save_truncated(path, 100, 9) or { panic(err) }
+	assert end == 7
+	got := load_recording(path) or { panic(err) }
+	assert got.end_tick == 7
+	assert got.entries.len == 0
+}
+
+fn test_save_truncated_without_overflow_is_save() {
+	region, mut rec := recorder_env(4)
+	defer {
+		memory.release(region)
+	}
+	rec.start([]u8{}, 0)
+	rec.append(1, Command{ kind: .spawn, source: .agent })
+	rec.append(2, Command{ kind: .spawn, source: .agent })
+	assert !rec.overflowed()
+	assert rec.saved_len() == 2
+	path := temp_record_path('truncated_none')
+	defer {
+		os.rm(path) or {}
+	}
+	end := rec.save_truncated(path, 100, 42) or { panic(err) }
+	assert end == 42
+	got := load_recording(path) or { panic(err) }
+	assert got.end_tick == 42
+	assert got.entries.len == 2
+}
+
+// start clears the overflow: the next recording saves with the end tick the caller gives.
+fn test_start_clears_overflow() {
+	region, mut rec := recorder_env(1)
+	defer {
+		memory.release(region)
+	}
+	rec.start([]u8{}, 0)
+	rec.append(1, Command{ kind: .spawn, source: .agent })
+	rec.append(2, Command{ kind: .spawn, source: .agent })
+	assert rec.overflowed()
+	rec.start([]u8{}, 5)
+	assert !rec.overflowed()
+	assert rec.len() == 0
+	assert rec.saved_len() == 0
+	path := temp_record_path('truncated_restart')
+	defer {
+		os.rm(path) or {}
+	}
+	end := rec.save_truncated(path, 100, 8) or { panic(err) }
+	assert end == 8
+}
