@@ -21,6 +21,8 @@ const hit_bool = u8(3) // bool field: checkbox (val 1 or 0)
 const hit_text = u8(4) // read-only text field (entity, symbol): txt slot
 
 const ins_txt_slots = ins_hit_cap
+// A narrower panel gives every field its own row: a shared row would cut the numbers.
+const ins_group_min_w = f32(288)
 const i32_lo = f64(-2147483648)
 const i32_hi = f64(2147483647)
 
@@ -211,15 +213,42 @@ pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 		e.ins.grouping = false
 	}
 	e.ins.empty = !alive
+	// The header stays in place; the sections below it scroll.
+	mut title := 'Inspector'
+	if alive {
+		mut n := put_str(mut e.ins.title, 0, '#')
+		n = put_uint(mut e.ins.title, n, u64(id.index()))
+		e.ins.title_len = n
+		title = unsafe { tos(&e.ins.title[0], e.ins.title_len) }
+	}
+	c.open('ins_head', ui.Box{
+		dir:         .row
+		width:       ui.grow()
+		height:      ui.fixed(ui.toolbar_h)
+		padding:     ui.pad_xy(ui.space_3, 0)
+		align_cross: .center
+	})
+	c.text(title, .body_strong, ui.text_primary)
+	c.close()
+	c.open('ins_body', ui.Box{
+		dir:      .column
+		width:    ui.grow()
+		height:   ui.grow()
+		padding:  ui.Pad{
+			l: ui.space_3
+			r: ui.space_3
+			b: ui.space_3
+		}
+		gap:      ui.space_2
+		scroll_y: true
+	})
+	defer {
+		c.close()
+	}
 	if !alive {
-		c.text('Inspector', .title, ui.text_primary)
-		c.text('No selection', .body, ui.text_muted)
+		c.text('No selection', .caption, ui.text_muted)
 		return
 	}
-	mut n := put_str(mut e.ins.title, 0, '#')
-	n = put_uint(mut e.ins.title, n, u64(id.index()))
-	e.ins.title_len = n
-	c.text(unsafe { tos(&e.ins.title[0], e.ins.title_len) }, .title, ui.text_primary)
 	c.push_id(int(id.index()))
 	for comp in u16(0) .. reg.count() {
 		if !w.has(id, comp) {
@@ -235,12 +264,25 @@ pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 		if res.trailing_clicked {
 			e.comp_request(mut srv, 'component.remove', id, cs.name)
 		} else if res.open {
-			for fi, f in cs.fields {
-				match f.typ {
-					.f32_, .i32_ { e.field_row(mut c, mut srv, w, id, comp, cs.name, u16(fi), f) }
-					.bool_ { e.bool_row(mut c, mut srv, w, id, comp, cs.name, u16(fi), f) }
-					.entity, .symbol { e.text_row(mut c, w, id, comp, u16(fi), f) }
+			mut fi := 0
+			for fi < cs.fields.len {
+				f := cs.fields[fi]
+				if comp == ecs.transform_id && f.readonly {
+					// prev_x and prev_y belong to the interpolation; there is nothing to edit.
+					fi++
+					continue
 				}
+				n := if e.right_w >= ins_group_min_w { group_len(cs.fields, fi) } else { 1 }
+				if n > 1 {
+					e.group_row(mut c, mut srv, w, id, comp, cs.name, cs.fields, fi, n)
+				} else {
+					match f.typ {
+						.f32_, .i32_ { e.field_row(mut c, mut srv, w, id, comp, cs.name, u16(fi), f) }
+						.bool_ { e.bool_row(mut c, mut srv, w, id, comp, cs.name, u16(fi), f) }
+						.entity, .symbol { e.text_row(mut c, w, id, comp, u16(fi), f) }
+					}
+				}
+				fi += n
 			}
 		}
 		c.pop_id()
@@ -264,16 +306,103 @@ pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 		c.menu_end()
 	}
 	c.close()
-	c.open('fill_v', ui.Box{
-		width:  ui.grow()
-		height: ui.grow()
-	})
-	c.close()
 	c.pop_id()
 }
 
-// A field row: number box, drag group, commit of a typed value, and range check.
+// Number of fields, starting at `at`, that share a row: 3 for r g b, 2 for an x/y pair with the same prefix and unit, else 1.
+fn group_len(fields []ecs.FieldSchema, at int) int {
+	a := fields[at]
+	if a.typ != .f32_ || at + 1 >= fields.len {
+		return 1
+	}
+	b := fields[at + 1]
+	if b.typ != .f32_ {
+		return 1
+	}
+	if a.name == 'r' && b.name == 'g' {
+		return if at + 2 < fields.len && fields[at + 2].name == 'b' && fields[at + 2].typ == .f32_ { 3 } else { 1 }
+	}
+	if a.name.len != b.name.len || !a.name.ends_with('x') || !b.name.ends_with('y') || a.unit != b.unit || a.readonly != b.readonly {
+		return 1
+	}
+	for i in 0 .. a.name.len - 1 {
+		if a.name[i] != b.name[i] {
+			return 1
+		}
+	}
+	return 2
+}
+
+// Label of an x/y pair: a word for the core components, the shared prefix for script components (`dir_x dir_y` gives `dir`).
+fn pair_label(comp u16, name string) string {
+	match comp {
+		ecs.transform_id { return 'Position' }
+		ecs.body_id { return 'Velocity' }
+		ecs.dynamics_id { return 'Accel.' }
+		ecs.wall_id { return 'Half size' }
+		else {}
+	}
+	mut n := name.len - 1
+	if n > 0 && name[n - 1] == `_` {
+		n--
+	}
+	return if n > 0 { unsafe { tos(name.str, n) } } else { 'x, y' }
+}
+
+// Fields that share a row (see group_len). Ids are the same as in separate rows, so an edit survives a panel resize.
+fn (mut e Editor) group_row(mut c ui.Context, mut srv protocol.Server, w &ecs.World, id ecs.EntityID, comp u16, cname string, fields []ecs.FieldSchema, at int, n int) {
+	is_color := n == 3
+	c.property_row_begin(if is_color { 'Color' } else { pair_label(comp, fields[at].name) })
+	c.open('group', ui.Box{
+		dir:    .column
+		width:  ui.grow()
+		height: ui.fit()
+	})
+	c.open('group_fields', ui.Box{
+		dir:         .row
+		width:       ui.grow()
+		height:      ui.fit()
+		gap:         ui.space_1
+		align_cross: .center
+	})
+	if is_color {
+		r := read_f32(w, id, comp, u16(at)) or { f32(0) }
+		g := read_f32(w, id, comp, u16(at + 1)) or { f32(0) }
+		b := read_f32(w, id, comp, u16(at + 2)) or { f32(0) }
+		c.swatch(ui.control_h, ui.rgba(channel(r), channel(g), channel(b), 255), ui.radius_control)
+	}
+	mut err := ''
+	for k in at .. at + n {
+		f := fields[k]
+		prefix := if is_color {
+			''
+		} else if f.name.len <= 2 {
+			f.name
+		} else {
+			unsafe { tos(f.name.str + f.name.len - 1, 1) }
+		}
+		if err.len == 0 {
+			err = e.ins.err_text(id, comp, u16(k))
+		}
+		e.field_box(mut c, mut srv, w, id, comp, cname, u16(k), f, prefix, true)
+	}
+	c.close()
+	if err.len > 0 {
+		c.text(err, .caption, ui.danger)
+	}
+	c.close()
+	c.property_row_end()
+}
+
+// A field on its own row.
 fn (mut e Editor) field_row(mut c ui.Context, mut srv protocol.Server, w &ecs.World, id ecs.EntityID, comp u16, cname string, fi u16, f ecs.FieldSchema) {
+	c.property_row_begin(f.name)
+	e.field_box(mut c, mut srv, w, id, comp, cname, fi, f, '', false)
+	c.property_row_end()
+}
+
+// Number box of a field: drag group, commit of a typed value, and range check. grouped: the row shows the error text, the box only the red edge.
+fn (mut e Editor) field_box(mut c ui.Context, mut srv protocol.Server, w &ecs.World, id ecs.EntityID, comp u16, cname string, fi u16, f ecs.FieldSchema, prefix string, grouped bool) {
 	is_int := f.typ == .i32_
 	cur := if is_int {
 		bits := w.get_field(id, comp, fi) or { return }
@@ -282,7 +411,7 @@ fn (mut e Editor) field_row(mut c ui.Context, mut srv protocol.Server, w &ecs.Wo
 		read_f32(w, id, comp, fi) or { return }
 	}
 	mut v := cur
-	c.property_row_begin(f.name)
+	err := if f.readonly { '' } else { e.ins.err_text(id, comp, fi) }
 	// Ranged field: a typed value outside [min, max] is rejected (the field stays in edit mode).
 	lo := if f.ranged { f32(f.min) } else if is_int { f32(i32_lo) } else { f32(0) }
 	hi := if f.ranged { f32(f.max) } else if is_int { f32(i32_hi) } else { f32(0) }
@@ -299,7 +428,9 @@ fn (mut e Editor) field_row(mut c ui.Context, mut srv protocol.Server, w &ecs.Wo
 			f32(0.01)
 		}
 		readonly:   f.readonly
-		error:      if f.readonly { '' } else { e.ins.err_text(id, comp, fi) }
+		error:      if grouped { '' } else { err }
+		invalid:    err.len > 0
+		prefix:     prefix
 		drag_clamp: f.ranged
 		drag_min:   f32(f.min)
 		drag_max:   f32(f.max)
@@ -307,7 +438,6 @@ fn (mut e Editor) field_row(mut c ui.Context, mut srv protocol.Server, w &ecs.Wo
 		max:        hi
 		reject:     f.ranged || is_int
 	})
-	c.property_row_end()
 	e.ins.hit(hit_field, comp, fi, c.id(f.name), v)
 	if res.rejected {
 		e.ins.set_range_err(id, comp, fi, cname, f)

@@ -183,7 +183,6 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 		// Paused on startup: the play/step buttons explicitly control when the simulation advances.
 		e.send_plain(mut srv, 'sim.pause')
 		e.init_fields(srv.registry())
-		e.hier.init(srv.registry())
 		if e.path.len > 0 {
 			e.load_scene(mut srv)
 		}
@@ -265,7 +264,7 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 
 fn (mut e Editor) toolbar(mut c ui.Context, mut srv protocol.Server) {
 	c.toolbar_begin()
-	if c.icon_button('Play', .play, !srv.paused()) {
+	if c.icon_button_on('Play', .play, !srv.paused()) {
 		e.send_plain(mut srv, 'sim.resume')
 	}
 	c.tooltip('Play')
@@ -343,16 +342,19 @@ fn (mut e Editor) body(mut c ui.Context, mut srv protocol.Server) {
 		dir:         .row
 		width:       ui.grow()
 		height:      ui.fixed(ui.toolbar_h)
-		padding:     ui.pad_xy(ui.space_3, 0)
+		padding:     ui.Pad{
+			l: ui.space_3
+			r: ui.space_1
+		}
 		gap:         ui.space_1
 		align_cross: .center
 	})
 	c.text('Hierarchy', .body_strong, ui.text_primary)
 	c.spacer()
-	if c.icon_button('Add', .plus, false) {
+	add, _ := e.sp_icon_btn(mut c, 'Add', .plus, 'New entity at the camera center')
+	if add {
 		e.spawn_at_camera(mut srv)
 	}
-	c.tooltip('New entity at the camera center')
 	c.close()
 	e.hier_list(mut c, mut srv)
 	e.script_panel(mut c, mut srv)
@@ -360,27 +362,36 @@ fn (mut e Editor) body(mut c ui.Context, mut srv protocol.Server) {
 	c.splitter('split_l', mut &e.left_w, 160, 420, true)
 
 	c.open('scene', ui.Box{
-		width:  ui.grow()
-		height: ui.grow()
+		dir:         .column
+		width:       ui.grow()
+		height:      ui.grow()
+		gap:         ui.space_1
+		align_main:  .center
+		align_cross: .center
 	})
+	if srv.world().alive_count() == 0 {
+		c.text('Empty scene', .body_strong, ui.text_secondary)
+		c.text('Add an entity with + in the Hierarchy, or open a scene file.', .body, ui.text_secondary)
+	}
 	c.close()
 
 	c.splitter('split_r', mut &e.right_w, 240, 420, false)
 	c.open('inspector', ui.Box{
-		dir:     .column
-		width:   ui.fixed(e.right_w)
-		height:  ui.grow()
-		padding: ui.pad_all(ui.space_3)
-		gap:     ui.space_2
-		bg:      ui.surface_1
+		dir:    .column
+		width:  ui.fixed(e.right_w)
+		height: ui.grow()
+		bg:     ui.surface_1
 	})
 	e.inspector(mut c, mut srv)
 	c.close()
 	c.close()
-	// After the inspector: a value being typed is committed before it is copied.
-	if e.hier.dup {
-		e.hier.dup = false
-		e.duplicate_selected(mut srv)
+	// After the inspector: a value being typed is committed before the entity is copied or deleted.
+	action := e.hier.action
+	e.hier.action = .none
+	match action {
+		.none {}
+		.duplicate { e.duplicate_selected(mut srv) }
+		.delete { e.delete_selected(mut srv) }
 	}
 }
 

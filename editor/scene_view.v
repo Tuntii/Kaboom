@@ -31,10 +31,14 @@ enum Handle {
 
 // Indices of the Transform x/y and Sprite size fields, resolved from the registry at init (same fields as render).
 struct SceneFields {
-	tx u16
-	ty u16
-	sz u16
-	sh u16
+	tx    u16
+	ty    u16
+	sz    u16
+	sh    u16
+	r     u16
+	g     u16
+	b     u16
+	shape u16
 }
 
 // Scene view state: selection and drag (press position, start value, pan start camera).
@@ -63,10 +67,14 @@ fn resolve_scene_fields(reg &ecs.Registry) !SceneFields {
 	t := reg.component(ecs.transform_id) or { return error('Transform component is not registered') }
 	s := reg.component(ecs.sprite_id) or { return error('Sprite component is not registered') }
 	return SceneFields{
-		tx: t.field_index('x') or { return error('Transform.x is missing') }
-		ty: t.field_index('y') or { return error('Transform.y is missing') }
-		sz: s.field_index('size') or { return error('Sprite.size is missing') }
-		sh: s.field_index('h') or { return error('Sprite.h is missing') }
+		tx:    t.field_index('x') or { return error('Transform.x is missing') }
+		ty:    t.field_index('y') or { return error('Transform.y is missing') }
+		sz:    s.field_index('size') or { return error('Sprite.size is missing') }
+		sh:    s.field_index('h') or { return error('Sprite.h is missing') }
+		r:     s.field_index('r') or { return error('Sprite.r is missing') }
+		g:     s.field_index('g') or { return error('Sprite.g is missing') }
+		b:     s.field_index('b') or { return error('Sprite.b is missing') }
+		shape: s.field_index('shape') or { return error('Sprite.shape is missing') }
 	}
 }
 
