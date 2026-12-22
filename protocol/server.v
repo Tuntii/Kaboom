@@ -138,9 +138,12 @@ pub fn (mut s Server) advance(steps u32) {
 	if s.is_paused {
 		return
 	}
+	// Host keys are flushed here and are not undo steps (requests flush their own commands; script commands are never captured).
+	s.engine.history.set_mode(.off)
 	for _ in 0 .. steps {
 		s.engine.step()
 	}
+	s.engine.history.set_mode(.normal)
 	// R6: every step that advances is a world change (it does not increment while paused).
 	s.changes += u64(steps)
 }

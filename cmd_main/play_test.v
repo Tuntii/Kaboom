@@ -2,10 +2,13 @@ module main
 
 import cmd
 import ecs
+import math
 import os
 import protocol
 import render
 import sim
+import time
+import vscript
 
 fn held_only(key int) fn (int) bool {
 	return fn [key] (vk int) bool {
@@ -127,6 +130,11 @@ fn test_frame_camera_keeps_box_visible() {
 		}
 	}
 	assert frame_camera(Box{}, 800, 600) == render.Camera{}
+	// A box without size (one entity, no walls) keeps its center.
+	assert frame_camera(Box{500, 300, 500, 300}, 800, 600) == render.Camera{
+		cx: 500
+		cy: 300
+	}
 }
 
 fn test_keys_reach_input_and_leave_agent_requests_alone() {
@@ -167,4 +175,164 @@ fn test_log_cursor_skips_only_printed_records() {
 	assert c.start(rows) == 1
 	assert c.last == 4 && c.seen == 1
 	assert c.start(rows[2..]) == 1
+}
+
+fn test_record_line_formats() {
+	assert record_line(sim.ScriptError{
+		tick:    12
+		script:  'a'
+		kind:    .info
+		line:    3
+		message: 'log'
+		value:   vscript.val_f64(7)
+	}) == '[12] 7.0'
+	assert record_line(sim.ScriptError{
+		tick:    4
+		script:  'a'
+		line:    1
+		col:     2
+		code:    .e_dead_entity
+		message: 'entity is not alive'
+	}) == '[4] a:1:2 E_DEAD_ENTITY entity is not alive'
+	assert record_line(sim.ScriptError{
+		tick:    880
+		code:    .e_dead_entity
+		message: 'entity is not alive'
+	}) == '[880] E_DEAD_ENTITY entity is not alive'
+}
+
+// The watcher needs two polls that see the same file stamp, 250 ms apart.
+fn poll_twice(mut srv protocol.Server, mut now &i64) int {
+	mut n := 0
+	for _ in 0 .. 2 {
+		unsafe {
+			*now += 250_000_000
+		}
+		n += srv.poll_scripts(*now)
+	}
+	return n
+}
+
+fn save(path string, src string) {
+	// The write time has to change.
+	time.sleep(30 * time.millisecond)
+	os.write_file(path, src) or { panic(err) }
+}
+
+fn test_reload_report_prints_each_failure_once() {
+	dir := game_dir('report')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.write_file(os.join_path(dir, 'scene.vscene'), test_scene)!
+	a := os.join_path(dir, 'a.vs')
+	b := os.join_path(dir, 'b.vs')
+	os.write_file(a, '@component A { v f32 }\n')!
+	os.write_file(b, '@component B { v f32 }\n')!
+	mut srv := play_server()
+	defer {
+		srv.close()
+	}
+	preload(mut srv, dir)!
+	mut log := PlayLog{}
+	mut now := i64(0)
+	line := 'vcore: script(s) reloaded (or attempted)\n'
+
+	save(a, '@event on_tick(e) {\n    x :=\n}\n')
+	mut n := poll_twice(mut srv, mut &now)
+	mut out := log.reload_report(srv, n)
+	assert out.contains('a.vs:3:1') && !out.contains('reloaded'), out
+
+	save(b, '@component B { v f32 }\n// changed\n')
+	n = poll_twice(mut srv, mut &now)
+	assert n == 1
+	assert log.reload_report(srv, n) == line
+
+	// A layout change is refused while recording, and retried on every poll.
+	play_request(mut srv, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')!
+	save(b, '@component B { v f32 w f32 }\n')
+	n = poll_twice(mut srv, mut &now)
+	out = log.reload_report(srv, n)
+	assert out.contains('b: reload') && !out.contains('a.vs') && !out.contains('reloaded'), out
+	// One poll: the retry is counted, nothing new is printed.
+	now += 250_000_000
+	n = srv.poll_scripts(now)
+	assert n == 1
+	assert log.reload_report(srv, n) == ''
+}
+
+fn input_field(srv &protocol.Server, field u16) u64 {
+	id := srv.registry().find(ecs.input_name) or { panic('no Input') }
+	return srv.world().store(id).get_raw(0, field)
+}
+
+fn request(mut srv protocol.Server, method string, params string) {
+	play_request(mut srv, '{"jsonrpc":"2.0","id":1,"method":"${method}","params":${params}}') or {
+		panic('${method}: ${err}')
+	}
+}
+
+const input_scene = '{"format":"vscene","version":2,"capacity":64,"components":[{"name":"Input","fields":[{"name":"left","type":"bool"},{"name":"right","type":"bool"},{"name":"up","type":"bool"},{"name":"down","type":"bool"},{"name":"action","type":"bool"},{"name":"restart","type":"bool"}]}],"entities":[
+{"components":{"Input":{}}}
+]}'
+
+fn test_host_keys_are_not_undo_steps() {
+	dir := game_dir('undo')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.write_file(os.join_path(dir, 'scene.vscene'), test_scene)!
+	mut srv := play_server()
+	defer {
+		srv.close()
+	}
+	preload(mut srv, dir)!
+	request(mut srv, 'component.set', '{"entity":0,"component":"Transform","field":"x","value":5}')
+	mut keys := PlayKeys.new()
+	for mask in [u8(0b0010), 0] {
+		keys.send(mut srv, mask)
+		srv.advance(1)
+	}
+	request(mut srv, 'history.undo', '{}')
+	assert math.f32_from_bits(u32(srv.world().store(ecs.transform_id).get_raw(0, 0))) == 0
+	assert input_field(srv, 1) == 0
+}
+
+fn test_keys_release_retry_and_new_world() {
+	dir := game_dir('send')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.write_file(os.join_path(dir, 'scene.vscene'), input_scene)!
+	mut srv := protocol.Server.new(sim.Config{ capacity: 64, queue_capacity: 4, record_capacity: 1024 })!
+	defer {
+		srv.close()
+	}
+	preload(mut srv, dir)!
+	mut keys := PlayKeys.new()
+	// Six changes, four queue slots: the rejected two are sent on the next tick.
+	keys.send(mut srv, 0b111111)
+	srv.advance(1)
+	assert input_field(srv, 3) == 1 && input_field(srv, 4) == 0
+	keys.send(mut srv, 0b111111)
+	srv.advance(1)
+	assert input_field(srv, 4) == 1 && input_field(srv, 5) == 1
+	// Release.
+	keys.send(mut srv, 0b110010)
+	srv.advance(1)
+	assert input_field(srv, 0) == 0 && input_field(srv, 1) == 1 && input_field(srv, 3) == 0
+	// A new world (same entity id): held keys are sent again.
+	preload(mut srv, dir)!
+	assert input_field(srv, 1) == 0
+	keys.send(mut srv, 0b0010)
+	srv.advance(1)
+	assert input_field(srv, 1) == 1
+	// Input removed and added back on the same entity.
+	request(mut srv, 'component.remove', '{"entity":0,"component":"Input"}')
+	keys.send(mut srv, 0b0010)
+	srv.advance(1)
+	request(mut srv, 'component.add', '{"entity":0,"component":"Input"}')
+	keys.send(mut srv, 0b0010)
+	srv.advance(1)
+	assert input_field(srv, 1) == 1
 }

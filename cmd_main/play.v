@@ -215,6 +215,8 @@ fn PlayKeys.new() PlayKeys {
 // Queues the keys that changed since they were last accepted; the caller advances before the next request.
 fn (mut k PlayKeys) send(mut srv protocol.Server, cur u8) {
 	entity, comp := input_target(srv) or {
+		// Input may come back on the same entity: held keys are sent again then.
+		k.sent = 0
 		if !k.warned {
 			k.warned = true
 			eprintln('vcore: no entity with Input; keys are ignored')
@@ -275,12 +277,21 @@ fn scene_box(w &ecs.World, reg &ecs.Registry) Box {
 fn frame_camera(b Box, w int, h int) render.Camera {
 	bw := b.max_x - b.min_x
 	bh := b.max_y - b.min_y
-	if w <= 0 || h <= 0 || (bw <= 0 && bh <= 0) {
+	if w <= 0 || h <= 0 {
 		return render.Camera{}
 	}
+	cx := (b.min_x + b.max_x) / 2
+	cy := (b.min_y + b.max_y) / 2
+	// A box without size (one point): default zoom there. Box{} gives the default camera.
+	if bw <= 0 && bh <= 0 {
+		return render.Camera{
+			cx: cx
+			cy: cy
+		}
+	}
 	return render.Camera{
-		cx:     (b.min_x + b.max_x) / 2
-		cy:     (b.min_y + b.max_y) / 2
+		cx:     cx
+		cy:     cy
 		view_h: math.max(bh, bw * f32(h) / f32(w)) * 1.1
 	}
 }
@@ -314,10 +325,10 @@ fn (mut c LogCursor) start(rows []sim.ScriptError) int {
 // What goes to stderr while playing: script log() records, runtime errors and failed reloads.
 struct PlayLog {
 mut:
-	cur       LogCursor
-	gen       u64
-	tick      u64
-	last_fail string
+	cur   LogCursor
+	gen   u64
+	tick  u64
+	fails map[string]string // script name -> its last printed failure
 }
 
 fn (mut l PlayLog) poll(srv &protocol.Server) {
@@ -340,27 +351,49 @@ fn (mut l PlayLog) poll(srv &protocol.Server) {
 		print_record(rows[i])
 	}
 	if end < rows.len {
-		more := '… ${rows.len - end} more'
+		n := (rows.len - end).str()
+		more := '… ${n} more'
 		eprintln(more)
-		unsafe { more.free() }
+		unsafe {
+			n.free()
+			more.free()
+		}
 	}
 }
 
 fn print_record(r sim.ScriptError) {
+	line := record_line(r)
+	eprintln(line)
+	unsafe { line.free() }
+}
+
+// `[tick] value` for log(); `[tick] script:line:col code message` for an error, without the position if no script is named.
+// Integers go through .str() and are freed: integer interpolation leaves a block behind under -gc none.
+fn record_line(r sim.ScriptError) string {
+	tick := r.tick.str()
 	// The value text (info) or the code name (error).
 	s := if r.kind == .info { value_text(r.value) } else { r.code.name() }
-	line := if r.kind != .info {
-		'[${r.tick}] ${r.script}:${r.line}:${r.col} ${s} ${r.message}'
-	} else if r.message != '' {
-		'[${r.tick}] ${r.message} ${s}'
-	} else {
-		'[${r.tick}] ${s}'
+	defer {
+		unsafe {
+			tick.free()
+			s.free()
+		}
 	}
-	eprintln(line)
-	unsafe {
-		s.free()
-		line.free()
+	if r.kind == .info {
+		return '[${tick}] ${s}'
 	}
+	if r.script == '' {
+		return '[${tick}] ${s} ${r.message}'
+	}
+	line := r.line.str()
+	col := r.col.str()
+	defer {
+		unsafe {
+			line.free()
+			col.free()
+		}
+	}
+	return '[${tick}] ${r.script}:${line}:${col} ${s} ${r.message}'
 }
 
 fn value_text(v vscript.Value) string {
@@ -383,40 +416,65 @@ fn refusal_text(r u8) string {
 	}
 }
 
-// After a reload attempt: the compile errors and refusals, or one line if there are none.
-fn (mut l PlayLog) reloaded(srv &protocol.Server) {
+// What to print after poll_scripts made `tried` reload attempts: the failures that changed, and one line if another
+// script was reloaded (or attempted). The caller frees the result.
+fn (mut l PlayLog) reload_report(srv &protocol.Server, tried int) string {
 	mut sb := strings.new_builder(256)
-	mut pending := false
+	mut fresh := 0
+	mut pending := 0 // scripts whose reload is retried (and counted) on every poll
 	for i in 0 .. srv.script_count() {
 		info := srv.script_info_at(i)
-		if info.refusal != protocol.refusal_none {
-			pending = true
-			line := 'vcore: ${info.name}: reload ${refusal_text(info.refusal)}'
-			sb.writeln(line)
-			unsafe { line.free() }
+		if info.refusal == protocol.refusal_recording || info.refusal == protocol.refusal_busy {
+			pending++
 		}
-		if !info.ok {
-			for j, e in srv.script_compile_errors(info.name) {
-				line := '${srv.script_compile_error_file(info.name, j)}:${e.line}:${e.col} ${e.message}'
-				sb.writeln(line)
-				unsafe { line.free() }
+		failure := script_failure(srv, info)
+		last := l.fails[info.name] or { '' }
+		if failure == last {
+			unsafe { failure.free() }
+			continue
+		}
+		if failure != '' {
+			fresh++
+			sb.write_string(failure)
+		}
+		l.fails[info.name] = failure
+		unsafe { last.free() }
+	}
+	if tried - pending > fresh {
+		sb.writeln('vcore: script(s) reloaded (or attempted)')
+	}
+	out := sb.str()
+	unsafe { sb.free() }
+	return out
+}
+
+// The refusal and compile errors of one script as lines; empty if it has none.
+fn script_failure(srv &protocol.Server, info protocol.ScriptInfo) string {
+	if info.ok && info.refusal == protocol.refusal_none {
+		return ''
+	}
+	mut sb := strings.new_builder(128)
+	if info.refusal != protocol.refusal_none {
+		line := 'vcore: ${info.name}: reload ${refusal_text(info.refusal)}'
+		sb.writeln(line)
+		unsafe { line.free() }
+	}
+	if !info.ok {
+		for j, e in srv.script_compile_errors(info.name) {
+			row := e.line.str()
+			col := e.col.str()
+			line := '${srv.script_compile_error_file(info.name, j)}:${row}:${col} ${e.message}'
+			sb.writeln(line)
+			unsafe {
+				row.free()
+				col.free()
+				line.free()
 			}
 		}
 	}
-	block := sb.str()
+	out := sb.str()
 	unsafe { sb.free() }
-	// A pending reload is retried (and counted) on every poll: the same failure is printed once.
-	if pending && block == l.last_fail {
-		unsafe { block.free() }
-		return
-	}
-	if block == '' {
-		eprintln('vcore: script(s) reloaded')
-	} else {
-		eprint(block)
-	}
-	unsafe { l.last_fail.free() }
-	l.last_fail = block
+	return out
 }
 
 // Writes the recording; false if it was not saved.

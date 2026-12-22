@@ -245,6 +245,11 @@ fn host_window(o RunOpts) int {
 	}
 	mut frame := 0
 	mut code := 0
+	if play {
+		// A capture.screenshot request in the first pass already sees the framed camera.
+		ww, wh := win.size()
+		ctx.cam = frame_camera(box, ww, wh)
+	}
 	for {
 		if drain_agent(ch, mut srv) {
 			eof = true
@@ -252,7 +257,9 @@ fn host_window(o RunOpts) int {
 		// Scripts loaded from files are reloaded if they changed (at most every 250 ms).
 		reloaded := srv.poll_scripts(i64(platform.now_ns()))
 		if play && reloaded > 0 {
-			log.reloaded(&srv)
+			report := log.reload_report(&srv, reloaded)
+			eprint(report)
+			unsafe { report.free() }
 		} else if reloaded > 0 {
 			// stderr: stdout is reserved for protocol responses; details are in script.list (hash, compile_errors).
 			// A pending 1008/1017 retry is counted on every poll: do not flood stderr (report at most every 5 s).
