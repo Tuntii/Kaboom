@@ -812,3 +812,48 @@ fn test_icon_button_ex_disabled_never_clicks() {
 	wgt_frame(mut c, release_at(5, 40), body)
 	assert t.ok == 1
 }
+
+// Top edge of the label glyphs (left of the field) of a property row whose field has this error.
+fn wgt_label_top(err_text string) f32 {
+	mut atl := wgt_atlas()
+	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
+	mut v := f32(1)
+	mut l := &DrawList(unsafe { nil })
+	for _ in 0 .. 2 {
+		c.begin(Input{ mouse_x: -1, mouse_y: -1 }, 400, 300, 1.0)
+		c.property_row_begin('size')
+		c.number_field_ex('f', mut &v, NumberFieldOpts{ error: err_text })
+		c.property_row_end()
+		l = c.end()
+	}
+	f := c.last_rect('f') or { panic('no field') }
+	mut top := f32(1e9)
+	for i in 0 .. l.len() {
+		cmd := l.at(i)
+		if cmd.kind == u32(DrawKind.glyph) && cmd.x < f.x && cmd.y < top {
+			top = cmd.y
+		}
+	}
+	return top
+}
+
+// An error text below the field does not move the label.
+fn test_property_label_stays_when_field_has_error() {
+	ok := wgt_label_top('')
+	assert ok < 100
+	assert wgt_label_top('out of range') == ok
+}
+
+// Running state: accent colors only while on.
+fn test_icon_button_on_uses_accent() {
+	mut atl := wgt_atlas()
+	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
+	c.begin(Input{ mouse_x: -1, mouse_y: -1 }, 400, 300, 1.0)
+	c.icon_button_on('Play', .play, false)
+	off := c.end()
+	assert wgt_count_cmds(off, .rect, u32(selection_bg)) == 0
+	c.begin(Input{ mouse_x: -1, mouse_y: -1 }, 400, 300, 1.0)
+	c.icon_button_on('Play', .play, true)
+	on := c.end()
+	assert wgt_count_cmds(on, .rect, u32(selection_bg)) == 1
+}

@@ -108,7 +108,6 @@ fn (mut e Editor) sp_layout_sync(mut srv protocol.Server) {
 			e.ins.grouping = false
 		}
 		e.ins.reset_layout()
-		e.hier.reset_layout(srv.registry())
 	}
 }
 

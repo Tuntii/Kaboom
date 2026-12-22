@@ -457,6 +457,8 @@ pub:
 	max      f32
 	readonly bool   // not focusable, not draggable, not editable; the text is text_muted
 	error    string // text owned by the caller; no allocation per frame
+	invalid  bool   // only the red edge: fields that share a row show their error text below the row
+	prefix   string // short field name inside the box, before the value (fields that share a row)
 	// drag_clamp: only the drag output and the Esc start are clamped to [drag_min, drag_max] (including the shown value).
 	// A typed value is not clamped: the caller can report that it is outside the range.
 	drag_clamp bool
@@ -577,7 +579,7 @@ pub fn (mut c Context) number_field_ex(label string, mut value &f32, o NumberFie
 		})
 		c.pop_id()
 	}
-	edge := if err {
+	edge := if err || o.invalid {
 		danger
 	} else if it.focused && !ro {
 		accent
@@ -589,7 +591,7 @@ pub fn (mut c Context) number_field_ex(label string, mut value &f32, o NumberFie
 		width:       w
 		height:      fixed(control_h)
 		padding:     pad_xy(space_2, 0)
-		gap:         space_2
+		gap:         if o.prefix.len > 0 { space_1 } else { space_2 }
 		align_cross: .center
 		bg:          surface_2
 		border:      edge
@@ -598,13 +600,21 @@ pub fn (mut c Context) number_field_ex(label string, mut value &f32, o NumberFie
 		clip:        true
 	})
 	fg := if ro { text_muted } else { text_primary }
+	shown := if c.num_id == id { c.num_buf.str() } else { unsafe { tos(&c.num_bufs[k][0], n) } }
+	mut unit_fits := true
+	if o.prefix.len > 0 {
+		c.text(o.prefix, .label, text_muted)
+		// In a half-width box the number wins over its unit.
+		used := c.atl.measure(o.prefix, .label) + c.atl.measure(shown, .mono) + c.atl.measure(o.unit, .body) + 3 * space_1
+		unit_fits = used <= c.prev_inner_w(id, space_2)
+	}
 	if c.num_id == id {
 		c.field_text(&c.num_buf, c.num_cur, .mono, fg, true)
 	} else {
-		c.text(unsafe { tos(&c.num_bufs[k][0], n) }, .mono, fg)
+		c.text(shown, .mono, fg)
 	}
 	c.spacer()
-	if o.unit.len > 0 {
+	if o.unit.len > 0 && unit_fits {
 		c.text(o.unit, .body, if ro { text_muted } else { text_secondary })
 	}
 	c.close()

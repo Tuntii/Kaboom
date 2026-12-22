@@ -71,14 +71,6 @@ fn sp_click(mut c ui.Context, mut e Editor, mut srv protocol.Server, r ui.Rect) 
 	sp_frame(mut c, mut e, mut srv, sp_mouse(x, y, false, false, true))
 }
 
-fn sp_set_letter(mut e Editor, i int, ch u8) {
-	e.hier.letters[i] = ch
-}
-
-fn sp_letter(e &Editor, i int) u8 {
-	return e.hier.letters[i]
-}
-
 fn sp_idle(mut c ui.Context, mut e Editor, mut srv protocol.Server, n int, t0 f64) {
 	for k in 0 .. n {
 		sp_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1, time_ms: t0 + f64(k) * 16 })
@@ -251,15 +243,17 @@ fn test_layout_gen_resets_inspector_errors() {
 	}
 	sp_put(p, '@component Health { hp f32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n')
 	sp_load(mut srv, 'hp', p)
+	sp_rpc(mut srv, 'entity.spawn', '{"components":{"Transform":{},"Health":{"hp":5}}}')
 	mut atl := ui.Atlas.build(1.0) or { panic(err) }
 	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
 	mut e := Editor.new('')
 	sp_idle(mut c, mut e, mut srv, 3, 0)
+	assert e.hier.comp(0) == 'Health'
 	e.ins.set_range_err(ecs.EntityID(0), 0, 0, 'X', ecs.FieldSchema{})
 	e.ins.group_comp = 5
 	assert e.ins.errs[0].used
-	// Badge letters left over from the old registry.
-	sp_set_letter(mut e, 0, `?`)
+	// A row text left over from the old registry.
+	e.hier.comps[0][0] = `?`
 	gen := srv.layout_generation()
 	sp_put(p, '@component Health { hp f32\n armor i32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n')
 	sp_rpc(mut srv, 'script.reload', '{"name":"hp"}')
@@ -269,7 +263,7 @@ fn test_layout_gen_resets_inspector_errors() {
 		assert !e.ins.errs[k].used
 	}
 	assert e.ins.group_comp == 0
-	assert sp_letter(&e, 0) == `T`
+	assert e.hier.comp(0) == 'Health'
 	// Not reset again with the same counter.
 	e.ins.set_range_err(ecs.EntityID(0), 0, 0, 'X', ecs.FieldSchema{})
 	sp_idle(mut c, mut e, mut srv, 2, 200)

@@ -65,10 +65,19 @@ pub fn (mut c Context) icon_button(label string, i Icon, active bool) bool {
 
 // Disabled icon button: not clickable, the icon is drawn in text_muted (same rule as button_ex).
 pub fn (mut c Context) icon_button_ex(label string, i Icon, active bool, enabled bool) bool {
+	return c.icon_button_colors(label, i, active, enabled, surface_2, text_primary)
+}
+
+// Icon button of something that keeps running: accent colors while it is on.
+pub fn (mut c Context) icon_button_on(label string, i Icon, on bool) bool {
+	return c.icon_button_colors(label, i, on, true, selection_bg, accent_hover)
+}
+
+fn (mut c Context) icon_button_colors(label string, i Icon, active bool, enabled bool, active_bg Color, active_fg Color) bool {
 	id := c.id(label)
 	it := c.interact(id, enabled)
 	t := c.hover_t(id, enabled && it.hovered)
-	bg := if active { surface_2 } else { mix(surface_hover.with_alpha(0), surface_hover, t) }
+	bg := if active { active_bg } else { mix(surface_hover.with_alpha(0), surface_hover, t) }
 	c.open(label, Box{
 		width:       fixed(control_h)
 		height:      fixed(control_h)
@@ -80,12 +89,24 @@ pub fn (mut c Context) icon_button_ex(label string, i Icon, active bool, enabled
 	c.icon(i, if !enabled {
 		text_muted
 	} else if active {
-		text_primary
+		active_fg
 	} else {
 		text_secondary
 	})
 	c.close()
 	return enabled && it.clicked
+}
+
+// Color sample. It has no id: a click on it belongs to the parent (e.g. a list row).
+pub fn (mut c Context) swatch(size f32, color Color, radius f32) {
+	c.leaf(.plain, Box{
+		width:    fixed(size)
+		height:   fixed(size)
+		bg:       color
+		border:   border_strong
+		border_w: 1
+		radius:   radius
+	})
 }
 
 // The value bool parameter cannot be mut in V; the caller passes a &bool.
@@ -143,6 +164,10 @@ pub fn (mut c Context) checkbox_ex(label string, mut value &bool, enabled bool) 
 
 // When extra content is needed on the right, this pair is used instead of list_row.
 pub fn (mut c Context) list_row_begin(label string, selected bool) Interaction {
+	return c.list_row_begin_pad(label, selected, pad_xy(space_3, 0))
+}
+
+pub fn (mut c Context) list_row_begin_pad(label string, selected bool, padding Pad) Interaction {
 	id := c.id(label)
 	it := c.interact(id, true)
 	t := c.hover_t(id, it.hovered)
@@ -151,7 +176,7 @@ pub fn (mut c Context) list_row_begin(label string, selected bool) Interaction {
 		dir:         .row
 		width:       grow()
 		height:      fixed(row_h)
-		padding:     pad_xy(space_3, 0)
+		padding:     padding
 		gap:         space_2
 		align_cross: .center
 		bg:          bg
@@ -356,11 +381,14 @@ pub fn (mut c Context) property_row_begin(label string) {
 		width:       grow()
 		height:      fit()
 		gap:         space_2
-		align_cross: .center
+		align_cross: .start
 	})
+	// The label is centered on the field's box, not on the row: an error text below the field does not move it.
 	c.open('prop_label', Box{
-		width:  fixed(label_col_w)
-		height: fit()
+		dir:         .row
+		width:       fixed(label_col_w)
+		height:      fixed(control_h)
+		align_cross: .center
 	})
 	c.text(label, .label, text_secondary)
 	c.close()

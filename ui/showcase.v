@@ -53,7 +53,7 @@ pub fn ShowcaseState.new() ShowcaseState {
 }
 
 const hier_names = ['#0', '#1', '#2', '#3', '#4', '#5', '#6', '#7', '#8', '#9', '#10', '#11']
-const hier_badges = ['T S', 'T B S', 'T S', 'T S', 'T B S', 'T S', 'T S', 'T B S', 'T S', 'T S', 'T B S', 'T S']
+const hier_comps = ['Sprite', 'Body', 'Wall', 'Sprite', 'Body', 'Wall', 'Sprite', 'Body', 'Wall', 'Sprite', 'Body', 'Wall']
 const showcase_icons = [Icon.play, .pause, .step, .undo, .redo, .plus, .trash, .save, .folder, .chevron_right,
 	.chevron_down, .move, .eye, .warning, .close, .check, .refresh, .copy]
 const icon_labels = ['Play', 'Pause', 'Step', 'Undo', 'Redo', 'Add', 'Delete', 'Save', 'Folder', 'Right arrow',
@@ -128,9 +128,14 @@ fn showcase_editor(mut c Context, mut st ShowcaseState) {
 		if it.clicked {
 			st.selected = k
 		}
+		c.swatch(10, if k == st.selected { rgba(u8(st.r * 255), u8(st.g * 255), u8(st.b * 255), 255) } else { text_secondary }, if k % 3 == 1 {
+			5
+		} else {
+			2
+		})
 		c.text(hier_names[k], .body, text_primary)
 		c.spacer()
-		c.text(hier_badges[k], .caption, text_muted)
+		c.text(hier_comps[k], .caption, text_muted)
 		c.list_row_end()
 	}
 	c.virtual_list_end()

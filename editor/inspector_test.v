@@ -1,6 +1,7 @@
 module editor
 
 import ecs
+import math
 import os
 import protocol
 import sim
@@ -110,10 +111,12 @@ fn test_inspector_shows_components_and_fields() {
 	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
 	mut e := Editor.new('')
 	ins_setup(mut c, mut e, mut srv)
-	for f in ['x', 'y', 'prev_x', 'prev_y'] {
+	for f in ['x', 'y'] {
 		r := ins_field_rect(&e, &c, &srv, ecs.transform_id, f)
 		assert r.h > 0
 	}
+	// prev_* is the interpolation's own state: it is not shown.
+	assert e.inspector_rect(&c, hit_field, ecs.transform_id, ins_field_index(&srv, ecs.transform_id, 'prev_x')) == none
 	for f in ['size', 'r', 'g', 'b'] {
 		r := ins_field_rect(&e, &c, &srv, ecs.sprite_id, f)
 		assert r.h > 0
@@ -211,7 +214,9 @@ fn test_out_of_range_shows_error_and_sends_nothing() {
 	assert e.ins.err_text(ecs.EntityID(id), ecs.sprite_id, ri) == 'Sprite.r must be in [0, 1]'
 	assert ins_field_value(&srv, id, ecs.sprite_id, 'r') == 0
 	assert ins_undo_count(&srv) == undo0
-	// A valid typed value clears the error.
+	// The error text is below the color row: r, g and b stay on one line and the next row moves down.
+	g := ins_field_rect(&e, &c, &srv, ecs.sprite_id, 'g')
+	assert ins_field_rect(&e, &c, &srv, ecs.sprite_id, 'r') == r && g.y == r.y && g.h == r.h
 	// A rejected value stays in the field edit; Esc leaves the edit and clears the error.
 	ins_frame(mut c, mut e, mut srv, ins_key(x, y, .escape))
 	assert e.ins.err_text(ecs.EntityID(id), ecs.sprite_id, ri) == ''
@@ -238,7 +243,7 @@ fn test_drag_clamps_to_schema_range() {
 	assert ins_field_value(&srv, id, ecs.sprite_id, 'r') == 1
 }
 
-fn test_readonly_prev_fields_not_editable() {
+fn test_readonly_script_field_not_editable() {
 	mut srv := ins_server()
 	defer {
 		srv.close()
@@ -247,11 +252,12 @@ fn test_readonly_prev_fields_not_editable() {
 	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
 	mut e := Editor.new('')
 	id := ins_setup(mut c, mut e, mut srv)
-	before := ins_field_value(&srv, id, ecs.transform_id, 'prev_x')
-	r := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'prev_x')
+	meter := ins_add_meter(mut c, mut e, mut srv, id)
+	before := ins_field_value(&srv, id, meter, 'level')
+	r := ins_field_rect(&e, &c, &srv, meter, 'level')
 	undo0 := ins_undo_count(&srv)
 	ins_drag(mut c, mut e, mut srv, r.x + r.w / 2, r.y + r.h / 2, r.x + r.w / 2 + 40)
-	assert ins_field_value(&srv, id, ecs.transform_id, 'prev_x') == before
+	assert ins_field_value(&srv, id, meter, 'level') == before
 	assert ins_undo_count(&srv) == undo0
 	assert !e.ins.grouping
 }
@@ -512,11 +518,12 @@ fn test_text_rows_are_boxed_like_readonly_fields() {
 	mut atl := ui.Atlas.build(1.0) or { panic(err) }
 	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
 	mut e := Editor.new('')
-	_, comp := ins_health_setup(mut c, mut e, mut srv)
+	id, comp := ins_health_setup(mut c, mut e, mut srv)
+	meter := ins_add_meter(mut c, mut e, mut srv, id)
 	t := e.inspector_rect(&c, hit_text, comp, ins_field_index(&srv, comp, 'target')) or { panic('no box') }
 	k := e.inspector_rect(&c, hit_text, comp, ins_field_index(&srv, comp, 'kind')) or { panic('no box') }
-	px := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'prev_x')
-	py := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'prev_y')
+	px := ins_field_rect(&e, &c, &srv, meter, 'level')
+	py := ins_field_rect(&e, &c, &srv, meter, 'peak')
 	assert k.y - t.y == py.y - px.y // same row rhythm
 	assert t.h == ui.control_h && k.h == ui.control_h
 	assert t.x == px.x && t.w == px.w
@@ -716,14 +723,15 @@ fn test_inspector_scrolls_to_add_component() {
 	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
 	mut e := Editor.new('')
 	id := ins_setup(mut c, mut e, mut srv)
-	for comp in ['Body', 'Dynamics', 'Collider'] {
+	e.right_w = 240 // narrow panel: every field is on its own row
+	for comp in ['Body', 'Dynamics', 'Collider', 'Wall'] {
 		srv.handle('{"jsonrpc":"2.0","id":1,"method":"component.add","params":{"entity":${id},"component":"${comp}"}}') or {
 			panic('no response')
 		}
 	}
 	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
 	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
-	panel := c.last_rect('inspector') or { panic('no panel') }
+	panel := c.last_rect('ins_body') or { panic('no panel') }
 	before := e.inspector_rect(&c, hit_add, 0, 0) or { panic('no add button') }
 	assert before.y + before.h > panel.y + panel.h
 	f := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'x')
@@ -734,4 +742,75 @@ fn test_inspector_scrolls_to_add_component() {
 	}
 	after := e.inspector_rect(&c, hit_add, 0, 0) or { panic('no add button') }
 	assert after.y >= panel.y && after.y + after.h <= panel.y + panel.h
+}
+
+// Meter: a script component with two read-only f32 fields; added to the entity.
+fn ins_add_meter(mut c ui.Context, mut e Editor, mut srv protocol.Server, id u64) u16 {
+	srv.handle('{"jsonrpc":"2.0","id":1,"method":"component.define","params":{"name":"Meter","fields":[{"name":"level","type":"f32","readonly":true},{"name":"peak","type":"f32","readonly":true}]}}') or {
+		panic('no response')
+	}
+	srv.handle('{"jsonrpc":"2.0","id":1,"method":"component.add","params":{"entity":${id},"component":"Meter"}}') or {
+		panic('no response')
+	}
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	return srv.registry().find('Meter') or { panic('no Meter') }
+}
+
+// x/y pairs and r g b share a row in a wide panel and are split in a narrow one.
+fn test_vector_and_color_fields_share_a_row() {
+	mut srv := ins_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	ins_setup(mut c, mut e, mut srv)
+	x := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'x')
+	y := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'y')
+	assert x.y == y.y && x.w == y.w && y.x > x.x + x.w
+	r := ins_field_rect(&e, &c, &srv, ecs.sprite_id, 'r')
+	g := ins_field_rect(&e, &c, &srv, ecs.sprite_id, 'g')
+	b := ins_field_rect(&e, &c, &srv, ecs.sprite_id, 'b')
+	assert r.y == g.y && g.y == b.y && r.w == g.w && g.w == b.w
+	size := ins_field_rect(&e, &c, &srv, ecs.sprite_id, 'size')
+	assert ins_near(b.x + b.w, size.x + size.w) && ins_near(y.x + y.w, size.x + size.w)
+	e.right_w = 240
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	ins_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
+	nx := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'x')
+	ny := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'y')
+	assert ny.y > nx.y && nx.x == ny.x
+}
+
+fn ins_near(a f32, b f32) bool {
+	return a - b < 0.6 && b - a < 0.6
+}
+
+fn test_group_len_and_pair_label() {
+	f := fn (name string) ecs.FieldSchema {
+		return ecs.FieldSchema{ name: name, typ: .f32_ }
+	}
+	assert group_len([f('x'), f('y')], 0) == 2
+	assert group_len([f('dir_x'), f('dir_y')], 0) == 2
+	assert group_len([f('dir_x'), f('pos_y')], 0) == 1
+	assert group_len([f('max'), f('try')], 0) == 1
+	assert group_len([f('x'), ecs.FieldSchema{ name: 'y', typ: .i32_ }], 0) == 1
+	assert group_len([f('x'), ecs.FieldSchema{ name: 'y', typ: .f32_, unit: 'm' }], 0) == 1
+	assert group_len([f('r'), f('g'), f('b')], 0) == 3
+	assert group_len([f('r'), f('g')], 0) == 1
+	assert group_len([f('x')], 0) == 1
+	assert pair_label(ecs.body_id, 'vx') == 'Velocity'
+	assert pair_label(200, 'dir_x') == 'dir'
+	assert pair_label(200, 'x') == 'x, y'
+}
+
+fn test_color_channel_bytes() {
+	assert channel(0) == 0
+	assert channel(1) == 255
+	assert channel(7) == 255
+	assert channel(-1) == 0
+	assert channel(0.5) == 128
+	assert channel(f32(math.nan())) == 0
 }
