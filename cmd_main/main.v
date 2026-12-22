@@ -6,6 +6,7 @@ import sim
 
 const usage_text = 'usage: vcore headless [--capacity N] [--root DIR]
        vcore run [--capacity N] [--width W] [--height H] [--hidden] [--paused] [--root DIR]
+       vcore play <folder> [--record PATH] [--width W] [--height H] [--hidden] [--frames N] [--screenshot PATH]
        vcore gallery [--page editor|widgets] [--width W] [--height H] [--scale S] [--hidden] [--frames N]
                      [--screenshot PATH] [--open-menu] [--hover-tooltip]
        vcore editor [scene] [--width W] [--height H] [--scale S] [--hidden] [--frames N] [--screenshot PATH] [--screenshot-after-eof] [--root DIR]
@@ -13,7 +14,7 @@ const usage_text = 'usage: vcore headless [--capacity N] [--root DIR]
         the Open/Save actions of the editor file bar and the starting scene also follow this rule; the --screenshot flag does not; symbolic links and junction points are not resolved)
        (--scale S: window W*S x H*S physical pixels, not DPI-aware; the capture is the same on every machine)'
 
-// Usage: vcore headless | vcore run. headless reads lines from stdin and writes each response as a single line.
+// Usage: vcore headless | vcore run | vcore play. headless reads lines from stdin and writes each response as a single line.
 @[console]
 fn main() {
 	args := os.args[1..]
@@ -23,6 +24,7 @@ fn main() {
 	match args[0] {
 		'headless' { run_headless(args[1..]) }
 		'run' { run_window(args[1..]) }
+		'play' { run_play(args[1..]) }
 		'gallery' { run_gallery(args[1..]) }
 		'editor' { run_editor(args[1..]) }
 		else { usage() }

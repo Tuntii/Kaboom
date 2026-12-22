@@ -145,6 +145,17 @@ pub fn (mut s Server) advance(steps u32) {
 	s.changes += u64(steps)
 }
 
+// Queues a command of the host itself (keys), outside a request. The caller has to advance before the next request:
+// a request assumes an empty queue and would flush the waiting command as part of itself.
+pub fn (mut s Server) push(c cmd.Command) cmd.PushResult {
+	return s.engine.push(c)
+}
+
+// Runtime errors and log records with tick >= since_tick, oldest first; the caller frees the array.
+pub fn (s &Server) runtime_errors(since_tick u64) []sim.ScriptError {
+	return s.engine.runtime_errors(since_tick)
+}
+
 pub fn (s &Server) world() &ecs.World {
 	return &s.engine.world
 }

@@ -167,6 +167,11 @@ fn key_down(vk int) int {
 	return if C.GetKeyState(vk) < 0 { 1 } else { 0 }
 }
 
+// Whether the virtual key is held (GetKeyState: as of the last processed message). The caller checks focus.
+pub fn (w &Window) key_held(vk int) bool {
+	return key_down(vk) != 0
+}
+
 // Button state; the mouse is captured on the first press and released when the last button goes up.
 fn set_button(hwnd voidptr, b int, is_down bool) {
 	mut p := C.vcore_in_ptr()

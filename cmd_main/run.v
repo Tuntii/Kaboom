@@ -22,6 +22,11 @@ mut:
 	hidden   bool
 	paused   bool
 	root     string
+	// vcore play only; dir is empty for run.
+	dir        string
+	record     string
+	frames     int
+	screenshot string
 }
 
 // Window and drawing state. The screenshot hook reaches this structure through a C static pointer.
@@ -33,6 +38,7 @@ mut:
 	qf    render.QuadFields
 	alpha f32
 	fbo   render.Fbo // for screenshots; lazily set up on the first capture
+	cam   render.Camera
 }
 
 fn parse_run_opts(args []string) RunOpts {
@@ -127,7 +133,7 @@ fn capture_frame(path string) !(int, int) {
 	// Drawn to the FBO instead of the back buffer: the frame shown on screen is not affected by this capture.
 	c.fbo.resize(w, h)!
 	c.fbo.bind()
-	c.rend.draw(render.Camera{}, w, h, n)
+	c.rend.draw(c.cam, w, h, n)
 	render.finish()
 	mut px := []u8{len: w * h * 4}
 	defer {
@@ -141,13 +147,20 @@ fn capture_frame(path string) !(int, int) {
 	return w, h
 }
 
-// Windowed loop: stdin is read on a separate thread, and GL runs on the main thread.
 fn run_window(args []string) {
+	code := host_window(parse_run_opts(args))
+	if code != 0 {
+		exit(code)
+	}
+}
+
+// Windowed loop of run and play: stdin is read on a separate thread, and GL runs on the main thread. Returns the exit code.
+fn host_window(o RunOpts) int {
 	platform.begin_timer_period()
 	defer {
 		platform.end_timer_period()
 	}
-	o := parse_run_opts(args)
+	play := o.dir != ''
 	mut srv := protocol.Server.new(sim.Config{ capacity: o.capacity }) or {
 		eprintln('vcore: ${err}')
 		exit(1)
@@ -159,7 +172,25 @@ fn run_window(args []string) {
 		eprintln('vcore: ${err}')
 		exit(2)
 	}
+	// Preload runs before the window exists: its errors show without a GL context.
+	mut box := Box{}
+	mut title := 'V-Core'
+	if play {
+		preload(mut srv, o.dir) or {
+			eprintln('vcore: ${err}')
+			return 1
+		}
+		if o.record != '' {
+			_ = play_request(mut srv, '{"jsonrpc":"2.0","id":1,"method":"record.start"}') or {
+				eprintln('vcore: ${err}')
+				return 1
+			}
+		}
+		box = scene_box(srv.world(), srv.registry())
+		title = 'Kaboom — ${folder_name(o.dir)}'
+	}
 	mut win := platform.Window.new(platform.WindowConfig{
+		title:   title
 		width:   o.width
 		height:  o.height
 		visible:   !o.hidden
@@ -205,13 +236,24 @@ fn run_window(args []string) {
 	mut acc := u64(0)
 	mut eof := false
 	mut last_note := u64(0)
+	mut keys := PlayKeys.new()
+	mut log := PlayLog{}
+	mut last_log := u64(0)
+	// Made once: a closure allocates. key_held reads only the keyboard, so the copy of win is enough.
+	held := fn [win] (vk int) bool {
+		return win.key_held(vk)
+	}
+	mut frame := 0
+	mut code := 0
 	for {
 		if drain_agent(ch, mut srv) {
 			eof = true
 		}
 		// Scripts loaded from files are reloaded if they changed (at most every 250 ms).
 		reloaded := srv.poll_scripts(i64(platform.now_ns()))
-		if reloaded > 0 {
+		if play && reloaded > 0 {
+			log.reloaded(&srv)
+		} else if reloaded > 0 {
 			// stderr: stdout is reserved for protocol responses; details are in script.list (hash, compile_errors).
 			// A pending 1008/1017 retry is counted on every poll: do not flood stderr (report at most every 5 s).
 			t := platform.now_ns()
@@ -225,10 +267,16 @@ fn run_window(args []string) {
 		if !win.poll() {
 			break
 		}
+		// input() consumes the frame's events; nothing else reads them here.
+		focused := play && win.input().focused
 		now := platform.now_ns()
 		acc += now - last
 		last = now
 		steps, rem := sim.steps_for(acc, sim.step_ns, 8)
+		if play && steps > 0 && !srv.paused() {
+			// Pushed right before advance: a protocol request assumes an empty queue, and would flush a waiting key command as its own.
+			keys.send(mut srv, input_mask(focused, held))
+		}
 		srv.advance(steps)
 		acc = rem
 		// A paused frame shows the current tick.
@@ -236,12 +284,38 @@ fn run_window(args []string) {
 		mut out := rend.payload()
 		n, _ := render.prepare(srv.world(), qf, ctx.alpha, mut out)
 		ww, wh := win.size()
-		rend.draw(render.Camera{}, ww, wh, n)
+		if play {
+			ctx.cam = frame_camera(box, ww, wh)
+		}
+		rend.draw(ctx.cam, ww, wh, n)
 		win.swap()
-		if o.hidden && eof {
+		if play && now - last_log >= play_log_ns {
+			last_log = now
+			log.poll(&srv)
+		}
+		frame++
+		// --frames N ends after N frames; --screenshot captures that frame (the first one without --frames).
+		if (o.frames > 0 && frame >= o.frames) || (o.frames == 0 && o.screenshot != '') {
+			if o.screenshot != '' {
+				_, _ := capture_frame(o.screenshot) or {
+					eprintln('vcore: screenshot: ${err}')
+					code = 1
+					0, 0
+				}
+			}
+			break
+		}
+		if o.hidden && eof && o.frames == 0 && o.screenshot == '' {
 			break
 		}
 		// Swap does not block without driver sync; without a short sleep the loop burns a full core.
 		time.sleep(time.millisecond)
 	}
+	if play {
+		log.poll(&srv)
+		if o.record != '' && !stop_recording(mut srv, o.record) {
+			code = 1
+		}
+	}
+	return code
 }
