@@ -130,14 +130,12 @@ pub fn (r &Recorder) save(path string, world_capacity u32, end_tick u64) ! {
 	r.write_file(path, world_capacity, r.count, end_tick)!
 }
 
-// Saves an overflowed recording up to the overflow tick, which becomes the end tick; returns the end tick written.
+// Saves the recording: without an overflow everything with the caller's end_tick; with one, the entries before the
+// overflow tick, which becomes the end tick. Returns the end tick written.
 pub fn (r &Recorder) save_truncated(path string, world_capacity u32, end_tick u64) !u64 {
-	if !r.overflow {
-		r.write_file(path, world_capacity, r.count, end_tick)!
-		return end_tick
-	}
-	r.write_file(path, world_capacity, r.saved_len(), r.overflow_tick)!
-	return r.overflow_tick
+	end := if r.overflow { r.overflow_tick } else { end_tick }
+	r.write_file(path, world_capacity, r.saved_len(), end)!
+	return end
 }
 
 // Writes the header, the snapshot and the first `entries` entries; end_tick is written as given.

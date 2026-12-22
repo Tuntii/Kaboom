@@ -2626,15 +2626,22 @@ fn test_record_stop_allow_truncated_reports() {
 	_ = call(mut s, '{"jsonrpc":"2.0","id":4,"method":"entity.spawn"}')
 	_ = call(mut s, '{"jsonrpc":"2.0","id":5,"method":"sim.step","params":{"n":1}}')
 	_ = call(mut s, '{"jsonrpc":"2.0","id":6,"method":"entity.spawn"}')
+	// A failed write keeps the overflowed recording active, so the retry below still gets the truncated result.
+	bad := os.join_path(os.temp_dir(), 'vcore_no_such_dir', 'x.vrec').replace('\\', '/')
+	assert error_code(call(mut s,
+		'{"jsonrpc":"2.0","id":7,"method":"record.stop","params":{"path":"${bad}","allow_truncated":true}}')) == 1010
 	stop := result_of(call(mut s,
-		'{"jsonrpc":"2.0","id":7,"method":"record.stop","params":{"path":"${path}","allow_truncated":true}}'))
+		'{"jsonrpc":"2.0","id":8,"method":"record.stop","params":{"path":"${path}","allow_truncated":true}}'))
 	assert pick(stop, 'truncated').is_bool() && pick(stop, 'truncated').as_bool()
 	assert pick(stop, 'commands').f64() == 2
 	assert pick(stop, 'end_tick').f64() == 2
 	assert !has(stop, 'hash')
 	replay := result_of(call(mut s,
-		'{"jsonrpc":"2.0","id":8,"method":"replay.run","params":{"path":"${path}"}}'))
+		'{"jsonrpc":"2.0","id":9,"method":"replay.run","params":{"path":"${path}"}}'))
 	assert pick(replay, 'end_tick').f64() == 2
+	// The successful stop ended the recording.
+	assert error_code(call(mut s,
+		'{"jsonrpc":"2.0","id":10,"method":"record.stop","params":{"path":"${path}","allow_truncated":true}}')) == 1008
 }
 
 // allow_truncated true with nothing overflowed: the normal result, plus truncated false.

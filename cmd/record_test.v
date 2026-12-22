@@ -351,13 +351,15 @@ fn test_save_truncated_drops_partly_recorded_tick() {
 	assert got.entries[1].tick == 2
 }
 
-// The overflow is on the first entry of the recording: nothing is written, the file still loads.
+// The overflow comes in the first tick: no entry is written, the file still loads.
 fn test_save_truncated_overflow_in_first_tick() {
-	region, mut rec := recorder_env(0)
+	region, mut rec := recorder_env(2)
 	defer {
 		memory.release(region)
 	}
 	rec.start([]u8{}, 7)
+	rec.append(7, Command{ kind: .spawn, source: .agent })
+	rec.append(7, Command{ kind: .spawn, source: .agent })
 	rec.append(7, Command{ kind: .spawn, source: .agent })
 	assert rec.overflowed()
 	assert rec.saved_len() == 0
