@@ -27,6 +27,7 @@ v -gc none -subsystem console -o bin/vcore.exe cmd_main
 ```
 bin\vcore.exe editor examples/health/health_demo.vscene
 bin\vcore.exe headless
+bin\vcore.exe play examples/arena
 ```
 
 `headless` reads one JSON-RPC request per line from stdin and writes one response per line:

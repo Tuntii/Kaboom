@@ -119,7 +119,7 @@ You can edit the script file and reload it into the running simulation; the scen
   - 1017: a layout change is rejected while an editor edit is in progress; only a reload that changes code alone is accepted.
   - 1015: rejected if the component budget is not enough; nothing changes.
 - The file watcher polls the file every 250 ms and loads a change only after waiting one poll (so a file is not read half-written). On 1008 or 1017 it retries. After a compile error it waits until the file is saved again. If the file was deleted, the state shows "file missing" and the loaded version keeps running. If the file exists but cannot be read, a few polls are tried, and then it waits until the file is saved again. A rejected or waiting reload (1008, 1017, 1015, unreadable file) appears in the editor's Scripts panel as "waiting", together with its reason; `script.list` does not carry this state.
-- The file watcher runs only in the editor and in `vcore run`; in headless mode, use `script.reload`.
+- The file watcher runs only in the editor, in `vcore run` and in `vcore play`; in headless mode, use `script.reload`.
 - The Scripts panel in the editor and the Protocol menu are the counterparts of these: the panel shows the scripts' state, errors and reload; the menu makes the same calls.
 
 Example: `examples/health/health.vs` and `examples/health/health_demo.vscene` (5000 circles, each with a `Health`). The command `v -gc none run bench/m6c_demo.v examples/health/health_demo.vscene` writes the scene.
