@@ -6,46 +6,48 @@ import sim
 import vscript
 import winfile
 
-// script.* ve schema.script. Yükleme yalnız tick dışında olur: sunucu istekleri tek tek, step'ten ayrı işler
-// (kilit yok); bu yöntemler komut kuyruğuna hiçbir şey itmez.
+// script.* and schema.script. Loading happens only outside the tick: the server handles requests one at a time, separate from step
+// (no lock); these methods push nothing onto the command queue.
 
-// Yüklü betiğin kaynak hash'i, handler adları, yolu, kaynağı ve son başarısız derlemenin hataları (Sim bunları saklamaz).
-// Anahtar betik adı; list yalnız Sim'in yüklü adlarını dolaşır, sim.reset sonrası kalan kayıtlar görünmez.
-// Tüm dizeler ve diziler V heap kopyalarıdır (istek arenasından bağımsız); yerine yazılırken ve unload'da free_meta bırakır.
-// path boş: betik source ile yüklendi (script.reload yapılamaz). source her zaman saklanır: düzen göçünde başka betikler yeniden derlenir.
+// The loaded script's source hash, handler names, path, source and the errors of the last failed compile (Sim does not store these).
+// The key is the script name; list only walks the names Sim has loaded, so entries left after sim.reset are not
+// visible.
+// All strings and arrays are V heap copies (independent of the request arena); free_meta releases them when they are overwritten and on unload.
+// An empty path means the script was loaded with source (script.reload is not possible). source is always stored: on a layout migration, other scripts are recompiled.
 struct ScriptMeta {
 mut:
 	hash     string
 	handlers []string
 	path     string
 	source   string
-	// Son başarısız yeniden yüklemenin hataları; compile_error_files paralel dizidir: hatanın file'ı (boşsa betiğin kendi konumu).
-	// Başka bir betik yüzünden reddedilen yeniden yüklemede o betiğin hataları ve file değerleri de buraya yazılır.
+	// The errors of the last failed reload; compile_error_files is a parallel array: the file of each error (empty means the script's own location).
+	// In a reload rejected because of another script, that script's errors and file values are also written here.
 	compile_errors      []vscript.CompileError
 	compile_error_files []string
-	// İzleyici: stamp yüklenen (ya da derlenemeyip denenen) dosya damgası, seen önceki yoklamanınki (debounce);
-	// retry: 1008/1017 ile reddedildi, sonraki yoklamada yeniden denenir; missing: dosya yok (betik yüklü kalır).
+	// Watcher: stamp is the file stamp of the file loaded (or attempted after failing to compile), seen is the one from the previous poll (debounce);
+	// retry: rejected with 1008/1017, retried at the next poll; missing: the file does not exist (the script stays loaded).
 	stamp   winfile.FileStamp
 	seen    winfile.FileStamp
 	retry   bool
 	missing bool
-	// refusal: izleyici yeniden yüklemesinin neden beklediği (refusal_*; 0 yok); editör satırda gösterir. Başarı, derleme sonucu ya da
-	// reddedilmeyen bir deneme siler. read_fails: art arda okunamayan yoklama sayısı (watch_read_tries dolunca damga değişene dek beklenir).
+	// refusal: why the watcher's reload is waiting (refusal_*; 0 means none); the editor shows it in the script's row.
+	// A success, a compile result or an attempt that is not rejected clears it. read_fails: the number of consecutive
+	// unreadable polls (when watch_read_tries is reached, it waits until the stamp changes).
 	refusal    u8
 	read_fails u8
 }
 
 pub const refusal_none = u8(0)
-pub const refusal_recording = u8(1) // 1008: kayıt sürüyor
-pub const refusal_busy = u8(2) // 1017: editör düzenlemesi sürüyor
-pub const refusal_budget = u8(3) // 1015: bileşen bütçesi aşıldı
-pub const refusal_unreadable = u8(4) // dosya var ama okunamıyor
+pub const refusal_recording = u8(1) // 1008: recording in progress
+pub const refusal_busy = u8(2) // 1017: an editor edit is in progress
+pub const refusal_budget = u8(3) // 1015: component budget exceeded
+pub const refusal_unreadable = u8(4) // the file exists but cannot be read
 
-// İzleyicinin okunamayan dosyayı art arda deneme sayısı (250 ms aralıkla ~2 sn).
+// The number of consecutive attempts the watcher makes on an unreadable file (about 2 s at 250 ms intervals).
 const watch_read_tries = u8(8)
 
-// handlers öğeleri enum adı sabitleridir: yalnız dizi bırakılır. []string.free() öğeleri de bırakır (öğeler klondur).
-// Meta yapıları işaretçidir: V, map'e yapı değeri yazarken/okurken her seferinde V heap'e geçici kopya ayırıp sızdırıyordu.
+// handlers elements are enum name constants: only the array is released. []string.free() releases the elements too (the elements are clones).
+// Meta structs are pointers: when a struct value was written to or read from the map, V allocated a temporary V heap copy each time and leaked it.
 fn free_meta(m &ScriptMeta) {
 	unsafe {
 		m.hash.free()
@@ -57,7 +59,7 @@ fn free_meta(m &ScriptMeta) {
 	}
 }
 
-// Alanları ve yapının kendisini bırakır (map'ten çıkarıldıktan sonra).
+// Releases the fields and the struct itself (after it has been removed from the map).
 fn release_meta(m &ScriptMeta) {
 	free_meta(m)
 	unsafe { free(m) }
@@ -88,19 +90,19 @@ fn clone_errors(errs []vscript.CompileError) []vscript.CompileError {
 	return out
 }
 
-// Editör için salt okunur görünüm: dizeler sunucuya bakar (bir sonraki yeniden yüklemeye dek geçerli), hemen kopyalanmalı.
+// A read-only view for the editor: the strings point into the server (valid until the next reload), so they must be copied immediately.
 pub struct ScriptInfo {
 pub:
 	name     string
-	path     string // boş: source ile yüklendi
+	path     string // empty: loaded with source
 	handlers int
-	ok       bool // son derleme başarılı
+	ok       bool // the last compile succeeded
 	nerrors  int
-	missing  bool // dosya yok (betik yüklü kalır)
-	refusal  u8   // refusal_*: izleyici yeniden yüklemesi bekliyor
+	missing  bool // the file is missing (the script stays loaded)
+	refusal  u8   // refusal_*: the watcher's reload is waiting
 }
 
-// Yükleme sırasıyla yüklü betikler.
+// Loaded scripts, in load order.
 pub fn (s &Server) script_infos() []ScriptInfo {
 	mut out := []ScriptInfo{cap: s.engine.script_count()}
 	for i in 0 .. s.engine.script_count() {
@@ -109,12 +111,12 @@ pub fn (s &Server) script_infos() []ScriptInfo {
 	return out
 }
 
-// Yüklü betik sayısı; tahsis yok (editör boşta kareleri script_infos'un dizisini ayırmaz).
+// The number of loaded scripts; no allocation (the editor's idle frames do not allocate the script_infos array).
 pub fn (s &Server) script_count() int {
 	return s.engine.script_count()
 }
 
-// i. yüklü betiğin görünümü (yükleme sırası); tahsis yok, dizeler sunucuya bakar.
+// View of the i-th loaded script (load order); no allocation, the strings point into the server.
 pub fn (s &Server) script_info_at(i int) ScriptInfo {
 	n := s.engine.script_name_at(i)
 	if m := s.script_meta[n] {
@@ -134,7 +136,7 @@ pub fn (s &Server) script_info_at(i int) ScriptInfo {
 	}
 }
 
-// Son başarısız yeniden yüklemenin derleme hataları (başarıdan sonra boş); yüklü olmayan ad için boş. Dizeler sunucuya bakar.
+// The compile errors of the last failed reload (empty after a success); empty for a name that is not loaded. The strings point into the server.
 pub fn (s &Server) script_compile_errors(name string) []vscript.CompileError {
 	if m := s.script_meta[name] {
 		return m.compile_errors
@@ -142,7 +144,7 @@ pub fn (s &Server) script_compile_errors(name string) []vscript.CompileError {
 	return []vscript.CompileError{}
 }
 
-// i. hatanın file'ı: başka betik yüzünden reddedildiyse o betiğin konumu, yoksa betiğin kendi yolu (ya da adı).
+// file of the i-th error: if it was rejected because of another script, that script's location; otherwise the script's own path (or name).
 pub fn (s &Server) script_compile_error_file(name string, i int) string {
 	if m := s.script_meta[name] {
 		return script_error_file(name, m.path, m.compile_error_files, i)
@@ -150,8 +152,8 @@ pub fn (s &Server) script_compile_error_file(name string, i int) string {
 	return ''
 }
 
-// Hata listesinin JSON görünümü (her hata kendi file'ıyla). Ayrı işlev: m'nin alanlarına döngüde başvurmak ScriptMeta kopyasını
-// her çağrıda V heap'e kaçırıp sızdırıyordu.
+// The JSON view of the error list (each error with its own file). A separate function: referring to m's fields in a loop
+// leaked a ScriptMeta copy into the V heap on every call.
 fn compile_errors_val(name string, path string, files []string, errs []vscript.CompileError) Val {
 	out := arr()
 	for ei in 0 .. errs.len {
@@ -167,10 +169,10 @@ fn script_error_file(name string, path string, files []string, i int) string {
 	return if path == '' { name } else { path }
 }
 
-// shortcut: 64 bit FNV-1a, Sim durum hash'inin (sim/hash.v) sabitleriyle; kaynak kimliği için yeter, güvenlik amaçlı değil.
+// shortcut: 64-bit FNV-1a, with the constants of Sim's state hash (sim/hash.v); enough for source identity, not for security purposes.
 fn source_hash(src string) u64 {
 	mut h := u64(0xcbf29ce484222325)
-	// src.bytes() her çağrıda kaynağın bir kopyasını ayırıp sızdırırdı: indeksle gezilir.
+	// src.bytes() would allocate and leak a copy of the source on every call, so the source is walked by index.
 	for i in 0 .. src.len {
 		h = (h ^ u64(src[i])) * u64(0x100000001b3)
 	}
@@ -183,7 +185,7 @@ fn compile_error_val(file string, e vscript.CompileError) Val {
 	o.set('line', num(f64(e.line)))
 	o.set('col', num(f64(e.col)))
 	o.set('len', num(f64(e.len)))
-	// name() her çağrıda yeni dize ayırır (to_upper); cJSON kopyaladığı için hemen bırakılır.
+	// name() allocates a new string on every call (to_upper); cJSON copies it, so it is released immediately.
 	code_name := e.code.name()
 	o.set('code', str_val(code_name))
 	unsafe { code_name.free() }
@@ -199,10 +201,10 @@ fn (mut s Server) script_load(p Val) !Val {
 	}
 	mut file := name
 	mut src := ''
-	// Damga içerikten ÖNCE alınır: okumayla yazım arasında kayan dosya sonraki yoklamada yeniden yüklenir.
+	// The stamp is taken BEFORE the content: a file that changes between the read and the write is reloaded at the next poll.
 	mut stamp := winfile.FileStamp{}
 	from_path := p.get('path') != none
-	// Dosyadan okunan metin V heap'tedir ve işlev sonunda bırakılır; source istek arenasından gelir, serbest bırakılmaz.
+	// The text read from the file lives on the V heap and is released at the end of the function; source comes from the request arena and is not freed.
 	defer {
 		if from_path {
 			unsafe { src.free() }
@@ -213,7 +215,7 @@ fn (mut s Server) script_load(p Val) !Val {
 			return invalid_params('give either source or path, not both')
 		}
 		path := s.path_param(p)!
-		// scene.load ile aynı yol kuralı: uzunluk sınırı, kök denetimi ve aynı okuyucu.
+		// The same path rule as scene.load: length limit, root check and the same reader.
 		if path.len > last_path_cap {
 			return invalid_params('script path is longer than ${last_path_cap} bytes')
 		}
@@ -231,20 +233,20 @@ fn (mut s Server) script_load(p Val) !Val {
 	return s.reload_script(name, src, file, from_path, stamp)
 }
 
-// Sabit dizi: satır içi dizi literali her istekte V heap'te ayrılırdı.
+// Constant array: an inline array literal would be allocated on the V heap on every request.
 const script_reload_keys = ['name']
 
-// script.reload {name}: betiğin yüklendiği yolu yeniden okur ve script.load ile aynı atomik yoldan geçirir.
+// script.reload {name}: rereads the path the script was loaded from and passes it through the same atomic path as script.load.
 fn (mut s Server) script_reload(p Val) !Val {
 	only_keys(p, script_reload_keys, 'params')!
 	name := string_param(p, 'name')!
 	if s.script_slot(name) < 0 {
 		return invalid_params('no script named "${name}" is loaded; see script.list')
 	}
-	// Yerel kopya: yeniden yükleme meta'yı (ve yolunu) bırakabilir.
+	// Local copy: the reload may release the meta (and its path).
 	path := s.meta_path(name)
 	if path == '' {
-		return invalid_params('kaynakla yüklendi; script.load ile yeniden gönder')
+		return invalid_params('loaded from source; resend with script.load')
 	}
 	stamp := winfile.file_stamp(path) or { winfile.FileStamp{} }
 	src := load_scene_text(path) or {
@@ -262,7 +264,7 @@ fn (mut s Server) script_reload(p Val) !Val {
 	return s.reload_script(name, src, path, true, stamp)
 }
 
-// Betiğin kayıtlı yolunun kopyası; yoksa ya da kaynakla yüklendiyse ''.
+// A copy of the script's stored path; '' if there is none or it was loaded from source.
 fn (s &Server) meta_path(name string) string {
 	if m := s.script_meta[name] {
 		return m.path.clone()
@@ -270,13 +272,13 @@ fn (s &Server) meta_path(name string) string {
 	return ''
 }
 
-// Derleme sonucunu parçalar: CompileResult'a or bloğunda başvurmak sonucu her çağrıda V heap'e kaçırıp sızdırıyordu.
+// Splits the compile result: referring to CompileResult in an or block allocated and leaked the result on the V heap on every call.
 fn compile_parts(name string, src string, reg &ecs.Registry, redefine bool) (?vscript.Chunk, []vscript.CompileError) {
 	res := vscript.compile_with(name, src, reg, vscript.CompileOpts{ redefine: redefine })
 	return res.chunk, res.errors
 }
 
-// Başka betiğin yeniden derlenmiş chunk'ı (ad Sim'in kendi dizesidir).
+// Another script's recompiled chunk (the name is Sim's own string).
 struct PendingChunk {
 	name  string
 	chunk vscript.Chunk
@@ -290,7 +292,7 @@ fn free_pending(pend []PendingChunk) {
 	unsafe { pend.free() }
 }
 
-// Derleyicinin V heap kopyası olan ad ve alan dizeleri.
+// Name and field strings: the compiler's V heap copies.
 fn free_schema_strings(cs ecs.ComponentSchema) {
 	unsafe {
 		cs.name.free()
@@ -302,8 +304,8 @@ fn free_schema_strings(cs ecs.ComponentSchema) {
 	}
 }
 
-// Yüklenmeyecek chunk: yeni bileşen dizeleri (define_component kendi kopyasını almıştır), redefined_owned ise yeniden tanım
-// dizeleri (kayıt devraldıysa false) ve tüm diziler.
+// A chunk that will not be loaded: releases the new component strings (define_component has taken its own copy), the
+// redefinition strings if free_redefined_strings (false if the registry took them), and all arrays.
 fn discard_chunk(mut chunk vscript.Chunk, free_redefined_strings bool) {
 	for cs in chunk.components {
 		free_schema_strings(cs)
@@ -319,11 +321,11 @@ fn discard_chunk(mut chunk vscript.Chunk, free_redefined_strings bool) {
 fn (mut s Server) define_new(comps []ecs.ComponentSchema) ! {
 	for cs in comps {
 		id := s.define_component(cs.name, cs.fields)!
-		assert id == cs.id, 'script.load: bileşen id uyuşmuyor (${id} != ${cs.id})'
+		assert id == cs.id, 'script.load: component id does not match (${id} != ${cs.id})'
 	}
 }
 
-// Göç yapılmadan bırakılan eski alan dizisi kopyaları (dizeler kayıtta kalır).
+// Old field array copies released without a migration (the strings stay in the registry).
 fn free_old_fields(old_fields [][]ecs.FieldSchema) {
 	for of in old_fields {
 		unsafe { of.free() }
@@ -340,7 +342,7 @@ fn reload_failure(errs Val) Val {
 	return out
 }
 
-// Hata listesini (ve paralel file dizisini) yerine koyar; eski liste bırakılır. errs ve files'ın sahipliği meta'ya geçer.
+// Replaces the error list (and the parallel file array); the old list is released. The ownership of errs and files passes to meta.
 fn (mut s Server) set_compile_errors(name string, errs []vscript.CompileError, files []string) {
 	if mut m := s.script_meta[name] {
 		old_errs := m.compile_errors
@@ -355,8 +357,8 @@ fn (mut s Server) set_compile_errors(name string, errs []vscript.CompileError, f
 	}
 }
 
-// Betiğin kendi derleme hatalarını (errs, boş olabilir) kopyalayarak saklar; file'lar betiğin kendi konumudur.
-// Boş dizi değerleri `[]T{}` ile değil sıfırlanarak kurulur (`[]T{}` her çalışmada V heap'e küçük bir tampon ayırıp sızdırır).
+// Stores the script's own compile errors (errs, may be empty) as copies; the files are the script's own location.
+// Empty array values are built by zeroing, not with `[]T{}` (`[]T{}` allocates a small buffer on the V heap every run and leaks it).
 fn (mut s Server) store_compile_errors(name string, errs []vscript.CompileError) {
 	if mut m := s.script_meta[name] {
 		old_errs := m.compile_errors
@@ -372,7 +374,7 @@ fn (mut s Server) store_compile_errors(name string, errs []vscript.CompileError)
 	}
 }
 
-// Başarılı kendi derlemesinden sonra eski hatalar kalmasın (yeniden yükleme başka nedenle reddedilse bile).
+// After its own successful compile, no old errors remain (even if the reload is rejected for another reason).
 fn (mut s Server) clear_compile_errors(name string) {
 	if mut m := s.script_meta[name] {
 		if m.compile_errors.len > 0 {
@@ -388,7 +390,7 @@ fn (mut s Server) clear_compile_errors(name string) {
 	}
 }
 
-// Reddedilen yeniden yüklemenin tüm geçici sahipliklerini bırakır (hiçbir şey değişmemiştir).
+// Releases everything a rejected reload temporarily owned (nothing has changed).
 fn abort_reload(mut chunk vscript.Chunk, mut proposed ecs.Registry, pend []PendingChunk, old_fields [][]ecs.FieldSchema) {
 	free_pending(pend)
 	free_old_fields(old_fields)
@@ -396,15 +398,42 @@ fn abort_reload(mut chunk vscript.Chunk, mut proposed ecs.Registry, pend []Pendi
 	discard_chunk(mut chunk, true)
 }
 
-// script.load ve script.reload'un tek atomik yolu (C2). Aynı adla yüklü betik yeniden yüklenirken src
-// CompileOpts{redefine: true} ile derlenir: düzeni değişen betik bileşenleri için önerilen kayıt (proposed) kurulur,
-// yeni bileşenler de ona eklenir; BAŞKA yüklü her betik kayıtlı kaynağından proposed'a göre yeniden derlenir (bildirimi
-// eski düzende kalan betik E_COMPONENT_CONFLICT alır). Yeni ad yeniden tanım yapamaz. Tüm derlemeler ve chunk
-// denetimleri (Sim.check_chunk) ilk değişiklikten ÖNCE biter: herhangi biri başarısızsa hiçbir şey değişmez ve hatalar
-// (her biri kendi file'ıyla) döner. Sonra göç (Sim.migrate_components: sığmazsa hiçbir şey değişmez), diğer chunk'lar ve
-// betiğin kendisi yerinde yüklenir (script_id korunur). file hata konumudur; from_path ise meta'ya path olarak da yazılır.
+// The single atomic path of script.load and script.reload (C2). When a script loaded under the same name is reloaded,
+// src is compiled with CompileOpts{redefine: true}: a proposed registry (proposed) is built for script components whose
+// layout changed, and new components are added to it too. EVERY OTHER loaded script is recompiled from its stored
+// source against proposed (a script whose declaration stays in the old layout gets E_COMPONENT_CONFLICT). A new name
+// cannot redefine. All compiles and chunk checks (Sim.check_chunk) finish BEFORE the first change: if any of them
+// fails, nothing changes and the errors (each with its own file) are returned. Then the migration runs
+// (Sim.migrate_components: if it does not fit, nothing changes), and the other chunks and the script itself are loaded
+// in place (script_id is kept). file is the error location; if from_path is set, file is also stored in meta as the
+// path.
 fn (mut s Server) reload_script(name string, src string, file string, from_path bool, stamp winfile.FileStamp) !Val {
 	loaded := s.script_slot(name) >= 0
+	// Input is defined before a script that uses key() is compiled (on the agent and editor paths too): otherwise the
+	// input entity could not be created.
+	if src.contains('key(') {
+		if id := s.reg().find(ecs.input_name) {
+			if !s.input_layout_ok(id) {
+				// The layout differs: key() would read the wrong field; the script is not loaded.
+				cerrs := [
+					vscript.CompileError{
+						line:    1
+						col:     1
+						code:    .e_component_conflict
+						message: "'Input' component is already defined with a different layout; the layout for key() is: left, right, up, down, action, restart (all bool)".clone()
+						hint:    ''.clone()
+					},
+				]
+				s.store_compile_errors(name, cerrs)
+				errs := arr()
+				errs.push(compile_error_val(file, cerrs[0]))
+				free_errors(cerrs)
+				return reload_failure(errs)
+			}
+		} else {
+			s.ensure_input()!
+		}
+	}
 	opt_chunk, cerrs := compile_parts(name, src, s.reg(), loaded)
 	mut chunk := opt_chunk or {
 		s.store_compile_errors(name, cerrs)
@@ -423,12 +452,12 @@ fn (mut s Server) reload_script(name string, src string, file string, from_path 
 	}
 	if changed && s.editor_depth > 0 {
 		discard_chunk(mut chunk, true)
-		return rpc_error(code_busy, 'busy', hint_data('editör düzenlemesi sürüyor'))
+		return rpc_error(code_busy, 'busy', hint_data('editor edit in progress'))
 	}
 
 	mut proposed := ecs.Registry{}
 	mut pend := []PendingChunk{}
-	// Eski düzenin alan dizileri (dizeleriyle): göç başarılı olunca dizeler bırakılır. []string kullanılmaz: V dizeleri klonlar ve free() öğeleri de bırakır.
+	// The old layout's field arrays (with their strings): the strings are released when the migration succeeds. []string is not used: V clones the strings and free() releases the elements too.
 	mut old_fields := [][]ecs.FieldSchema{}
 	if changed {
 		proposed = s.reg().clone()
@@ -438,13 +467,14 @@ fn (mut s Server) reload_script(name string, src string, file string, from_path 
 				return invalid_params(err.msg())
 			}
 		}
-		// Yeni bileşenler de önerilen kayda eklenir: bütçe/sınır hatası ilk değişiklikten önce görünür.
+		// New components are also added to the proposed registry: a budget/limit error is visible before the first
+		// change.
 		for cs in chunk.components {
 			id := proposed.define(cs.name, cs.fields) or {
 				abort_reload(mut chunk, mut proposed, pend, old_fields)
 				return rpc_error(code_component_budget, 'component budget', hint_data(err.msg()))
 			}
-			assert id == cs.id, 'script.load: bileşen id uyuşmuyor (${id} != ${cs.id})'
+			assert id == cs.id, 'script.load: component id does not match (${id} != ${cs.id})'
 		}
 		old_fields = [][]ecs.FieldSchema{cap: chunk.redefined.len}
 		for cs in chunk.redefined {
@@ -499,7 +529,7 @@ fn (mut s Server) reload_script(name string, src string, file string, from_path 
 				abort_reload(mut chunk, mut proposed, pend, old_fields)
 				return invalid_params(err.msg())
 			}
-			// Daha önce yüklü betik yeni bileşen tanımlayamaz; diziler yine de bırakılır.
+			// A script loaded earlier cannot define a new component; the arrays are still released.
 			free_component_arrays(mut nch)
 			pend << PendingChunk{
 				name:  n
@@ -507,7 +537,7 @@ fn (mut s Server) reload_script(name string, src string, file string, from_path 
 			}
 		}
 		if dep_errs.len > 0 {
-			// Düzenli betiğin kendi listesinde de görünür: editör nedenini gösterebilsin.
+			// Also appears in the edited script's own error list, so the editor can show the reason.
 			s.set_compile_errors(name, dep_errs, dep_files)
 			abort_reload(mut chunk, mut proposed, pend, old_fields)
 			return reload_failure(errs)
@@ -530,8 +560,8 @@ fn (mut s Server) reload_script(name string, src string, file string, from_path 
 			}
 			return internal_error(err.msg())
 		}
-		// Kayıt yeni dizeleri (yeniden tanımlar ve yeni bileşenler) devraldı; eski düzenin dizeleri ve derleyicinin
-		// kullanılmayan adları bırakılır.
+		// The registry took the new strings (redefinitions and new components); the old layout's strings and the
+		// compiler's unused names are released.
 		for cs in chunk.redefined {
 			migrated.push(str_val(cs.name))
 			unsafe { cs.name.free() }
@@ -552,14 +582,14 @@ fn (mut s Server) reload_script(name string, src string, file string, from_path 
 		s.changes++
 	}
 	if !changed {
-		// Boş başlangıç değerleri de ayrılmış dizilerdir: göçsüz yolda bırakılır.
+		// Empty initial values are also allocated arrays: they are released on the path without a migration.
 		unsafe { old_fields.free() }
 		proposed.free()
 	}
 	return s.finish_reload(name, src, file, from_path, stamp, mut chunk, mut pend, changed, migrated)
 }
 
-// Göçten sonra yüklenemeyen bağımlı betik eski düzene bakan chunk'ı tutmasın diye kaldırılır.
+// So that a dependent script that cannot be loaded after the migration does not keep a chunk pointing at the old layout, it is removed.
 fn (mut s Server) load_pending(mut pend []PendingChunk) bool {
 	mut all_ok := true
 	for pc in pend {
@@ -574,7 +604,7 @@ fn (mut s Server) load_pending(mut pend []PendingChunk) bool {
 	return all_ok
 }
 
-// Sim'in sakladığı ad dizesi (ring kayıtları ona bakar): yeniden yüklemede aynı dize yeniden kullanılır, sızıntı olmaz.
+// The name string Sim stores (ring records refer to it): on reload the same string is reused, so nothing leaks.
 fn (s &Server) engine_name(name string) ?string {
 	for i in 0 .. s.engine.script_count() {
 		n := s.engine.script_name_at(i)
@@ -593,11 +623,11 @@ fn (mut s Server) drop_script(name string) {
 	}
 }
 
-// reload_script'in göç sonrası yarısı: (göç yoksa) yeni bileşenler, diğer betiklerin yeni chunk'ları, betiğin kendisi, meta.
+// The second half of reload_script, after the migration: (if there was no migration) new components, the new chunks of other scripts, the script itself, meta.
 fn (mut s Server) finish_reload(name string, src string, file string, from_path bool, stamp winfile.FileStamp, mut chunk vscript.Chunk, mut pend []PendingChunk, changed bool, migrated Val) !Val {
 	existing := s.engine_name(name)
 	if !changed {
-		// shortcut: göçsüz yolda tanım listenin ortasında başarısız olursa (arena doldu) önceki yeni bileşenler tanımlı kalır; yeniden denemede aynı düzen no-op'tur, tüm tanımları önceden ölçen yardımcı gerekince ekle.
+		// shortcut: a failure midway through the definition list (arena full) leaves the earlier new components defined; a retry is a no-op for the same layout; add a helper that measures all definitions up front when needed.
 		s.define_new(chunk.components) or {
 			free_pending(pend)
 			discard_chunk(mut chunk, false)
@@ -607,12 +637,13 @@ fn (mut s Server) finish_reload(name string, src string, file string, from_path 
 			free_schema_strings(cs)
 		}
 	}
-	// Göçte kayıt bileşen dizelerini devraldı (proposed'a eklendi); yalnız diziler bırakılır.
+	// On migration the registry took the component strings (added to proposed); only the arrays are released.
 	free_component_arrays(mut chunk)
 	pend_ok := s.load_pending(mut pend)
-	// Sim adı (ve hata halkası) saklar: istek arenasındaki görünüm bir sonraki istekte bozulur; yeni ad kopyalanır.
+	// Sim keeps the name (and so does the error ring): the view in the request arena becomes invalid on the next
+	// request; the new name is copied.
 	kname := existing or { name.clone() }
-	// shortcut: bölge ayrılamazsa (ender bellek yetersizliği) chunk bırakılır, yeniden denemede yeniden derlenir.
+	// shortcut: if the region cannot be allocated (rare memory exhaustion), the chunk is dropped and recompiled on retry.
 	s.engine.load_script(kname, chunk) or {
 		free_chunk_arrays(mut chunk)
 		if existing == none {
@@ -627,7 +658,7 @@ fn (mut s Server) finish_reload(name string, src string, file string, from_path 
 	}
 	mut hs := []string{cap: chunk.handlers.len}
 	for h in chunk.handlers {
-		// enum.str() her çağrıda geçici dize ayırır; sabit ad kullanılır (diziye eklenirken klonlanır).
+		// enum.str() allocates a temporary string on every call; a constant name is used (it is cloned when added to the array).
 		hs << match h.event {
 			.on_tick { 'on_tick' }
 			.on_spawn { 'on_spawn' }
@@ -638,7 +669,7 @@ fn (mut s Server) finish_reload(name string, src string, file string, from_path 
 	mpath := if from_path { file.clone() } else { '' }
 	msrc := src.clone()
 	if mut old := s.script_meta[name] {
-		// Aynı yapı yerinde güncellenir (yeni yapı ayırmaz): eski dizeler bırakılır, hata listesi sıfırlanır.
+		// The same struct is updated in place (no new struct is allocated): the old strings are released and the error list is reset.
 		old_hash, old_hs, old_path, old_src := old.hash, old.handlers, old.path, old.source
 		old_errs, old_files := old.compile_errors, old.compile_error_files
 		old.hash = hash
@@ -731,7 +762,7 @@ fn (s &Server) script_list() Val {
 	return kv('scripts', list)
 }
 
-// Sonlu olmayan sayı JSON'da yazılamaz: "inf", "-inf", "nan" metni (null yalnız nil).
+// A non-finite number cannot be written in JSON: the text "inf", "-inf", "nan" (null only for nil).
 fn f64_val(x f64) Val {
 	if math.is_nan(x) {
 		return str_val('nan')
@@ -763,7 +794,7 @@ fn (s &Server) script_errors(p Val) !Val {
 	}
 	list := arr()
 	rows := s.engine.runtime_errors(since)
-	// Her çağrıda yeni dizi ve ad dizeleri ayrılır; editörün düzenli yoklaması sızdırmasın diye bırakılır.
+	// A new array and name strings are allocated on every call; they are released so that the editor's periodic poll does not leak.
 	defer {
 		unsafe { rows.free() }
 	}
@@ -791,7 +822,7 @@ fn (s &Server) script_errors(p Val) !Val {
 	return out
 }
 
-// schema.script: reference.v tablolarının JSON görünümü (docs/vscript.md ile aynı kaynak).
+// schema.script: the JSON view of the reference.v tables (the same source as docs/vscript.md).
 fn schema_script() Val {
 	out := obj()
 	evs := arr()
@@ -876,7 +907,8 @@ fn schema_script() Val {
 	return out
 }
 
-// Chunk'taki derleyici kopyası bileşen tanımlarını bırakır; define_component kendi kopyasını almıştır.
+// Releases the component definitions in the chunk that are the compiler's copies; define_component has taken its own
+// copy.
 fn free_component_arrays(mut chunk vscript.Chunk) {
 	for cs in chunk.components {
 		unsafe { cs.fields.free() }
@@ -887,13 +919,14 @@ fn free_component_arrays(mut chunk vscript.Chunk) {
 			cs.fields.free()
 		}
 		chunk.redefined.free()
-		// Boş dizi değeri (data nil): `= []` her çağrıda yeni bir dizi ayırıp sızdırırdı; ikinci çağrı da zararsız kalır.
+		// Empty array value (data nil): `= []` would allocate and leak a new array on every call; this also makes a
+		// second call harmless.
 		vmemset(&chunk.components, 0, int(sizeof(chunk.components)))
 		vmemset(&chunk.redefined, 0, int(sizeof(chunk.redefined)))
 	}
 }
 
-// Yüklenemeyen chunk'ın tüm V heap dizilerini bırakır (define_component hatası; chunk'a kimse başvurmaz).
+// Releases all V heap arrays of a chunk that could not be loaded (define_component error; no one refers to the chunk).
 fn free_chunk_arrays(mut chunk vscript.Chunk) {
 	free_component_arrays(mut chunk)
 	unsafe {
@@ -909,10 +942,10 @@ fn free_chunk_arrays(mut chunk vscript.Chunk) {
 	}
 }
 
-// Betik dosyalarının yoklama aralığı.
+// The polling interval for the script files.
 const watch_interval_ns = i64(250_000_000)
 
-// Yoklamanın sonucunu kaydeder (betik reload sırasında düşmüş olabilir: ad yeniden aranır).
+// Records the result of the poll (the script may have been dropped during the reload: the name is looked up again).
 fn (mut s Server) watch_mark(name string, st winfile.FileStamp, retry bool) {
 	if mut m := s.script_meta[name] {
 		m.stamp = if retry { m.stamp } else { st }
@@ -931,8 +964,8 @@ fn (mut s Server) set_refusal(name string, r u8) {
 	}
 }
 
-// Reddedilmiş yeniden yüklemenin kutulanmış hata nesnesini (V heap) bırakır: her yoklamada tekrarlanabilir.
-// shortcut: IError'ın ilk alanı kutulanmış nesne göstericisidir (V iç düzeni); V sürümü değişirse bu serbest bırakma yeniden doğrulanmalı.
+// Releases the boxed error object (V heap) of a rejected reload: a rejection can repeat at every poll.
+// shortcut: the first field of IError is a pointer to the boxed object (V internal layout); if the V version changes, this release must be re-verified.
 fn free_boxed_err(err IError) {
 	unsafe {
 		obj := *(&voidptr(&err))
@@ -940,11 +973,11 @@ fn free_boxed_err(err IError) {
 	}
 }
 
-// Dosyadan yüklenen betikleri en fazla her 250 ms'de bir yoklar (pencereli döngüler çağırır; headless'ta izleyici yok).
-// Damgası yüklenenden farklı olan ve bir önceki yoklamadakiyle aynı kalan betik yeniden yüklenir: o bir yoklamalık
-// uyuşma debounce'tur (yarım yazılmış dosya yüklenmez). İçerik aynıysa yalnız damga güncellenir. Derleme hatası saklanır
-// ve damga değişene dek yeniden denenmez; 1008/1017 reddi sonraki yoklamalarda yeniden denenir. Dosya yoksa betik yüklü
-// kalır (missing), deneme yapılmaz. Dönüş: denenen yeniden yükleme sayısı.
+// Polls the scripts loaded from files at most every 250 ms (windowed loops call it; headless has no watcher).
+// A script whose stamp differs from the loaded one, and stays the same as in the previous poll, is reloaded: that one-poll
+// agreement is a debounce (a half-written file is not loaded). If the content is the same, only the stamp is updated. A compile error is stored
+// and is not retried until the stamp changes; a 1008/1017 rejection is retried at the next polls. If the file does not exist, the script stays
+// loaded (missing) and no attempt is made. Returns: the number of reload attempts made.
 pub fn (mut s Server) poll_scripts(now_ns i64) int {
 	if now_ns - s.watch_last < watch_interval_ns {
 		return 0
@@ -952,7 +985,7 @@ pub fn (mut s Server) poll_scripts(now_ns i64) int {
 	s.watch_last = now_ns
 	mut tried := 0
 	mut i := 0
-	// Yeniden yükleme başka betiği düşürebilir: sayı her turda yeniden okunur (atlanan betik sonraki yoklamada görülür).
+	// A reload may drop another script: the count is re-read every round (a skipped script is seen at the next poll).
 	for i < s.engine.script_count() {
 		n := s.engine.script_name_at(i)
 		i++
@@ -965,7 +998,7 @@ pub fn (mut s Server) poll_scripts(now_ns i64) int {
 			continue
 		}
 		m.missing = false
-		// Hâlâ değişiyor (ya da dosya geri geldi): yeniden denemede bile bir yoklama beklenir (yarım yazılmış dosya yüklenmez).
+		// Still changing (or the file came back): even on a retry, one poll is waited for (a half-written file is not loaded).
 		if st != m.seen {
 			m.seen = st
 			continue
@@ -976,7 +1009,7 @@ pub fn (mut s Server) poll_scripts(now_ns i64) int {
 		if s.poll_reload(n, st) {
 			tried++
 		}
-		// Düşen bir bağımlı dizini kaydırır: dizin ad üzerinden yeniden eşlenir.
+		// A dropped dependent shifts the index: the index is looked up again by name.
 		for j in 0 .. s.engine.script_count() {
 			if s.engine.script_name_at(j) == n {
 				i = j + 1
@@ -987,7 +1020,7 @@ pub fn (mut s Server) poll_scripts(now_ns i64) int {
 	return tried
 }
 
-// Tek betiğin yeniden yüklemesi; true: yeniden yükleme denendi.
+// Reload of a single script; true: the reload was attempted.
 fn (mut s Server) poll_reload(name string, st winfile.FileStamp) bool {
 	path := s.meta_path(name)
 	defer {
@@ -995,7 +1028,7 @@ fn (mut s Server) poll_reload(name string, st winfile.FileStamp) bool {
 	}
 	src := load_scene_text(path) or {
 		free_boxed_err(err)
-		// Yazan süreç dosyayı tutuyor olabilir: birkaç yoklama yeniden denenir, sonra damga değişene dek beklenir.
+		// The writing process may still hold the file: a few polls are retried, then it waits until the stamp changes.
 		mut give_up := true
 		if mut m := s.script_meta[name] {
 			m.read_fails++
@@ -1011,16 +1044,16 @@ fn (mut s Server) poll_reload(name string, st winfile.FileStamp) bool {
 	same := if m := s.script_meta[name] { src == m.source } else { true }
 	if same {
 		s.watch_mark(name, st, false)
-		// Yüklü kaynağa dönüş: eski hatalar kalmaz.
+		// Back to the loaded source: old errors do not remain.
 		s.clear_compile_errors(name)
 		return false
 	}
-	// Yanıt Val'ları istek arenasında kurulur; önceki istek çoktan yazılmıştır.
+	// The response Vals are built in the request arena; the previous request has already been written.
 	arena_reset()
 	_ = s.reload_script(name, src, path, true, st) or {
 		busy := err.code() == code_record_state || err.code() == code_busy
 		s.watch_mark(name, st, busy)
-		// Yalnız kayıt/meşgul/bütçe reddi gösterilir; derleme hatası zaten compile_errors'ta görünür.
+		// Only a recording/busy/budget rejection is shown; a compile error is already visible in compile_errors.
 		if busy || err.code() == code_component_budget {
 			s.set_refusal(name, match err.code() {
 				code_record_state { refusal_recording }
@@ -1035,8 +1068,8 @@ fn (mut s Server) poll_reload(name string, st winfile.FileStamp) bool {
 	return true
 }
 
-// Başarılı bir yeniden yüklemeden sonra, hataları başka bir dosyayı gösteren (o dosya yüzünden reddedilmiş) betikler bir kez
-// yeniden denenir: neden artık kalkmış olabilir. Tek deneme: başarısızsa retry kapanır (yoklama fırtınası yok).
+// After a successful reload, scripts whose errors point to another file (rejected because of that file) are retried once:
+// the cause may already be gone. One attempt only: if it fails, retry is turned off (no poll storm).
 fn (mut s Server) arm_blocked(except string) {
 	for i in 0 .. s.engine.script_count() {
 		n := s.engine.script_name_at(i)

@@ -8,7 +8,8 @@ const restitution_threshold = f32(1.0)
 const baumgarte_beta = f32(0.8)
 const slop = f32(0.01)
 
-// Temasın sekme katsayısı (R5): dinamik-dinamik ve dinamik-statik daire max; duvar eA.
+// Restitution coefficient of the contact (R5): max(eA, eB) for dynamic-dynamic and
+// dynamic-static circle; eA for a wall.
 fn contact_e(b &Bodies, st &Statics, c Contact) f32 {
 	ea := unsafe { b.rest[c.a] }
 	eb := if c.kind == 0 {
@@ -21,7 +22,7 @@ fn contact_e(b &Bodies, st &Statics, c Contact) f32 {
 	return if ea > eb { ea } else { eb }
 }
 
-// B'nin hızına göre normal göreli hız (vB - vA)·n; statik taraf hızsız.
+// Relative normal velocity (vB - vA)·n; a static B has no velocity.
 fn rel_vn(b &Bodies, c Contact) f32 {
 	vax := unsafe { b.vx[c.a] }
 	vay := unsafe { b.vy[c.a] }
@@ -34,8 +35,8 @@ fn rel_vn(b &Bodies, c Contact) f32 {
 	return (vbx - vax) * c.nx + (vby - vay) * c.ny
 }
 
-// Önceki tick'in temasından ısıtmalı başlangıç (R9): a'ya göre sıralı prev'de ikili arama, sonra koşuda
-// b, kind, ea, eb eşleşmesi. Bulunursa birikmiş dürtü verilir.
+// Warm start from the previous tick's contact (R9): binary search in prev, sorted by a, then a match on
+// b, kind, ea, eb within the run of equal a. Returns the accumulated impulse if found.
 fn warm_acc(prev &Contact, pn u32, c Contact) ?f32 {
 	mut lo := u32(0)
 	mut hi := pn
@@ -59,8 +60,9 @@ fn warm_acc(prev &Contact, pn u32, c Contact) ?f32 {
 	return none
 }
 
-// Hız dürtüsü (R8, R9): vbias ön geçişi; ısıtmalı başlangıç; sonra yinelemeler. Birikmiş dürtü acc ≥ 0 ile kırpılır.
-// prev/pn önceki tick'in temasları (pn = 0 ise ısıtma yok). Tek temas, pn = 0 için eski tek-geçiş sonucunu verir.
+// Velocity impulse (R8, R9): vbias pre-pass; warm start; then iterations. The accumulated impulse is clamped to
+// acc ≥ 0. prev/pn are the previous tick's contacts (pn = 0 means no warm start). A single contact, with pn = 0, gives
+// the old single-pass result.
 pub fn solve_velocity(b &Bodies, st &Statics, cs &Contact, n u32, prev &Contact, pn u32, iterations u32) {
 	for k := u32(0); k < n; k++ {
 		c := unsafe { cs[k] }
@@ -131,7 +133,8 @@ pub fn solve_velocity(b &Bodies, st &Statics, cs &Contact, n u32, prev &Contact,
 	}
 }
 
-// Konum düzeltmesi (Baumgarte), iterations kez tekrarlanır; her geçişte δ mevcut konumlarla ve saklı n ile yeniden hesaplanır.
+// Position correction (Baumgarte), repeated iterations times; in each pass δ is recomputed with the current positions
+// and the stored n.
 pub fn correct_positions(b &Bodies, st &Statics, cs &Contact, n u32, iterations u32) {
 	for _ in 0 .. iterations {
 		for k := u32(0); k < n; k++ {

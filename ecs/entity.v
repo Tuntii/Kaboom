@@ -1,6 +1,6 @@
 module ecs
 
-// EntityID bit düzeni: 0..31 index, 32..47 generation, 48..63 her zaman 0.
+// EntityID bit layout: 0..31 index, 32..47 generation, 48..63 always 0.
 pub type EntityID = u64
 
 pub const max_generation = u16(0xFFFF)

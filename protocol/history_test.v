@@ -5,7 +5,7 @@ import sim
 import cmd
 import ecs
 
-// Bu dosya kendi yardımcılarını taşır: her _test.v ayrı derlenir (server_test.v'deki yardımcılar görünmez).
+// This file carries its own helpers: each _test.v is compiled separately, so the helpers in server_test.v are not visible here.
 fn hist_server() Server {
 	return Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
 		panic(err)
@@ -13,8 +13,8 @@ fn hist_server() Server {
 }
 
 fn hcall(mut s Server, line string) Val {
-	out := s.handle(line) or { panic('yanit yok: ${line}') }
-	return parse(out) or { panic('yanit JSON degil: ${out}') }
+	out := s.handle(line) or { panic('no response: ${line}') }
+	return parse(out) or { panic('response is not JSON: ${out}') }
 }
 
 fn hpick(v Val, key string) Val {
@@ -44,7 +44,7 @@ fn hitems(v Val) []Val {
 	return out
 }
 
-// Rastgele test için büyük dünya: 256 varlık, 1000 komut.
+// Large world for the random test: 256 entities, 1000 commands.
 fn new_history_server(capacity u32) Server {
 	return Server.new(sim.Config{ capacity: capacity, queue_capacity: 64, record_capacity: 4096 }) or {
 		panic(err)
@@ -55,8 +55,8 @@ fn rq(id int, body string) string {
 	return '{"jsonrpc":"2.0","id":${id},${body}}'
 }
 
-// Transform.x değeri; varlık yoksa hata yanıtı olduğundan 0 döner.
-// Varlık yoksa (hata yanıtı) test düşer: 0 varsayılanı eksik varlığı gizlemesin.
+// The Transform.x value. If the entity is missing (error response) the test fails, so that a default of 0 cannot hide
+// it.
 fn tr_x(mut s Server, e u64) f64 {
 	resp := hcall(mut s, rq(1, '"method":"entity.get","params":{"entity":${e}}'))
 	assert herror(resp) == -1, 'entity ${e} is not alive'
@@ -73,7 +73,7 @@ fn spawn_at(mut s Server, x f64) u64 {
 	return u64(hpick(r, 'entity').f64())
 }
 
-// Editör kaynaklı istekler handle_from ile gider; diğerleri handle ile (agent).
+// Requests from the editor go through handle_from; the others go through handle (agent).
 fn set_x(mut s Server, e u64, x f64, src cmd.Source) {
 	line := rq(1, '"method":"component.set","params":{"entity":${e},"component":"Transform","field":"x","value":${x}}')
 	if src == .editor {
@@ -120,7 +120,7 @@ fn test_undo_spawn_and_despawn_remaps() {
 	assert tr_x(mut s, new_id) == 3
 	assert s.engine.world.has(ecs.EntityID(new_id), ecs.sprite_id)
 	assert live_count(mut s) == 1
-	// Grup sırası: spawn, add Sprite, despawn (ilk geri alma yukarıda). Sprite ekleme, sonra spawn geri alınır.
+	// Group order: spawn, add Sprite, despawn (the first undo is above). The Sprite add is undone, then the spawn.
 	assert hpick(history_op(mut s, 'history.undo'), 'applied').as_bool()
 	assert !s.engine.world.has(ecs.EntityID(new_id), ecs.sprite_id)
 	assert hpick(history_op(mut s, 'history.undo'), 'applied').as_bool()
@@ -160,7 +160,7 @@ fn test_undo_after_script_despawn_reports_failure() {
 		s.close()
 	}
 	e := spawn_at(mut s, 0)
-	// Script kaynaklı yıkım geçmişe girmez; spawn'ın ters işlemi artık ölü bir varlığa işaret eder.
+	// Destruction caused by a script does not enter the history; the inverse of spawn now points at a dead entity.
 	assert s.engine.push(cmd.Command{ kind: .despawn, source: .script, entity: ecs.EntityID(e) }) == .ok
 	_ = s.engine.flush()
 	u := history_op(mut s, 'history.undo')
@@ -200,7 +200,7 @@ fn test_cancel_group_restores_and_leaves_no_trace() {
 	assert tr_x(mut s, e) == 0
 	assert s.engine.history.undo_len() == 1
 	assert s.engine.history.redo_len() == 0
-	// İptal edilen grup hiçbir yığında yok; geri al önceki gruba (spawn) gider.
+	// A cancelled group is on no stack; undo goes to the previous group (spawn).
 	assert hpick(history_op(mut s, 'history.undo'), 'applied').as_bool()
 	assert live_count(mut s) == 0
 }
@@ -229,7 +229,7 @@ fn test_empty_stack_is_not_an_error() {
 	assert !hpick(r, 'applied').as_bool()
 	assert hpick(r, 'commands').f64() == 0
 	assert hpick(r, 'failed').f64() == 0
-	// Boş yığın ile reddi ayırt etmek için neden alanı: yalnız reddedildiğinde döner.
+	// The reason field tells an empty stack apart from a rejection: it is returned only when rejected.
 	assert hpick(r, 'reason').str() == 'empty'
 	assert hpick(r, 'applied').as_bool() == false
 }
@@ -256,7 +256,7 @@ fn test_undo_redo_recorded_and_replay_matches() {
 	assert hstr(hpick(replay, 'hash')) == live
 }
 
-// Kimlikten bağımsız içerik: canlı varlıkların bileşen id'si ve alan bitlerinin sıralı listesi.
+// Identity-independent content: a sorted list with the component ids and field bits of each live entity.
 fn content_snapshot(s &Server) string {
 	w := &s.engine.world
 	alloc := w.entities()
@@ -284,7 +284,7 @@ fn content_snapshot(s &Server) string {
 	return rows.join('|')
 }
 
-// Deterministik sözde rastgele sayı (xorshift64); test tohumu sabittir.
+// Deterministic pseudo-random number generator (xorshift64); the test seed is fixed.
 struct Rng {
 mut:
 	state u64
@@ -315,7 +315,7 @@ fn test_random_1000_undo_redo_content() {
 				live << e
 			}
 		}
-		// Geçerli komutlar üretilir: her biri tek grup olarak geçmişe girer.
+		// Valid commands are generated: each one enters the history as a single group.
 		op := if live.len == 0 || (live.len < 150 && rng.next(5) == 0) { 0 } else { rng.next(4) + 1 }
 		mut line := ''
 		if op == 0 {
@@ -374,7 +374,7 @@ fn test_stale_handle_mutators_after_slot_reuse() {
 	assert herror(hcall(mut s, rq(6, '"method":"entity.despawn","params":{"entity":${old}}'))) == 1001
 }
 
-// Açık editör grubunda geri alma, hazırlama alanı boşken bile reddedilir; grup kapanınca çalışır.
+// Undo in an open editor group is rejected even when the staging area is empty; it works after the group closes.
 fn test_undo_refused_while_editor_group_open() {
 	mut s := hist_server()
 	defer {
@@ -386,7 +386,7 @@ fn test_undo_refused_while_editor_group_open() {
 	refused := history_op(mut s, 'history.undo')
 	assert !hpick(refused, 'applied').as_bool()
 	assert hpick(refused, 'reason').str() == 'editor_group_open'
-	// Yineleme de aynı nedenle reddedilir; yığın boş olmadığı için "empty" değildir.
+	// Redo is rejected for the same reason; the stack is not empty, so the reason is not "empty".
 	assert hpick(history_op(mut s, 'history.redo'), 'reason').str() == 'editor_group_open'
 	assert s.engine.history.undo_len() == 2
 	assert s.engine.history.redo_len() == 0
@@ -395,15 +395,15 @@ fn test_undo_refused_while_editor_group_open() {
 	assert !hpick(history_op(mut s, 'history.undo'), 'applied').as_bool()
 	assert s.engine.history.undo_len() == 2
 	s.history_end_group()
-	// Grup kapandı: önce editörün yazımı geri alınır (x = 1), sonra agent yazımı.
+	// The group is closed: the editor's write is undone first (x = 1), then the agent's write.
 	ok := history_op(mut s, 'history.undo')
 	assert hpick(ok, 'applied').as_bool()
-	// Uygulanan geri alma neden taşımaz.
+	// The applied undo carries no reason.
 	assert hpick(ok, 'reason').str() == ''
 	assert tr_x(mut s, e) == 1
 }
 
-// Editör grubu yokken iptal, istek düzeyindeki açık gruba dokunmaz: hata döner, grup olduğu gibi kalır.
+// Cancelling with no editor group open does not touch the request-level open group: it returns an error and the group stays as it is.
 fn test_cancel_without_editor_group_is_refused() {
 	mut s := hist_server()
 	defer {
@@ -420,14 +420,14 @@ fn test_cancel_without_editor_group_is_refused() {
 	mut refused := false
 	s.history_cancel_group() or { refused = err.msg() == 'no editor group open' }
 	assert refused
-	// Yıkım yerinde kalır: iptal geri almamalı; grup da açık kalmalı.
+	// The destruction stays in place: cancel must not undo it, and the group must stay open.
 	assert !s.engine.world.is_alive(e)
 	assert s.engine.history.undo_len() == before
 	s.engine.history.end_group()
 	assert s.engine.history.undo_len() == before + 1
 }
 
-// Hazırlama alanı taşmış grupta iptal hiçbir şey uygulamaz, hata döner ve grup açık kalır.
+// Cancelling a group whose staging area overflowed applies nothing, returns an error, and leaves the group open.
 fn test_cancel_refuses_overflowed_group() {
 	mut s := Server.new(sim.Config{
 		capacity:         64
@@ -448,13 +448,13 @@ fn test_cancel_refuses_overflowed_group() {
 	mut refused := false
 	s.history_cancel_group() or { refused = true }
 	assert refused
-	// Kısmi geri alma yok: değer son yazılan değerde kalır.
+	// No partial undo: the value stays at the last written value.
 	assert tr_x(mut s, e) == 6
 	s.history_end_group()
 	assert s.engine.history.dropped_groups() >= 1
 }
 
-// Geri alma komutları, isteği yapanın kaynağını taşır: kayıtta editör olarak görünmeli.
+// Undo commands carry the source of the requester: they must appear as editor in the record.
 fn test_undo_records_requester_source() {
 	mut s := hist_server()
 	defer {
@@ -466,7 +466,7 @@ fn test_undo_records_requester_source() {
 	}
 	_ = hcall(mut s, rq(1, '"method":"record.start"'))
 	e := spawn_at(mut s, 1)
-	// Geri alınan yazım agent kaynaklı; geri almayı editör istiyor. Ters yazım editör olmalı.
+	// The undone write came from the agent, but the editor asks for the undo. The inverse write must be editor.
 	set_x(mut s, e, 5, .agent)
 	set_x(mut s, e, 7, .agent)
 	_ = s.handle_from(rq(2, '"method":"history.undo"'), .editor)
@@ -478,7 +478,7 @@ fn test_undo_records_requester_source() {
 	assert rec.entries[n - 2].cmd.source == .agent
 }
 
-// İç içe editör grupları: iç end sayacı sıfırlamaz; yalnız son end geri almayı yeniden açar.
+// Nested editor groups: an inner end does not reset the counter; only the last end reopens undo.
 fn test_undo_refused_under_nested_editor_groups() {
 	mut s := hist_server()
 	defer {
@@ -497,7 +497,7 @@ fn test_undo_refused_under_nested_editor_groups() {
 	assert tr_x(mut s, e) == 0
 }
 
-// sim.reset açık grubu da bitirir: sonrasında agent geri almaları reddedilmez.
+// sim.reset also ends the open group: afterwards, agent undos are not rejected.
 fn test_sim_reset_clears_open_editor_group() {
 	mut s := hist_server()
 	defer {
@@ -507,12 +507,12 @@ fn test_sim_reset_clears_open_editor_group() {
 	_ = hcall(mut s, rq(1, '"method":"sim.reset"'))
 	f := spawn_at(mut s, 3)
 	set_x(mut s, f, 9, .agent)
-	// Yazım sonrası geri alma uygulanmalı (applied true): yığın boş olduğu için değil, koruma yüzünden reddedilmiyor.
+	// Undo after a write must be applied (applied true): the stack is not empty and the guard does not reject it.
 	assert hpick(history_op(mut s, 'history.undo'), 'applied').as_bool()
 	assert tr_x(mut s, f) == 3
 }
 
-// İptal handle_from dışında çağrılır (s.source varsayılan agent); kayıtta yine editör olarak görünmeli (R4).
+// Cancel called outside handle_from (s.source defaults to agent); it must still appear as editor in the record (R4).
 fn test_cancel_records_editor_source() {
 	mut s := hist_server()
 	defer {
@@ -530,21 +530,21 @@ fn test_cancel_records_editor_source() {
 	_ = hcall(mut s, rq(2, '"method":"record.stop","params":{"path":"${path}"}'))
 	rec := cmd.load_recording(path) or { panic(err) }
 	n := rec.entries.len
-	// Son kayıt iptalin ters yazımı (editör); ondan önce ileri editör yazımı.
+	// The last record is the inverse write of the cancel (editor); before it, the forward editor write.
 	assert rec.entries[n - 1].cmd.source == .editor
 	assert rec.entries[n - 1].cmd.kind == .set_field
 	assert rec.entries[n - 2].cmd.source == .editor
 	assert tr_x(mut s, e) == 0
 }
 
-// Açık editör grubu yokken end çağrısı motor grubuna dokunmaz: istek grubu erken kapanmaz.
+// With no editor group open, end does not touch the engine group: the request group does not close early.
 fn test_unbalanced_end_group_keeps_request_group_open() {
 	mut s := hist_server()
 	defer {
 		s.close()
 	}
 	e := spawn_at(mut s, 0)
-	// Dış katman (istek grubu gibi) açık; editör derinliği 0.
+	// An outer layer (like the request group) is open; editor depth is 0.
 	s.engine.history.begin_group()
 	set_x(mut s, e, 4, .editor)
 	s.history_end_group()
@@ -554,8 +554,8 @@ fn test_unbalanced_end_group_keeps_request_group_open() {
 	assert s.engine.history.undo_len() == 2
 }
 
-// Transform+Body spawn'ı art arda geri alıp yinelemek her turda aynı adım boyutunda kalmalı: ters blok
-// bir despawn olunca geri yükleme bloğunun komutları ayrıca büyümez.
+// Repeatedly undoing and redoing a Transform+Body spawn must keep the same step size every time: when the inverse block
+// is a despawn, the commands of the restore block add nothing to it.
 fn test_undo_redo_cycles_keep_step_size() {
 	mut s := hist_server()
 	defer {
@@ -567,14 +567,14 @@ fn test_undo_redo_cycles_keep_step_size() {
 	first_redo := hpick(history_op(mut s, 'history.redo'), 'commands').f64()
 	for turn in 0 .. 20 {
 		u := hpick(history_op(mut s, 'history.undo'), 'commands').f64()
-		assert u == first_undo, 'tur ${turn}: undo adimi ${u}, ilk ${first_undo}'
+		assert u == first_undo, 'turn ${turn}: undo step ${u}, first ${first_undo}'
 		r := hpick(history_op(mut s, 'history.redo'), 'commands').f64()
-		assert r == first_redo, 'tur ${turn}: redo adimi ${r}, ilk ${first_redo}'
+		assert r == first_redo, 'turn ${turn}: redo step ${r}, first ${first_redo}'
 	}
 	assert content_snapshot(&s) == start
 }
 
-// Bileşen ekleme geri al/yinele döngüsünde adım sabit kalmalı: ekleme bloğunun set'leri ayrıca ters üretmez.
+// In the component-add undo/redo loop the step must stay constant: the add block's sets are not inverted separately.
 fn test_component_add_cycles_keep_step_size() {
 	mut s := hist_server()
 	defer {
@@ -587,14 +587,14 @@ fn test_component_add_cycles_keep_step_size() {
 	first_redo := hpick(history_op(mut s, 'history.redo'), 'commands').f64()
 	for turn in 0 .. 20 {
 		u := hpick(history_op(mut s, 'history.undo'), 'commands').f64()
-		assert u == first_undo, 'tur ${turn}: undo adimi ${u}, ilk ${first_undo}'
+		assert u == first_undo, 'turn ${turn}: undo step ${u}, first ${first_undo}'
 		r := hpick(history_op(mut s, 'history.redo'), 'commands').f64()
-		assert r == first_redo, 'tur ${turn}: redo adimi ${r}, ilk ${first_redo}'
+		assert r == first_redo, 'turn ${turn}: redo step ${r}, first ${first_redo}'
 	}
 	assert content_snapshot(&s) == start
 }
 
-// Bileşen çıkarma döngüsü: geri alma bileşeni değerleriyle geri koyar, yineleme yeniden çıkarır; adım sabit kalır.
+// Component removal loop: undo puts the component back with its values, redo removes it again; the step stays constant.
 fn test_component_remove_cycles_keep_step_size() {
 	mut s := hist_server()
 	defer {
@@ -608,15 +608,16 @@ fn test_component_remove_cycles_keep_step_size() {
 	first_redo := hpick(history_op(mut s, 'history.redo'), 'commands').f64()
 	for turn in 0 .. 20 {
 		u := hpick(history_op(mut s, 'history.undo'), 'commands').f64()
-		assert u == first_undo, 'tur ${turn}: undo adimi ${u}, ilk ${first_undo}'
+		assert u == first_undo, 'turn ${turn}: undo step ${u}, first ${first_undo}'
 		r := hpick(history_op(mut s, 'history.redo'), 'commands').f64()
-		assert r == first_redo, 'tur ${turn}: redo adimi ${r}, ilk ${first_redo}'
+		assert r == first_redo, 'turn ${turn}: redo step ${r}, first ${first_redo}'
 	}
 	assert content_snapshot(&s) == start
 }
 
-// Ajan bileşeni çıkarır; script aynı bileşeni yeniden ekler; ajanın geri almasındaki ekleme başarısız olur.
-// Başarısız ekleme atlamayı kurmamalı: set'ler yakalanır, yineleme önceki içeriği geri koyar.
+// The agent removes a component and a script adds the same component again; the add performed by the agent's undo
+// fails.
+// The failed addition must not arm the skip: the sets are captured, and redo puts back the previous content.
 fn test_failed_head_add_still_captures_sets() {
 	mut s := hist_server()
 	defer {
@@ -625,7 +626,7 @@ fn test_failed_head_add_still_captures_sets() {
 	e := spawn_at(mut s, 3)
 	_ = hcall(mut s, rq(2, '"method":"component.add","params":{"entity":${e},"component":"Sprite","values":{"size":2}}'))
 	_ = hcall(mut s, rq(3, '"method":"component.remove","params":{"entity":${e},"component":"Sprite"}'))
-	// Script komutu geçmişe ve kayda girmez: doğrudan Sim kuyruğuna itilir.
+	// A script command does not enter the history: it is pushed directly onto the Sim queue.
 	s.engine.push(cmd.Command{
 		kind:   .add_component
 		source: .script
@@ -636,14 +637,14 @@ fn test_failed_head_add_still_captures_sets() {
 	before := sprite_size(mut s, e)
 	u := history_op(mut s, 'history.undo')
 	assert hpick(u, 'applied').as_bool()
-	assert hpick(u, 'failed').f64() == 1, 'başarısız ekleme sayılmalı: ${hstr(u)}'
+	assert hpick(u, 'failed').f64() == 1, 'a failed addition must be counted: ${hstr(u)}'
 	assert sprite_size(mut s, e) == 2
 	r := history_op(mut s, 'history.redo')
-	assert hpick(r, 'applied').as_bool(), 'yineleme kaybolmamalı: ${hstr(r)}'
+	assert hpick(r, 'applied').as_bool(), 'redo must not be lost: ${hstr(r)}'
 	assert sprite_size(mut s, e) == before
 }
 
-// Sprite.size değeri (entity.get üzerinden).
+// Sprite.size value (via entity.get).
 fn sprite_size(mut s Server, e u64) f64 {
 	resp := hcall(mut s, rq(1, '"method":"entity.get","params":{"entity":${e}}'))
 	return hpick(hpick(hpick(hresult(resp), 'components'), 'Sprite'), 'size').f64()
@@ -663,7 +664,7 @@ fn tr_y(mut s Server, e u64) f64 {
 	return hpick(hpick(hpick(hresult(resp), 'components'), 'Transform'), 'y').f64()
 }
 
-// Editör sürüklemesi sırasında ajan başka bir alanı değiştirirse iptal yalnız editörün x'ini geri alır; y kalır.
+// If the agent changes another field during an editor drag, cancel undoes only the editor's x; y stays.
 fn test_agent_edit_during_editor_drag_survives_cancel() {
 	mut s := hist_server()
 	defer {
@@ -676,13 +677,14 @@ fn test_agent_edit_during_editor_drag_survives_cancel() {
 	s.history_cancel_group() or { panic(err) }
 	assert tr_x(mut s, e) == 0
 	assert tr_y(mut s, e) == 5
-	// Ajanın adımı yığında kendi geri alma adımı olarak durur.
+	// The agent's step stays on the stack as its own undo step.
 	assert s.engine.history.undo_len() == 2
 	assert hpick(history_op(mut s, 'history.undo'), 'applied').as_bool()
 	assert tr_y(mut s, e) == 0
 }
 
-// Aynı alan iki kaynakta değişirse iptal editörün başlangıç değerini yazar; ajanın adımı yığında kalır.
+// If both sources change the same field, cancel writes the editor's starting value; the agent's step stays on the
+// stack.
 fn test_cancel_same_field_restores_editor_start_value() {
 	mut s := hist_server()
 	defer {
@@ -695,12 +697,13 @@ fn test_cancel_same_field_restores_editor_start_value() {
 	s.history_cancel_group() or { panic(err) }
 	assert tr_x(mut s, e) == 0
 	assert s.engine.history.undo_len() == 2
-	// Sıra sonucu: ajan adımı editörün ara değerine (3) döner, başlangıca (0) değil.
+	// Ordering result: the agent's step returns to the editor's intermediate value (3), not to the starting value (0).
 	assert hpick(history_op(mut s, 'history.undo'), 'applied').as_bool()
 	assert tr_x(mut s, e) == 3
 }
 
-// Ajan grubu editör grubu kapanana kadar yığında; editör grubu üstte: önce editör, sonra ajan geri alınır.
+// The agent group is already on the stack when the editor group closes, so the editor group is on top: the editor is
+// undone first, then the agent.
 fn test_agent_group_separate_during_editor_group() {
 	mut s := hist_server()
 	defer {
@@ -711,7 +714,7 @@ fn test_agent_group_separate_during_editor_group() {
 	set_x(mut s, e, 3, .editor)
 	set_y(mut s, e, 7, .agent)
 	s.history_end_group()
-	// spawn (1) + ajan (1) + editör (1): editör grubu üstte, ajan grubu onun altında.
+	// spawn (1) + agent (1) + editor (1): the editor group is on top, with the agent group under it.
 	assert s.engine.history.undo_len() == 3
 	assert hpick(history_op(mut s, 'history.undo'), 'applied').as_bool()
 	assert tr_x(mut s, e) == 0
@@ -720,7 +723,7 @@ fn test_agent_group_separate_during_editor_group() {
 	assert tr_y(mut s, e) == 0
 }
 
-// İptal kaydı: iptalin ters yazımları yalnız editör kaynaklı olarak kaydedilir.
+// Cancel record: the inverse writes of the cancel are recorded only as editor-sourced.
 fn test_cancel_record_has_only_editor_commands() {
 	mut s := hist_server()
 	defer {
@@ -745,7 +748,7 @@ fn test_cancel_record_has_only_editor_commands() {
 		}
 	}
 	assert last_agent >= 0
-	// İptal yalnız editörün x yazımını geri alır: ajan sonrası tam bir kayıt, x'in başlangıcı (0).
+	// Cancel undoes only the editor's x write: exactly one record after the agent's, with x's start value (0).
 	assert rec.entries.len - last_agent - 1 == 1
 	rev := rec.entries[last_agent + 1].cmd
 	assert rev.source == .editor

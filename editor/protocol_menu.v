@@ -3,59 +3,60 @@ module editor
 import protocol
 import ui
 
-// G3 eşitliği (M6c Görev 6): protokoldeki her komutun editörde bir karşılığı vardır. Tablo karşılığı söyler;
-// "Protokol → ..." satırları araç çubuğundaki Protokol menüsünün öğeleridir (menü sırası tablo sırasıdır).
-// component.define karşılığı bir @component betiğidir (Betikler paneli); ayrı form geriye dönük listededir.
+// G3 parity (M6c Task 6): every command in the protocol has an equivalent in the editor. The table states the equivalent;
+// the "Protocol → ..." rows are items of the Protocol menu in the toolbar (the menu order is the table order).
+// The component.define equivalent is a @component script (Scripts panel); a separate form is in the backlog.
 pub struct G3Entry {
 pub:
 	method string
 	ui     string
 }
 
-const proto_prefix = 'Protokol → '
+const proto_prefix = 'Protocol → '
 const pm_max_items = 8
 const ref_w = f32(720)
-const ref_rows = 12 // görünen satır sayısı: kaydırma alanı tam satırlara oturur
+const ref_rows = 12 // visible row count: the scroll area fits whole rows
 const ref_tip_cap = 120
 const ref_name_w = f32(140)
 const ref_ui_w = f32(200)
-const ref_params_min = f32(120) // Parametreler sütunu bundan dar kalacaksa gizlenir
+const ref_params_min = f32(120) // the Parameters column is hidden if it would be narrower than this
 const ref_col_min = f32(60)
 
 pub const g3_table = [
-	G3Entry{'entity.spawn', 'Hiyerarşi → Ekle'},
-	G3Entry{'entity.despawn', 'Hiyerarşi → Sil (Delete)'},
-	G3Entry{'component.add', 'Inspector → Bileşen ekle'},
-	G3Entry{'component.remove', 'Inspector → bileşen başlığı, çöp kutusu'},
-	G3Entry{'component.set', 'Inspector → alanlar; sahne gizmosu'},
-	G3Entry{'component.define', 'Betikler paneli → @component betiği yükle'},
+	G3Entry{'entity.spawn', 'Hierarchy → Add'},
+	G3Entry{'entity.clone', 'Hierarchy → Duplicate (Ctrl+D)'},
+	G3Entry{'entity.despawn', 'Hierarchy → Delete (Delete)'},
+	G3Entry{'component.add', 'Inspector → Add component'},
+	G3Entry{'component.remove', 'Inspector → component header, trash icon'},
+	G3Entry{'component.set', 'Inspector → fields; scene gizmo'},
+	G3Entry{'component.define', 'Scripts panel → load a @component script'},
 	G3Entry{'entity.get', 'Inspector'},
-	G3Entry{'query.entities', 'Hiyerarşi'},
-	G3Entry{'schema.components', 'Inspector → bileşen şeması'},
-	G3Entry{'schema.script', 'Betikler paneli → hata açıklamaları'},
-	G3Entry{'sim.step', 'Araç çubuğu → Adım (F10)'},
-	G3Entry{'sim.pause', 'Araç çubuğu → Duraklat (F5)'},
-	G3Entry{'sim.resume', 'Araç çubuğu → Oynat (F5)'},
-	G3Entry{'history.undo', 'Araç çubuğu → Geri al (Ctrl+Z)'},
-	G3Entry{'history.redo', 'Araç çubuğu → Yinele (Ctrl+Y)'},
-	G3Entry{'scene.save', 'Araç çubuğu → Kaydet (Ctrl+S)'},
-	G3Entry{'scene.load', 'Araç çubuğu → Aç'},
-	G3Entry{'script.load', 'Betikler paneli → yükle'},
-	G3Entry{'script.reload', 'Betikler paneli → yeniden yükle'},
-	G3Entry{'script.unload', 'Betikler paneli → kaldır'},
-	G3Entry{'script.list', 'Betikler paneli → liste'},
-	G3Entry{'script.errors', 'Betikler paneli → çalışma hataları'},
-	G3Entry{'sim.state_hash', 'Protokol → Durum hash\'i'},
-	G3Entry{'sim.physics_stats', 'Protokol → Fizik istatistikleri'},
-	G3Entry{'capture.screenshot', 'Protokol → Ekran görüntüsü…'},
-	G3Entry{'record.start', 'Protokol → Kaydı başlat'},
-	G3Entry{'record.stop', 'Protokol → Kaydı durdur…'},
-	G3Entry{'replay.run', 'Protokol → Kaydı oynat…'},
-	G3Entry{'sim.reset', 'Protokol → Dünyayı sıfırla'},
-	G3Entry{'schema.commands', 'Protokol → Komut başvurusu'},
+	G3Entry{'query.entities', 'Hierarchy'},
+	G3Entry{'schema.components', 'Inspector → component schema'},
+	G3Entry{'schema.script', 'Scripts panel → error descriptions'},
+	G3Entry{'sim.step', 'Toolbar → Step (F10)'},
+	G3Entry{'sim.pause', 'Toolbar → Pause (F5)'},
+	G3Entry{'sim.resume', 'Toolbar → Play (F5)'},
+	G3Entry{'history.undo', 'Toolbar → Undo (Ctrl+Z)'},
+	G3Entry{'history.redo', 'Toolbar → Redo (Ctrl+Y)'},
+	G3Entry{'scene.save', 'Toolbar → Save (Ctrl+S)'},
+	G3Entry{'scene.load', 'Toolbar → Open'},
+	G3Entry{'script.load', 'Scripts panel → load'},
+	G3Entry{'script.reload', 'Scripts panel → reload'},
+	G3Entry{'script.unload', 'Scripts panel → unload'},
+	G3Entry{'script.list', 'Scripts panel → list'},
+	G3Entry{'script.errors', 'Scripts panel → runtime errors'},
+	G3Entry{'sim.state_hash', 'Protocol → State hash'},
+	G3Entry{'sim.physics_stats', 'Protocol → Physics stats'},
+	G3Entry{'capture.screenshot', 'Protocol → Screenshot…'},
+	G3Entry{'record.start', 'Protocol → Start recording'},
+	G3Entry{'record.stop', 'Protocol → Stop recording…'},
+	G3Entry{'replay.run', 'Protocol → Play recording…'},
+	G3Entry{'sim.reset', 'Protocol → Reset world'},
+	G3Entry{'schema.commands', 'Protocol → Command reference'},
 ]
 
-// Protokol menüsü ve komut başvurusu durumu. Başvuru verisi ilk açılışta bir kez yüklenir (boşta kare tahsis etmez).
+// State of the Protocol menu and the command reference. The reference data is loaded on first open (no frame allocation while idle).
 struct ProtoMenu {
 mut:
 	btn_r       ui.Rect
@@ -67,10 +68,10 @@ mut:
 	ref_ui      []string
 	ref_r       ui.Rect
 	ref_close_r ui.Rect
-	ref_pshown  bool // Parametreler sütunu son karede göründü mü
+	ref_pshown  bool // was the Parameters column shown in the last frame
 }
 
-// Menü öğesinin görünen adı: tablo satırının "Protokol → " sonrası (yeni string kurulmaz).
+// Visible name of a menu item: the part of the table row after "Protocol → " (no new string is built).
 fn pm_label(s string) string {
 	return unsafe { tos(s.str + proto_prefix.len, s.len - proto_prefix.len) }
 }
@@ -82,7 +83,7 @@ pub fn (e &Editor) protocol_menu_rect() ?ui.Rect {
 	return e.pm.btn_r
 }
 
-// k. menü öğesinin dikdörtgeni (menü açıkken ve yerleşimden sonra).
+// Rectangle of the k-th menu item (while the menu is open, and after layout).
 pub fn (e &Editor) protocol_item_rect(k int) ?ui.Rect {
 	if k < 0 || k >= pm_max_items || e.pm.item_r[k].w <= 0 {
 		return none
@@ -102,7 +103,7 @@ pub fn (e &Editor) reference_method(i int) string {
 	return e.pm.ref_names[i]
 }
 
-// Parametreler sütunu son karede göründü mü (dar pencerede gizlenir).
+// Was the Parameters column shown in the last frame (hidden in a narrow window).
 pub fn (e &Editor) reference_params_shown() bool {
 	return e.pm.ref_open && e.pm.ref_pshown
 }
@@ -121,9 +122,9 @@ pub fn (e &Editor) reference_close_rect() ?ui.Rect {
 	return e.pm.ref_close_r
 }
 
-// Araç çubuğu Protokol menüsü; öğeler g3_table sırasıyla.
+// Toolbar Protocol menu; items in g3_table order.
 fn (mut e Editor) protocol_menu(mut c ui.Context, mut srv protocol.Server) {
-	open := c.menu_button('protocol_menu', 'Protokol')
+	open := c.menu_button('protocol_menu', 'Protocol')
 	e.pm.btn_r = c.prev_rect(c.id('protocol_menu')) or { ui.Rect{} }
 	if !open {
 		return
@@ -165,13 +166,13 @@ fn (mut e Editor) pm_run(mut srv protocol.Server, method string) {
 	}
 }
 
-// Sıfırlama kaydedilmemiş sahne gibi onay ister: aynı şerit, ayrı metin.
+// Reset asks for confirmation like an unsaved scene: the same strip, different text.
 fn (mut e Editor) pm_ask_reset() {
 	e.file_field = .idle
 	e.confirm = .reset
 }
 
-// Sonuç nesnesindeki sayı (yoksa 0).
+// Number in the result object (0 if there is none).
 fn pm_num(res protocol.Val, key string) u64 {
 	if v := res.get(key) {
 		return u64(v.f64())
@@ -195,8 +196,8 @@ fn (mut e Editor) pm_plain(mut srv protocol.Server, method string, what string) 
 }
 
 fn (mut e Editor) pm_hash(mut srv protocol.Server) {
-	res := e.pm_plain(mut srv, 'sim.state_hash', 'durum hash\'i') or { return }
-	mut n := put_str(mut e.note, 0, 'durum hash\'i ')
+	res := e.pm_plain(mut srv, 'sim.state_hash', 'state hash') or { return }
+	mut n := put_str(mut e.note, 0, 'state hash ')
 	n = put_str(mut e.note, n, pm_text(res, 'hash'))
 	n = put_str(mut e.note, n, ' · tick ')
 	n = put_uint(mut e.note, n, pm_num(res, 'tick'))
@@ -204,35 +205,37 @@ fn (mut e Editor) pm_hash(mut srv protocol.Server) {
 }
 
 fn (mut e Editor) pm_stats(mut srv protocol.Server) {
-	res := e.pm_plain(mut srv, 'sim.physics_stats', 'fizik istatistikleri') or { return }
-	mut n := put_str(mut e.note, 0, 'fizik: temas ')
+	res := e.pm_plain(mut srv, 'sim.physics_stats', 'physics stats') or { return }
+	mut n := put_str(mut e.note, 0, 'physics: contacts ')
 	n = put_uint(mut e.note, n, pm_num(res, 'contacts'))
-	n = put_str(mut e.note, n, ' · dinamik ')
+	n = put_str(mut e.note, n, ' · dynamic ')
 	n = put_uint(mut e.note, n, pm_num(res, 'dynamic'))
-	n = put_str(mut e.note, n, ' · statik daire ')
+	n = put_str(mut e.note, n, ' · static circles ')
 	n = put_uint(mut e.note, n, pm_num(res, 'static_circles'))
-	n = put_str(mut e.note, n, ' · duvar ')
+	n = put_str(mut e.note, n, ' · walls ')
 	n = put_uint(mut e.note, n, pm_num(res, 'walls'))
-	n = put_str(mut e.note, n, ' · düşen temas ')
+	n = put_str(mut e.note, n, ' · dropped contacts ')
 	n = put_uint(mut e.note, n, pm_num(res, 'dropped_contacts'))
 	e.note_len = n
 }
 
 fn (mut e Editor) pm_record_start(mut srv protocol.Server) {
-	_ = e.pm_plain(mut srv, 'record.start', 'kayıt başlatma') or { return }
-	e.set_note('kayıt başladı; Kaydı durdur… ile yazılır')
+	_ = e.pm_plain(mut srv, 'record.start', 'start recording') or { return }
+	e.set_note('recording started; use Stop recording… to save it')
 }
 
 fn (mut e Editor) pm_reset(mut srv protocol.Server) {
 	e.confirm = .idle
-	_ = e.pm_plain(mut srv, 'sim.reset', 'sıfırlama') or { return }
-	// Geçmiş de temizlendiği için diskteki sahne tek kopyadır: yol bırakılır ki sonraki Kaydet yol sorsun, boş dünya onu ezmesin.
+	_ = e.pm_plain(mut srv, 'sim.reset', 'reset') or { return }
+	// The history is cleared too, so the scene on disk is the only copy: the path is cleared so the
+	// next Save asks for one and the empty world does not overwrite that file.
 	e.path.set('')
 	e.sync_shown()
-	e.set_note('dünya sıfırlandı')
+	e.set_note('world reset')
 }
 
-// Yol alanında Enter (mod .screenshot, .record, .replay): ilgili istek yola gider, sonuç bildirimde görünür.
+// Enter in the path field (mode .screenshot, .record, .replay): the matching request is sent with
+// that path, and the result appears in the notice.
 fn (mut e Editor) pm_commit(mut srv protocol.Server, path string) {
 	method := match e.file_field {
 		.screenshot { 'capture.screenshot' }
@@ -243,9 +246,9 @@ fn (mut e Editor) pm_commit(mut srv protocol.Server, path string) {
 	r.begin(method)
 	r.param_str('path', path)
 	resp := editor_request(mut e, mut srv, r.end(), match e.file_field {
-		.screenshot { 'ekran görüntüsü' }
-		.record { 'kayıt durdurma' }
-		else { 'kayıt oynatma' }
+		.screenshot { 'screenshot' }
+		.record { 'stop recording' }
+		else { 'play recording' }
 	}) or { return }
 	v := protocol.parse(resp) or { return }
 	res := v.get('result') or { return }
@@ -253,20 +256,20 @@ fn (mut e Editor) pm_commit(mut srv protocol.Server, path string) {
 	mut n := 0
 	match method {
 		'capture.screenshot' {
-			n = put_str(mut e.note, 0, 'ekran görüntüsü yazıldı: ')
+			n = put_str(mut e.note, 0, 'screenshot saved: ')
 			n = put_uint(mut e.note, n, pm_num(res, 'width'))
 			n = put_str(mut e.note, n, '×')
 			n = put_uint(mut e.note, n, pm_num(res, 'height'))
 		}
 		'record.stop' {
-			n = put_str(mut e.note, 0, 'kayıt yazıldı · hash ')
+			n = put_str(mut e.note, 0, 'recording saved · hash ')
 			n = put_str(mut e.note, n, pm_text(res, 'hash'))
 			n = put_str(mut e.note, n, ' · ')
 			n = put_uint(mut e.note, n, pm_num(res, 'commands'))
-			n = put_str(mut e.note, n, ' komut')
+			n = put_str(mut e.note, n, ' commands')
 		}
 		else {
-			n = put_str(mut e.note, 0, 'kayıt oynatıldı · hash ')
+			n = put_str(mut e.note, 0, 'recording played · hash ')
 			n = put_str(mut e.note, n, pm_text(res, 'hash'))
 			n = put_str(mut e.note, n, ' · tick ')
 			n = put_uint(mut e.note, n, pm_num(res, 'end_tick'))
@@ -275,10 +278,10 @@ fn (mut e Editor) pm_commit(mut srv protocol.Server, path string) {
 	e.note_len = n
 }
 
-// Komut başvurusunu açar; veri (schema.commands) ilk açılışta bir kez yüklenir.
+// Opens the command reference; the data (schema.commands) is loaded on first open.
 fn (mut e Editor) pm_open_reference(mut srv protocol.Server) {
 	if !e.pm.ref_loaded {
-		res := e.pm_plain(mut srv, 'schema.commands', 'komut başvurusu') or { return }
+		res := e.pm_plain(mut srv, 'schema.commands', 'command reference') or { return }
 		list := res.get('commands') or { return }
 		e.pm.ref_names = []string{cap: list.len()}
 		e.pm.ref_params = []string{cap: list.len()}
@@ -302,7 +305,7 @@ fn (mut e Editor) pm_open_reference(mut srv protocol.Server) {
 	e.pm.ref_open = true
 }
 
-// Komut başvurusu kaplaması: ortada kaydırılabilir tablo (komut, parametreler, editör karşılığı). Esc ya da kapat düğmesi kapatır.
+// Command reference overlay: a scrollable table in the middle (command, parameters, editor equivalent). Esc or the close button closes it.
 fn (mut e Editor) reference_overlay(mut c ui.Context) {
 	if !e.pm.ref_open {
 		e.pm.ref_r = ui.Rect{}
@@ -313,7 +316,7 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 		e.pm.ref_open = false
 		return
 	}
-	// Sahne dikdörtgenine ortalanır ve genişliği onunla sınırlanır: yan panellere taşmaz.
+	// Centered on the scene rectangle, and its width is bounded by it: it does not overflow onto the side panels.
 	body := c.prev_rect(c.id('scene')) or { ui.Rect{
 		w: 720
 	} }
@@ -321,8 +324,8 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 	if w < 1 {
 		w = body.w
 	}
-	// Sütunlar: komut, (Parametreler), editör karşılığı. Parametreler 120 px'ten dar kalacaksa gizlenir; kalan iki sütun
-	// panele sığacak kadar daralır (panel hiçbir durumda sahne dikdörtgenini aşmaz).
+	// Columns: command, (Parameters), editor equivalent. If Parameters would be narrower than 120 px, it is hidden; the remaining two columns
+	// shrink enough to fit the panel (the panel never exceeds the scene rectangle).
 	inner := w - 2 * ui.space_3 - 2 * ui.space_1
 	mut name_w := ref_name_w
 	mut ui_w := ref_ui_w
@@ -361,12 +364,12 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 		gap:         ui.space_2
 		align_cross: .center
 	})
-	c.text('Komut başvurusu', .title, ui.text_primary)
+	c.text('Command reference', .title, ui.text_primary)
 	c.spacer()
-	if c.icon_button('Başvuruyu kapat', .close, false) {
+	if c.icon_button('Close reference', .close, false) {
 		e.pm.ref_open = false
 	}
-	e.pm.ref_close_r = c.prev_rect(c.id('Başvuruyu kapat')) or { ui.Rect{} }
+	e.pm.ref_close_r = c.prev_rect(c.id('Close reference')) or { ui.Rect{} }
 	c.close()
 	c.open('ref_cols', ui.Box{
 		dir:     .row
@@ -391,11 +394,11 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 			height: ui.fit()
 		})
 		c.text(if h == 0 {
-			'Komut'
+			'Command'
 		} else if h == 1 {
-			'Parametreler'
+			'Parameters'
 		} else {
-			'Editör karşılığı'
+			'Editor equivalent'
 		}, .caption, ui.text_muted)
 		c.close()
 		c.pop_id()
@@ -433,7 +436,7 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 			c.text_trunc(e.pm.ref_params[i], .caption, ui.text_muted, params_w)
 			c.close()
 		}
-		// Parametreler gizliyken ipucu komut adındadır.
+		// While Parameters is hidden, the hint is on the command name.
 		c.tooltip(pm_tip(e.pm.ref_params[i]))
 		c.open('ref_ui', ui.Box{
 			width:  ui.fixed(ui_w)
@@ -445,12 +448,12 @@ fn (mut e Editor) reference_overlay(mut c ui.Context) {
 		c.pop_id()
 	}
 	c.close()
-	c.text('Tekerlekle kaydırın; tam metin schema.commands yanıtında', .caption, ui.text_muted)
+	c.text('Scroll with the wheel; the full text is in the schema.commands response', .caption, ui.text_muted)
 	e.pm.ref_r = c.prev_rect(c.id('cmd_ref')) or { ui.Rect{} }
 	c.close()
 }
 
-// İpucu metni: ilk ref_tip_cap bayt (kod noktası sınırında kesilir); tahsis yok.
+// Hint text: the first ref_tip_cap bytes (cut at a code point boundary); no allocation.
 fn pm_tip(s string) string {
 	mut n := if s.len > ref_tip_cap { ref_tip_cap } else { s.len }
 	for n > 0 && n < s.len && (s[n] & 0xC0) == 0x80 {

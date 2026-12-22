@@ -2,7 +2,7 @@ module ui
 
 import memory
 
-// Vitrin kararlı durumda kare başına tahsis yapmaz; yalnızca -d track_heap ile anlamlıdır.
+// The showcase makes no allocations per frame in steady state; this only means something with -d track_heap.
 fn showcase_step(mut c Context, mut st ShowcaseState, page ShowcasePage, t f64, k int) {
 	mut inp := Input{
 		mouse_x: f32(100 + (k * 7) % 300)
@@ -26,7 +26,7 @@ fn showcase_step(mut c Context, mut st ShowcaseState, page ShowcasePage, t f64, 
 
 fn test_showcase_steady_state_zero_alloc() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap ile calistir')
+		eprintln('skipped: run with -d track_heap')
 		return
 	}
 	atlas := Atlas.build(1.0) or { panic(err) }
@@ -55,14 +55,15 @@ fn test_showcase_no_dropped_cmds() {
 			c.begin(Input{ mouse_x: f32(k), mouse_y: 10 }, 1440, 900, 1.0)
 			showcase(mut c, mut st, page)
 			l := c.end()
-			assert l.dropped() == 0, 'kayip komut: ${l.dropped()}'
+			assert l.dropped() == 0, 'lost command: ${l.dropped()}'
 		}
-		assert c.node_overflow() == 0, 'dugum tasmasi: ${c.node_overflow()}'
+		assert c.node_overflow() == 0, 'node overflow: ${c.node_overflow()}'
 	}
 }
 
-// Editör senaryosu: Bileşen ekle menüsünü aç-Esc, x alanını tıklayıp yaz-Enter, Oynat üzerinde ipucu.
-// Her döngü 14 karedir; menü, düzenleme ve ipucu ölçülen karelerde gerçekten görünmeli (boş geçiş yok).
+// Editor scenario: open the Add component menu and press Esc, click the x field and type then press Enter,
+// hover Play for a hint. Each loop is 14 frames; the menu, the edit and the hint must really be visible
+// in the measured frames (so the test does not pass vacuously).
 struct EditorRun {
 mut:
 	menu_open bool
@@ -79,7 +80,7 @@ fn editor_script_input(c &Context, j int, t f64) Input {
 	target := match j {
 		0, 1, 2, 3 { 'add_component' }
 		4, 5, 6, 7, 8 { 'x' }
-		else { 'Oynat' }
+		else { 'Play' }
 	}
 	r := c.last_rect(target) or { Rect{} }
 	mut inp := Input{
@@ -130,7 +131,7 @@ fn editor_script_step(mut c Context, mut st ShowcaseState, j int, t f64, mut run
 
 fn test_showcase_editor_interactions_zero_alloc() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap ile calistir')
+		eprintln('skipped: run with -d track_heap')
 		return
 	}
 	atlas := Atlas.build(1.0) or { panic(err) }
@@ -146,11 +147,12 @@ fn test_showcase_editor_interactions_zero_alloc() {
 		editor_script_step(mut c, mut st, k % 14, f64(k) * 600, mut run)
 	}
 	assert memory.heap_alloc_count() - before == 0
-	assert run.menu_open, 'bilesen ekle menusu acilmadi'
-	assert run.editing, 'x alani duzenlemeye gecmedi'
-	assert run.tip, 'Oynat ipucu gosterilmedi'
+	assert run.menu_open, 'add component menu did not open'
+	assert run.editing, 'x field did not enter editing'
+	assert run.tip, 'Play hint was not shown'
 }
-// Hata satırı yolu: alan explicit error metniyle çizilir; boşta bu karelerde 0 tahsis ve tam bir ipucu düğümü.
+// Error row path: the field is drawn with the explicit error text; when idle, these frames make 0 allocations
+// and exactly one hint node.
 const alloc_r_err = 'Sprite.r must be in [0, 1]'
 
 fn number_error_page(mut c Context, mut st ShowcaseState) {
@@ -167,7 +169,7 @@ fn number_error_page(mut c Context, mut st ShowcaseState) {
 
 fn test_number_field_error_zero_alloc() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap ile calistir')
+		eprintln('skipped: run with -d track_heap')
 		return
 	}
 	atlas := Atlas.build(1.0) or { panic(err) }
@@ -192,7 +194,7 @@ fn test_number_field_error_zero_alloc() {
 			hints++
 		}
 	}
-	assert hints == 1, 'hata satiri sayisi: ${hints}'
+	assert hints == 1, 'error row count: ${hints}'
 }
 
 struct VlRun {
@@ -200,11 +202,11 @@ mut:
 	menu_open bool
 }
 
-// Sanal liste, metin kısaltma, bölüm ve klavyeyle gezilen menü: kararlı durumda 0 tahsis.
+// Virtual list, text truncation, section, and a menu navigated with the keyboard: 0 allocations in steady state.
 fn vl_page(mut c Context, mut run VlRun) {
-	r := c.section_ex('vl_sec', 'Satırlar', SectionOpts{
+	r := c.section_ex('vl_sec', 'Rows', SectionOpts{
 		trailing_icon: Icon.trash
-		trailing_tip:  'Çıkar'
+		trailing_tip:  'Remove'
 	})
 	if r.open {
 		vl := c.virtual_list_begin('vl_list', 10000, row_h, Box{
@@ -214,23 +216,23 @@ fn vl_page(mut c Context, mut run VlRun) {
 		})
 		for k in vl.first .. vl.first + vl.count {
 			c.push_id(k)
-			c.list_row('vl_row', 'Kaydedilmemiş değişiklikler', k == 3)
+			c.list_row('vl_row', 'Unsaved changes', k == 3)
 			c.pop_id()
 		}
 		c.virtual_list_end()
 	}
-	c.text_trunc('Kaydedilmemiş değişiklikler', .body, text_primary, 80)
-	if c.menu_button('vl_menu', 'Menü') {
-		c.menu_item('Bir')
-		c.menu_item('İki')
-		c.menu_item('Üç')
+	c.text_trunc('Unsaved changes', .body, text_primary, 80)
+	if c.menu_button('vl_menu', 'Menu') {
+		c.menu_item('One')
+		c.menu_item('Two')
+		c.menu_item('Three')
 		c.menu_end()
 	}
 	run.menu_open = editor_menu_open(&c, 'vl_menu')
 }
 
-// Kare 0: konum bilinmez. Kare 1: fare tetikleyiciye (önceki karenin konumu), 2: basış, 3: bırakma (menü açılır).
-// Sonra çift karelerde Aşağı ok (menü açık kalır, vurgu gezer).
+// Frame 0: the trigger position is not known yet. Frame 1: the mouse is over the trigger (position from the previous frame),
+// 2: press, 3: release (the menu opens). Then on even frames the Down arrow is pressed (the menu stays open, the highlight moves).
 fn vl_script_input(c &Context, k int) Input {
 	mut inp := Input{
 		time_ms: f64(k) * 16
@@ -251,7 +253,7 @@ fn vl_script_input(c &Context, k int) Input {
 
 fn test_virtual_list_text_trunc_menu_zero_alloc() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap ile calistir')
+		eprintln('skipped: run with -d track_heap')
 		return
 	}
 	atlas := Atlas.build(1.0) or { panic(err) }
@@ -269,6 +271,6 @@ fn test_virtual_list_text_trunc_menu_zero_alloc() {
 		c.end()
 	}
 	assert memory.heap_alloc_count() - before == 0
-	assert run.menu_open, 'menu acik kalmadi'
+	assert run.menu_open, 'menu did not stay open'
 	assert c.node_overflow() == 0
 }

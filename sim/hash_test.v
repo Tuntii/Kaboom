@@ -5,11 +5,11 @@ import cmd
 import memory
 import math
 
-// Test için bellek ayırır ve Sim kurar; bölge çağıran tarafından serbest bırakılır.
+// Allocates memory for the test and sets up a Sim; the region is released by the caller.
 fn open_sim(cfg Config) (Sim, &u8) {
 	reg := ecs.core_registry() or { panic(err) }
 	need := cfg.bytes_needed(&reg)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, need)
 	s := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
 	return s, region
@@ -23,11 +23,12 @@ fn test_hash_known_vector() {
 	}
 	s, region := open_sim(cfg)
 	defer { memory.release(region) }
-	// Boş dünya, tick 0: 8 sıfır baytın FNV-1a 64 özeti.
+	// Empty world, tick 0: the FNV-1a 64 digest of 8 zero bytes.
 	assert state_hash(&s.world, 0) == u64(0xa8c7f832281a39c5)
 }
 
-// Aynı komut dizisi ayrı iki Sim'de aynı hash'i üretir; alan ya da tick değişince hash değişir.
+// The same command sequence in two separate Sims produces the same hash; the hash changes when a field or the tick
+// changes.
 fn run_scenario(x f32) (Sim, &u8) {
 	cfg := Config{
 		capacity:        16
@@ -63,10 +64,10 @@ fn test_hash_sensitive_and_stable() {
 	assert state_hash(&a.world, 2) != state_hash(&a.world, 3)
 }
 
-// Dolu dünyanın altın vektörü: id 0 varlık, Transform.x=1.0, Transform.y=2.0, Body.vx=3.0 (diğer alanlar 0).
+// Golden vector of a populated world: id 0 entity, Transform.x=1.0, Transform.y=2.0, Body.vx=3.0 (other fields 0).
 fn test_hash_golden_vector_non_empty_world() {
 	reg := ecs.core_registry() or { panic(err) }
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	mut w := ecs.World.new(mut a, &reg, 8) or { panic('World.new none') }

@@ -3,58 +3,58 @@ module editor
 import ui
 import protocol
 
-// Dosya ve geçmiş (M4c Görev 9): geri al/yinele, kaydet/aç yol alanı, kaydedilmemiş değişiklik şeridi,
-// durum çubuğunda 4 sn hata iletisi. Dünyaya yazım history.* ve scene.* istekleriyle olur.
+// File and history (M4c Task 9): undo/redo, the save/open path field, the unsaved-changes strip,
+// and a 4 s error notice in the status bar. Writes to the world go through history.* and scene.* requests.
 
-const flash_ms = f64(4000) // hata iletisinin görünme süresi (ms)
-const field_w = f32(240) // yol alanı genişliği
+const flash_ms = f64(4000) // how long an error notice stays visible (ms)
+const field_w = f32(240) // path field width
 
-// Yol alanının modu: kapalı, kayıt (Enter = kaydet) ya da aç (Enter = yükle).
+// Mode of the path field: closed, save (Enter = save), or open (Enter = load).
 enum FileField {
 	idle
 	save
 	open
-	script_load // Betikler bölümü: Enter = script.load {name: dosya adı, path}
-	screenshot  // Protokol menüsü: Enter = capture.screenshot {path}
-	record      // Protokol menüsü: Enter = record.stop {path}
-	replay      // Protokol menüsü: Enter = replay.run {path}
+	script_load // Scripts section: Enter = script.load {name: file name, path}
+	screenshot  // Protocol menu: Enter = capture.screenshot {path}
+	record      // Protocol menu: Enter = record.stop {path}
+	replay      // Protocol menu: Enter = replay.run {path}
 }
 
-// Kaydedilmemiş değişiklik şeridinin bekleyen eylemi: aç (target'a) ya da pencereyi kapat.
+// Pending action of the unsaved-changes strip: open the path in target, or close the window.
 enum Confirm {
 	idle
 	open
 	close
-	reset // Protokol → Dünyayı sıfırla: onay şeridi (kirlilikten bağımsız)
+	reset // Protocol → Reset world: confirmation strip (regardless of dirtiness)
 }
 
 fn (e &Editor) dirty(count u64) bool {
 	return count != e.saved_count
 }
 
-// Pencere kapatma isteği (cmd_main): kare başında kirlilik sorulur.
+// Window close request (cmd_main): dirtiness is checked at the start of the frame.
 pub fn (mut e Editor) request_close() {
 	e.close_asked = true
 }
 
-// Pencere kapanabilir mi: kaydedildi ya da kaydedilmemiş değişiklik onaylandı.
+// Can the window close: it was saved, or the unsaved changes were confirmed.
 pub fn (e &Editor) should_close() bool {
 	return e.closing
 }
 
-// Sürükleme grubu açıkken geri alma ve yineleme istenmez (protokol editor_group_open ile reddeder).
+// Undo and redo are not requested while a drag group is open (the protocol rejects them with editor_group_open).
 fn (e &Editor) group_open() bool {
 	return e.sv.mode == .move || e.ins.grouping
 }
 
-// history.undo / history.redo: uygulandıysa seçim remap'e göre yeni id'ye taşınır.
+// history.undo / history.redo: if applied, the selection moves to the new id per the remap.
 fn (mut e Editor) history_step(mut srv protocol.Server, undo bool) {
 	if e.group_open() {
 		return
 	}
 	mut r := ReqBuf{}
 	r.begin(if undo { 'history.undo' } else { 'history.redo' })
-	resp := editor_request(mut e, mut srv, r.end(), if undo { 'geri alma' } else { 'yineleme' }) or { return }
+	resp := editor_request(mut e, mut srv, r.end(), if undo { 'undo' } else { 'redo' }) or { return }
 	has, sel := e.sv.selected()
 	if has {
 		if n := protocol.response_remap(resp, sel) {
@@ -63,7 +63,7 @@ fn (mut e Editor) history_step(mut srv protocol.Server, undo bool) {
 	}
 }
 
-// Durum çubuğu hata iletisi (4 sn). Metin tampona kopyalanır; tahsis yok.
+// Status bar error notice (4 s). The text is copied into a buffer; no allocation.
 fn (mut e Editor) flash_error(a string, b string) {
 	mut n := put_str(mut e.flash, 0, a)
 	n = put_str(mut e.flash, n, b)
@@ -71,7 +71,7 @@ fn (mut e Editor) flash_error(a string, b string) {
 	e.flash_until = e.now_ms + flash_ms
 }
 
-// Görünen hata iletisi ya da süresi dolmuş / yok: boş. Tahsissiz görünüm.
+// The visible error notice, or empty if it has expired or does not exist. Allocation-free view.
 fn (e &Editor) flash_text() string {
 	if e.flash_len == 0 || e.now_ms >= e.flash_until {
 		return ''
@@ -79,25 +79,27 @@ fn (e &Editor) flash_text() string {
 	return unsafe { tos(&e.flash[0], e.flash_len) }
 }
 
-// scene.save: başarıda yol ve kayıt sayacı güncellenir, yol alanı kapanır. Hata durum çubuğunda görünür.
+// scene.save: on success the path and saved_count are updated, and the path field closes. An error appears in the
+// status bar.
 fn (mut e Editor) save_to(mut srv protocol.Server, path string) bool {
 	mut r := ReqBuf{}
 	r.begin('scene.save')
 	r.param_str('path', path)
-	_ = editor_request(mut e, mut srv, r.end(), 'kayıt') or { return false }
+	_ = editor_request(mut e, mut srv, r.end(), 'save') or { return false }
 	e.path.set(path)
 	e.saved_count = srv.change_count()
 	e.file_field = .idle
 	return true
 }
 
-// scene.load: başarıda seçim temizlenir, kamera sıfırlanır, kayıt sayacı eşitlenir. Hata yolu ve dünyayı değiştirmez.
+// scene.load: on success the selection is cleared, the camera resets, and saved_count is synced. An error changes
+// neither the path nor the world.
 fn (mut e Editor) open_path(mut srv protocol.Server, path string) bool {
 	e.close_drag(mut srv)
 	mut r := ReqBuf{}
 	r.begin('scene.load')
 	r.param_str('path', path)
-	_ = editor_request(mut e, mut srv, r.end(), 'yükleme') or { return false }
+	_ = editor_request(mut e, mut srv, r.end(), 'load') or { return false }
 	e.path.set(path)
 	e.saved_count = srv.change_count()
 	e.loads_seen = srv.load_count()
@@ -111,7 +113,7 @@ fn (mut e Editor) open_path(mut srv protocol.Server, path string) bool {
 	return true
 }
 
-// Açık sürükleme grubunu kapatır: yükleme ve geri alma açık grupla çakışmaz.
+// Closes the open drag group, so that load and undo never run into an open group.
 fn (mut e Editor) close_drag(mut srv protocol.Server) {
 	e.leave_drag(mut srv)
 	if e.ins.grouping {
@@ -120,14 +122,14 @@ fn (mut e Editor) close_drag(mut srv protocol.Server) {
 	}
 }
 
-// Yol alanını açar; odak bir sonraki karede alana verilir.
+// Opens the path field; focus is given to the field in the next frame.
 fn (mut e Editor) show_field(mode FileField) {
 	e.file_field = mode
 	e.field.set(if mode == .save || mode == .open { e.path.str() } else { '' })
 	e.focus_next = true
 }
 
-// Bekleyen eylem (kayıt ya da şerit kararı sonrası): kapanış ya da yükleme (hedef yoksa yol alanı).
+// Pending action (after a save or a strip decision): close or load (the path field if there is no target).
 fn (mut e Editor) proceed(mut srv protocol.Server) {
 	pending := e.confirm
 	e.confirm = .idle
@@ -146,18 +148,18 @@ fn (mut e Editor) proceed(mut srv protocol.Server) {
 	}
 }
 
-// Yol alanının başlığı (moda göre): Enter'ın ne yapacağını söyler; kayıt/aç modunda başlık yok.
+// Title of the path field (per mode): says what Enter does; there is no title in save or open mode.
 fn (e &Editor) field_caption() string {
 	return match e.file_field {
-		.script_load { 'Betik yolu (.vs)' }
-		.screenshot { 'Ekran görüntüsü yolu (.png)' }
-		.record { 'Kayıt yolu (.vcrec)' }
-		.replay { 'Oynatılacak kayıt yolu (.vcrec)' }
+		.script_load { 'Script path (.vs)' }
+		.screenshot { 'Screenshot path (.png)' }
+		.record { 'Recording path (.vcrec)' }
+		.replay { 'Recording to play (.vcrec)' }
 		else { '' }
 	}
 }
 
-// Kaydet (düğme ya da Ctrl+S): yol varsa kaydeder; yoksa yol alanı kayıt modunda açılır.
+// Save (button or Ctrl+S): saves if there is a path; otherwise the path field opens in save mode.
 fn (mut e Editor) save_click(mut srv protocol.Server) {
 	if e.path.len == 0 {
 		if e.file_field != .save {
@@ -168,7 +170,7 @@ fn (mut e Editor) save_click(mut srv protocol.Server) {
 	_ = e.save_to(mut srv, e.path.str())
 }
 
-// Aç: kirliyse şerit çıkar (Kaydetme sonrası yol alanı açılır), değilse yol alanı açılır.
+// Open: if dirty, the strip appears (the path field opens after Save or Don't save); otherwise the path field opens.
 fn (mut e Editor) open_click(mut srv protocol.Server) {
 	if e.dirty(srv.change_count()) {
 		e.confirm = .open
@@ -178,11 +180,12 @@ fn (mut e Editor) open_click(mut srv protocol.Server) {
 	e.show_field(.open)
 }
 
-// Yol alanında Enter: kayıt modunda kaydeder (şerit varsa bekleyen eylem sürer); aç modunda kirliyse şerit, değilse yükler.
+// Enter in the path field: in save mode it saves (if the strip is up, the pending action continues); in open mode it
+// shows the strip if dirty, otherwise loads.
 fn (mut e Editor) field_commit(mut srv protocol.Server) {
 	p := e.field.str()
 	if p == '' {
-		e.flash_error('yol boş', '')
+		e.flash_error('path is empty', '')
 		return
 	}
 	if e.file_field == .script_load {
@@ -208,7 +211,8 @@ fn (mut e Editor) field_commit(mut srv protocol.Server) {
 	_ = e.open_path(mut srv, p)
 }
 
-// Şerit Kaydet: yol varsa kaydeder ve bekleyen eylemi sürdürür; yol yoksa kayıt alanı açılır.
+// Strip Save: if there is a path, it saves and continues the pending action; otherwise the path field
+// opens in save mode.
 fn (mut e Editor) confirm_save(mut srv protocol.Server) {
 	if e.path.len == 0 {
 		if e.file_field != .save {
@@ -221,13 +225,13 @@ fn (mut e Editor) confirm_save(mut srv protocol.Server) {
 	}
 }
 
-// Şerit Vazgeç: bekleyen eylem ve yol alanı kapanır; pencere açık kalır.
+// Strip Cancel: the pending action and the path field close; the window stays open.
 fn (mut e Editor) cancel_confirm() {
 	e.confirm = .idle
 	e.file_field = .idle
 }
 
-// Kapatma isteği ve şerit durumu: kirli değilse bekleyen eylem hemen sürer, kirliyse istek şeride döner.
+// Close request and strip state: if not dirty, the pending action proceeds immediately; if dirty, the strip is shown.
 fn (mut e Editor) settle_confirm(mut srv protocol.Server) {
 	if e.close_asked {
 		e.close_asked = false
@@ -242,7 +246,7 @@ fn (mut e Editor) settle_confirm(mut srv protocol.Server) {
 	}
 }
 
-// Kaydedilmemiş değişiklik şeridi: ince uyarı kenarı, Kaydet / Kaydetme / Vazgeç.
+// Unsaved-changes strip: a thin warning edge, Save / Don't save / Cancel.
 fn (mut e Editor) confirm_strip(mut c ui.Context, mut srv protocol.Server) {
 	c.open('confirm', ui.Box{
 		dir:    .row
@@ -264,15 +268,15 @@ fn (mut e Editor) confirm_strip(mut c ui.Context, mut srv protocol.Server) {
 		gap:         ui.space_2
 		align_cross: .center
 	})
-	c.text(if e.confirm == .reset { 'Dünya sıfırlansın mı? Varlıklar silinir, geri alınamaz' } else { 'Kaydedilmemiş değişiklikler' }, .body_strong, ui.text_primary)
+	c.text(if e.confirm == .reset { 'Reset the world? This deletes all entities and cannot be undone' } else { 'Unsaved changes' }, .body_strong, ui.text_primary)
 	c.spacer()
-	// Şerit düğmeleri araç çubuğu düğmeleriyle aynı etiketi taşır: ayrı kimlik yığını.
+	// The strip buttons carry the same labels as the toolbar buttons: a separate ID stack.
 	c.push_id(1)
 	if e.confirm == .reset {
-		if c.button_ex('Sıfırla', .secondary, true) {
+		if c.button_ex('Reset', .secondary, true) {
 			e.pm_reset(mut srv)
 		}
-		if c.button_ex('Vazgeç', .ghost, true) {
+		if c.button_ex('Cancel', .ghost, true) {
 			e.cancel_confirm()
 		}
 		c.pop_id()
@@ -280,13 +284,13 @@ fn (mut e Editor) confirm_strip(mut c ui.Context, mut srv protocol.Server) {
 		c.close()
 		return
 	}
-	if c.button_ex('Kaydet', .primary, true) {
+	if c.button_ex('Save', .primary, true) {
 		e.confirm_save(mut srv)
 	}
-	if c.button_ex('Kaydetme', .secondary, true) {
+	if c.button_ex('Don\'t save', .secondary, true) {
 		e.proceed(mut srv)
 	}
-	if c.button_ex('Vazgeç', .ghost, true) {
+	if c.button_ex('Cancel', .ghost, true) {
 		e.cancel_confirm()
 	}
 	c.pop_id()
@@ -294,13 +298,13 @@ fn (mut e Editor) confirm_strip(mut c ui.Context, mut srv protocol.Server) {
 	c.close()
 }
 
-// Araç çubuğunun dosya bölümü: kirlilik noktası, etiket, yol alanı (açıkken), Aç ve Kaydet.
+// File section of the toolbar: dirty dot, label, path field (when open), Open and Save.
 fn (mut e Editor) file_bar(mut c ui.Context, mut srv protocol.Server) {
 	if e.dirty(srv.change_count()) {
 		c.text('•', .body_strong, ui.warning)
 	}
-	// Ad kutusu: uzun ad … ile kırpılır; tam yol ipucunda (ad kutusunun üstünde bekleyince). Ad ve ipucu aynı kopyadan
-	// okunur: kare içinde yol sonradan değişse de çizilen metin ile ölçüsü eşleşir.
+	// Name box: a long name is cut with … ; the full path is in a hover tip (shown when hovering the name box). The name and the tip read from the same copy:
+	// the measured width matches the drawn text even if the path changes later in the frame.
 	e.sync_shown()
 	c.open('file_name', ui.Box{
 		width:  ui.fit()
@@ -313,31 +317,31 @@ fn (mut e Editor) file_bar(mut c ui.Context, mut srv protocol.Server) {
 	}
 	if e.file_field != .idle {
 		if e.focus_next {
-			c.focus_label('Yol')
+			c.focus_label('Path')
 			e.focus_next = false
 		}
 		cap := e.field_caption()
 		if cap != '' {
 			c.text(cap, .caption, ui.text_muted)
 		}
-		enter := c.text_field('Yol', mut e.field, field_w)
+		enter := c.text_field('Path', mut e.field, field_w)
 		if enter {
 			e.field_commit(mut srv)
 		}
 	}
 	c.spacer()
-	if c.button_ex('Aç', .secondary, true) {
+	if c.button_ex('Open', .secondary, true) {
 		e.open_click(mut srv)
 	}
-	if c.button_ex('Kaydet', .primary, true) {
+	if c.button_ex('Save', .primary, true) {
 		e.save_click(mut srv)
 	}
 }
 
-// Ctrl+Z geri al; Ctrl+Y ve Ctrl+Shift+Z yineler; Ctrl+S kaydeder. c.shortcut klavye bir alandayken atlar.
+// Ctrl+Z undoes; Ctrl+Y and Ctrl+Shift+Z redo; Ctrl+S saves. c.shortcut is skipped while the keyboard is in a field.
 fn (mut e Editor) file_shortcuts(mut c ui.Context, mut srv protocol.Server) {
-	// Esc: açık yol alanını ya da bekleyen şeridi kapatır; alan Esc'i yutsa da burada görülür.
-	// Başvuru kaplaması açıkken Esc yalnız onu kapatır (en üstteki).
+	// Esc: closes the open path field or the pending strip; it is seen here even if the field consumed Esc.
+	// While the reference overlay is open, Esc closes only it (the topmost one).
 	if !c.menu_open() && !e.pm.ref_open && key_hit(c.input(), .escape) && (e.file_field != .idle || e.confirm != .idle) {
 		e.cancel_confirm()
 	}
@@ -355,7 +359,7 @@ fn (mut e Editor) file_shortcuts(mut c ui.Context, mut srv protocol.Server) {
 	}
 }
 
-// Bu karede tuş basıldı mı (otomatik tekrar sayılmaz).
+// Was a key pressed in this frame (auto-repeat does not count).
 fn key_hit(inp &ui.Input, k ui.Key) bool {
 	for i in 0 .. inp.key_count {
 		if inp.keys[i] == k && !inp.key_repeat[i] {
@@ -365,12 +369,13 @@ fn key_hit(inp &ui.Input, k ui.Key) bool {
 	return false
 }
 
-// Kapatma isteğini kare çizmeden işler (küçültülmüş pencere): temiz değişiklik hemen kapanır, kirli olan şeride döner.
+// Processes the close request without drawing a frame (minimized window): if clean, the window closes immediately; if
+// dirty, the strip is shown.
 pub fn (mut e Editor) poll_close(mut srv protocol.Server) {
 	e.settle_confirm(mut srv)
 }
 
-// Kaydedilmemiş değişiklik şeridi bekliyor mu (küçültülmüş pencere bunu görmek için geri yüklenir).
+// Is the unsaved-changes strip waiting? (A minimized window is restored to show it.)
 pub fn (e &Editor) confirm_pending() bool {
 	return e.confirm != .idle && e.confirm != .reset
 }

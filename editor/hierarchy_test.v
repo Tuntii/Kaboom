@@ -5,7 +5,7 @@ import protocol
 import sim
 import ui
 
-// Hiyerarşi testleri: gerçek Server + Context; sanal fare/klavye kareleri (GL yok).
+// Hierarchy tests: real Server + Context; virtual mouse/keyboard frames (no GL).
 fn hier_server() protocol.Server {
 	return protocol.Server.new(sim.Config{ capacity: 2048, queue_capacity: 64, record_capacity: 1024 }) or {
 		panic(err)
@@ -13,14 +13,14 @@ fn hier_server() protocol.Server {
 }
 
 fn hier_handle(mut srv protocol.Server, line string) string {
-	return srv.handle(line) or { panic('yanit yok') }
+	return srv.handle(line) or { panic('no response') }
 }
 
 fn hier_field(srv &protocol.Server, comp u16, id u64, name string) f32 {
-	sc := srv.registry().component(comp) or { panic('bileşen yok') }
-	fi := sc.field_index(name) or { panic('alan yok') }
+	sc := srv.registry().component(comp) or { panic('no component') }
+	fi := sc.field_index(name) or { panic('no field') }
 	st := srv.world().store(comp)
-	row := st.row_of(ecs.EntityID(id).index()) or { panic('satır yok') }
+	row := st.row_of(ecs.EntityID(id).index()) or { panic('no row') }
 	return unsafe { st.column_f32(fi)[row] }
 }
 
@@ -36,7 +36,7 @@ fn test_hierarchy_lists_live_entities() {
 	for _ in 0 .. 6 {
 		ids << hier_spawn(mut srv, 0, 0, 1)
 	}
-	// Delikli dünya: 1 ve 3 silinir; 2 Body alır (rozet T B S).
+	// Gapped world: 1 and 3 are deleted; 2 gets Body (badge T B S).
 	hier_handle(mut srv, '{"jsonrpc":"2.0","id":1,"method":"entity.despawn","params":{"entity":${ids[1]}}}')
 	hier_handle(mut srv, '{"jsonrpc":"2.0","id":1,"method":"entity.despawn","params":{"entity":${ids[3]}}}')
 	hier_handle(mut srv, '{"jsonrpc":"2.0","id":1,"method":"component.add","params":{"entity":${ids[2]},"component":"Body"}}')
@@ -50,7 +50,7 @@ fn test_hierarchy_lists_live_entities() {
 	assert e.hier.badge(1) == 'T B S'
 }
 
-// M5 bileşenleri rozet harfini kendi adının ilk harfiyle alır: D, C, W.
+// M5 components take the badge letter from the first letter of their own name: D, C, W.
 fn test_hierarchy_badges_m5_components() {
 	mut srv := hier_server()
 	defer {
@@ -79,7 +79,7 @@ fn test_plus_spawns_at_camera_and_selects() {
 	e.cam.cy = -3
 	e.cam.view_h = 60
 	hier_warm(mut c, mut e, mut srv)
-	// Ekle düğmesi: başlık satırının sağ ucunda (sol panel genişliği eksi dolgu); başlık, araç çubuğunun (40) altında, 40..80.
+	// Add button: at the right end of the header row (left panel width minus padding); the header is under the toolbar (40), at 40..80.
 	hier_click(mut c, mut e, mut srv, e.left_w - ui.space_3 - ui.control_h / 2, ui.toolbar_h + ui.toolbar_h / 2)
 	assert srv.world().alive_count() == 1
 	has, id := e.sv.selected()
@@ -148,15 +148,15 @@ fn test_selecting_in_scene_reveals_row() {
 	hier_click(mut c, mut e, mut srv, sx, sy)
 	assert hier_sel(&e) == last
 	hier_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
-	// Başlangıçta görünür pencere ~33 satır (59. satır dışarıda): satır ancak reveal ile listeye girer.
+	// At the start the visible window is ~33 rows (row 59 is outside): a row enters the list only with reveal.
 	assert e.hier.first <= 59
 	assert 59 < e.hier.first + e.hier.nrows
 }
 
 fn hier_spawn(mut srv protocol.Server, x f32, y f32, size f32) u64 {
 	line := '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":${x},"y":${y}},"Sprite":{"size":${size}}}}}'
-	resp := srv.handle(line) or { panic('yanit yok') }
-	id := protocol.response_entity(resp) or { panic('varlik kimligi yok') }
+	resp := srv.handle(line) or { panic('no response') }
+	id := protocol.response_entity(resp) or { panic('no entity id') }
 	return u64(id)
 }
 
@@ -172,14 +172,14 @@ fn hier_frame(mut c ui.Context, mut e Editor, mut srv protocol.Server, inp ui.In
 	return fr
 }
 
-// İki boş kare: sahne dikdörtgeni önceki karenin düzeninden okunur.
+// Two empty frames: the scene rectangle is read from the previous frame's layout.
 fn hier_warm(mut c ui.Context, mut e Editor, mut srv protocol.Server) ui.Rect {
 	hier_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
 	fr := hier_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
 	return fr.scene
 }
 
-// Tıklama: üzerine gel, bas, bırak.
+// Click: hover, press, release.
 fn hier_click(mut c ui.Context, mut e Editor, mut srv protocol.Server, x f32, y f32) {
 	hier_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: x, mouse_y: y })
 	mut down := ui.Input{ mouse_x: x, mouse_y: y }
@@ -191,7 +191,7 @@ fn hier_click(mut c ui.Context, mut e Editor, mut srv protocol.Server, x f32, y 
 	hier_frame(mut c, mut e, mut srv, up)
 }
 
-// Çalışma anında tanımlanan bileşen, kayıt büyüyünce rozet harfini alır.
+// A component defined at runtime takes its badge letter when the registry grows.
 fn test_badges_after_define() {
 	mut srv := hier_server()
 	defer {
@@ -206,4 +206,60 @@ fn test_badges_after_define() {
 	hier_handle(mut srv, '{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{},"Health":{"hp":5}}}}')
 	hier_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
 	assert e.hier.badge(1) == 'T H'
+}
+
+fn hier_ctrl_d() ui.Input {
+	mut inp := ui.Input{ mouse_x: -1, mouse_y: -1, ctrl: true }
+	inp.keys[0] = .d
+	inp.key_count = 1
+	return inp
+}
+
+fn test_hierarchy_duplicate_button_and_ctrl_d() {
+	mut srv := hier_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	hier_spawn(mut srv, 0, 0, 1)
+	id := hier_spawn(mut srv, 3, 4, 2)
+	// Every component is on the row: a long badge must not push the button out of the panel.
+	for comp in ['Body', 'Dynamics', 'Collider', 'Wall'] {
+		hier_handle(mut srv, '{"jsonrpc":"2.0","id":1,"method":"component.add","params":{"entity":${id},"component":"${comp}"}}')
+	}
+	e.left_w = 160
+	hier_warm(mut c, mut e, mut srv)
+	// With no selection there is no button, and Ctrl+D does nothing.
+	assert c.last_rect('Duplicate') == none
+	hier_frame(mut c, mut e, mut srv, hier_ctrl_d())
+	assert srv.world().alive_count() == 2
+	e.sv.sel = ecs.EntityID(id)
+	hier_warm(mut c, mut e, mut srv)
+	// The button is on the selected row, at its right end.
+	row := c.last_rect('#1') or { panic('no row') }
+	b := c.last_rect('Duplicate') or { panic('no Duplicate button') }
+	assert b.y == row.y && b.h == row.h
+	assert b.x > row.x + row.w / 2 && b.x + b.w <= row.x + row.w - ui.space_3 + 0.01
+	hier_click(mut c, mut e, mut srv, b.x + b.w / 2, b.y + b.h / 2)
+	assert srv.world().alive_count() == 3
+	n1 := hier_sel(&e)
+	assert n1 == 2
+	assert hier_field(&srv, ecs.transform_id, n1, 'x') == f32(3)
+	assert hier_field(&srv, ecs.sprite_id, n1, 'size') == f32(2)
+	// The button moved to the copy's row.
+	hier_warm(mut c, mut e, mut srv)
+	row2 := c.last_rect('#2') or { panic('no row') }
+	b2 := c.last_rect('Duplicate') or { panic('no Duplicate button') }
+	assert b2.y == row2.y
+	// Ctrl+D: one more duplicate, of the selected copy.
+	hier_frame(mut c, mut e, mut srv, hier_ctrl_d())
+	assert srv.world().alive_count() == 4
+	assert hier_sel(&e) == 3
+	// D without Ctrl does nothing.
+	mut plain := hier_ctrl_d()
+	plain.ctrl = false
+	hier_frame(mut c, mut e, mut srv, plain)
+	assert srv.world().alive_count() == 4
 }

@@ -6,17 +6,17 @@ import memory
 import ecs
 import bench.benchkit
 
-// Tum bellek benchmark'lari bu 256 MiB bolgeden pay alir. Kurulum parent'tan, olcum kendi alt bolgesinden yapilir.
+// All memory benchmarks draw from this 256 MiB region. Setup is done by the parent; measurement is done in its own sub-region.
 const region_size = u64(256) * 1024 * 1024
 const arena_bench_size = u64(128) * 1024 * 1024
-// Bir ornekteki islem sayisi.
+// Number of operations in one sample.
 const ops = u32(100000)
 const warmup = 10
 const iterations = 200
 
 fn main() {
 	label := if os.args.len > 1 { os.args[1] } else { 'local' }
-	region := memory.reserve(region_size) or { panic('256 MiB rezerve edilemedi') }
+	region := memory.reserve(region_size) or { panic('could not reserve 256 MiB') }
 	mut root := memory.LinearArena.new(region, region_size)
 
 	results := [
@@ -33,31 +33,31 @@ fn main() {
 		v_version: 'V 0.5.2 ' + @VHASH
 		results:   results
 	}
-	path := benchkit.write_report(report, benchkit.results_dir()) or { panic('rapor yazilamadi: ${err}') }
+	path := benchkit.write_report(report, benchkit.results_dir()) or { panic('could not write report: ${err}') }
 
 	print_table(report)
-	println('rapor: ${path}')
+	println('report: ${path}')
 	if prev := benchkit.latest_report(benchkit.results_dir(), 'm1_memory', path) {
 		println('')
-		println('onceki rapora gore (${prev.date}):')
+		println('compared to previous report (${prev.date}):')
 		print(benchkit.compare(prev, report))
 	}
 	memory.release(region)
 }
 
 fn print_table(r benchkit.Report) {
-	println('ad                       varlik   medyan(ns/ornek)  p99(ns/ornek)   bellek(B)')
+	println('name                   entities  median(ns/sample)  p99(ns/sample)   memory(B)')
 	for res in r.results {
 		println('${res.name:-24} ${res.entities:6}   ${res.stats.median_ns:16}  ${res.stats.p99_ns:14}   ${res.mem_bytes:9}')
 	}
 }
 
-// 100k x alloc_aligned(64, 64) + reset. mem_bytes: bir kosunun arenada kullandigi bayt.
+// 100k x alloc_aligned(64, 64) + reset. mem_bytes: the bytes the arena uses in one run.
 fn bench_arena_alloc(mut root memory.LinearArena) benchkit.Result {
-	base := root.alloc_aligned(arena_bench_size, 64) or { panic('arena bolgesi ayrilamadi') }
+	base := root.alloc_aligned(arena_bench_size, 64) or { panic('could not allocate arena region') }
 	mut arena := memory.LinearArena.new(base, arena_bench_size)
 	for _ in 0 .. ops {
-		arena.alloc_aligned(64, 64) or { panic('arena tukendi') }
+		arena.alloc_aligned(64, 64) or { panic('arena exhausted') }
 	}
 	mem := arena.used()
 	arena.reset()
@@ -66,7 +66,7 @@ fn bench_arena_alloc(mut root memory.LinearArena) benchkit.Result {
 	f := fn [ap] () {
 		mut a := unsafe { ap }
 		for _ in 0 .. ops {
-			a.alloc_aligned(64, 64) or { panic('arena tukendi') }
+			a.alloc_aligned(64, 64) or { panic('arena exhausted') }
 		}
 		a.reset()
 	}
@@ -79,22 +79,22 @@ fn bench_arena_alloc(mut root memory.LinearArena) benchkit.Result {
 	}
 }
 
-// 100k slot (32 B) hepsini al, hepsini birak. Arena baytlari kurulum farkindan olculur.
+// 100k slots (32 B): take all, release all. Arena bytes are the difference in arena usage across the setup.
 fn bench_pool(mut root memory.LinearArena) benchkit.Result {
 	before := root.used()
-	mut pool := memory.PoolAllocator.new(mut root, 32, ops) or { panic('havuz kurulamadi') }
+	mut pool := memory.PoolAllocator.new(mut root, 32, ops) or { panic('could not build pool') }
 	mem := root.used() - before
 
 	pp := &pool
 	f := fn [pp] () {
 		mut p := unsafe { pp }
 		for _ in 0 .. ops {
-			p.acquire() or { panic('havuz doldu') }
+			p.acquire() or { panic('pool is full') }
 		}
-		// En dusuk bos slot once verildigi icin indeksler 0..ops-1 sirasiyla gelir.
+		// The lowest free slot is handed out first, so the indices come in order 0..ops-1.
 		for i in 0 .. ops {
 			if !p.release(i) {
-				panic('slot birakilamadi')
+				panic('could not release slot')
 			}
 		}
 	}
@@ -107,10 +107,10 @@ fn bench_pool(mut root memory.LinearArena) benchkit.Result {
 	}
 }
 
-// cap 100k: 100k create, sonra 100k destroy. Tutamaclar onceden ayrilir, olcum icinde tahsisat yok.
+// cap 100k: 100k creates, then 100k destroys. Handles are allocated in advance; no allocation during measurement.
 fn bench_entity(mut root memory.LinearArena) benchkit.Result {
 	before := root.used()
-	mut ea := ecs.EntityAllocator.new(mut root, ops) or { panic('varlik tahsisatcisi kurulamadi') }
+	mut ea := ecs.EntityAllocator.new(mut root, ops) or { panic('could not build entity allocator') }
 	mem := root.used() - before
 
 	mut handles := []ecs.EntityID{len: int(ops)}
@@ -120,14 +120,14 @@ fn bench_entity(mut root memory.LinearArena) benchkit.Result {
 		mut e := unsafe { ep }
 		h := unsafe { hp }
 		for i in 0 .. h.len {
-			created := e.create() or { panic('varlik tukendi') }
+			created := e.create() or { panic('entities exhausted') }
 			unsafe {
 				h[i] = created
 			}
 		}
 		for i in 0 .. h.len {
 			if !e.destroy(unsafe { h[i] }) {
-				panic('varlik yok edilemedi')
+				panic('could not destroy entity')
 			}
 		}
 	}
@@ -141,17 +141,17 @@ fn bench_entity(mut root memory.LinearArena) benchkit.Result {
 	}
 }
 
-// 100k x alloc(32, 16); her 1000 tahsisatta bir advance. Yarım kapasite 64 KiB, bir kare 32 KB kullanir.
+// 100k x alloc(32, 16); advance every 1000 allocations. Half capacity is 64 KiB; one frame uses 32 KB.
 fn bench_epoch(mut root memory.LinearArena) benchkit.Result {
 	before := root.used()
-	mut ea := memory.EpochArena.new(mut root, u64(64) * 1024) or { panic('epoch kurulamadi') }
+	mut ea := memory.EpochArena.new(mut root, u64(64) * 1024) or { panic('could not build epoch') }
 	mem := root.used() - before
 
 	ep := &ea
 	f := fn [ep] () {
 		mut e := unsafe { ep }
 		for i in 0 .. ops {
-			e.alloc(32, 16) or { panic('epoch tukendi') }
+			e.alloc(32, 16) or { panic('epoch exhausted') }
 			if (i + 1) % 1000 == 0 {
 				e.advance()
 			}

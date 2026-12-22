@@ -1,7 +1,8 @@
-// Sağlık gösterimi: yalnız sert çarpışma hp'yi 10 düşürür, renk hp ile solar, hp bitince varlık silinir.
+// Health demo: only a hard collision lowers hp by 10, the color fades with hp, and the entity is deleted when
+// hp reaches 0.
 @component Health { hp f32 @[min: 0, max: 100, unit: 'hp'] }
 
-// Göreli hız eşiği (m/s) aşılan her temas tick'inde hp 10 düşer. Duvarın Body'si yoktur.
+// Each contact tick in which the relative speed exceeds the threshold (m/s) lowers hp by 10. The wall has no Body.
 @event on_collision(a, b) with Health, Body {
     dvx := a.Body.vx
     dvy := a.Body.vy

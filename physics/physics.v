@@ -7,7 +7,7 @@ import memory
 
 #flag -ffp-contract=off
 
-// Fizik durumu: tüm bellek Physics.new'de parent arenadan alınır; adım tahsis yapmaz.
+// Physics state: all memory is taken from the parent arena in Physics.new; a step does not allocate.
 pub struct Stats {
 pub:
 	contacts         u32
@@ -17,11 +17,11 @@ pub:
 	walls            u32
 	dropped_statics  u32
 	cell_size        f32
-	// collision_events kapasitesini aşan temaslar (olay üretimi açıkken).
+	// Contacts that exceed collision_events capacity (when event generation is on).
 	dropped_events u32
 }
 
-// Bileşen alan indeksleri, kurulumda kayıt defterinden bir kez çözülür.
+// Component field indices are resolved from the registry once, at setup.
 struct Fields {
 	tr_x       u16
 	tr_y       u16
@@ -59,7 +59,7 @@ fn Fields.new(reg &ecs.Registry) ?Fields {
 	}
 }
 
-// Aşama süreleri (ns), son tick için; Physics.timing açıkken doldurulur.
+// Phase durations (ns), for the last tick; filled while Physics.timing is on.
 pub struct Timings {
 pub mut:
 	gather     u64
@@ -106,7 +106,8 @@ fn take_u8(mut a memory.LinearArena, n u32) ?&u8 {
 	return unsafe { &u8(p) }
 }
 
-// Üst sınır: ızgara + gövde başına 53 bayt (10 f32, u8, iki satır u32, varlık u32) + temas + statik dizileri (8 f32, 2 u32); her tahsis 64 bayt payı.
+// Upper bound: grid + 53 bytes per body (10 f32, u8, two u32 row indices, entity u32) + contacts + static arrays
+// (8 f32, 2 u32); 64-byte pad per allocation.
 pub fn Physics.bytes_needed(cap u32, contact_cap u32, static_cap u32) u64 {
 	c := u64(cap)
 	return Grid.bytes_needed(cap) + c * 53 + 2 * u64(contact_cap) * u64(sizeof(Contact)) +
@@ -169,7 +170,7 @@ fn alloc_physics(mut a memory.LinearArena, f Fields, cap u32, contact_cap u32, s
 	}
 }
 
-// Isıtmalı başlangıcı unutur (R12): kayıt ve geri yükleme başlangıç noktalarında çağrılır.
+// Forgets the warm start (R12): called at the starting points of a recording and of a restore.
 pub fn (mut p Physics) clear_warm() {
 	p.prev_n = 0
 }
@@ -178,7 +179,7 @@ pub fn (p &Physics) stats() Stats {
 	return p.last
 }
 
-// Bir tick: toplama, ivme, ızgara, temas, çözücü, konum, Baumgarte, geri yazma. Tahsis yapmaz.
+// One tick: gather, acceleration, grid, contact, solver, position, Baumgarte, write-back. Does not allocate.
 pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, dt f32) {
 	mut t0 := if p.timing { time.sys_mono_now() } else { u64(0) }
 	tr := w.store(ecs.transform_id)
@@ -199,7 +200,7 @@ pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, 
 	whx := wl.column_f32(p.f.wall_hx)
 	why := wl.column_f32(p.f.wall_hy)
 
-	// Toplama: Body satırları, Transform'u olanlar (P3). Dynamics yoksa ivme -0 ve sönüm 1 (P2).
+	// Gather: Body rows, those with Transform (P3). With no Dynamics, acceleration is -0 and damping 1 (P2).
 	mut n := u32(0)
 	mut maxr := f32(0)
 	neg_zero := -f32(0)
@@ -255,7 +256,7 @@ pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, 
 		}
 	}
 
-	// Statik daireler (Collider, Body'siz), sonra duvarlar; ortak bütçe static_cap (R7).
+	// Static circles (Collider, no Body), then walls; shared budget static_cap (R7).
 	mut ns := u32(0)
 	mut nw := u32(0)
 	mut dropped := u32(0)
@@ -315,7 +316,8 @@ pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, 
 		t0 = t1
 	}
 
-	// Yarıçap 0 ise ızgara 1.0 ile kurulur ve cell_size 0 raporlanır (R6). Izgara n == Body sayısıyla kurulur.
+	// If the radius is 0 the grid is built with 1.0 and cell_size is reported as 0 (R6). The grid is built with n ==
+	// number of Bodies.
 	mut s := f32(1)
 	mut cell := f32(0)
 	if maxr > 0 {
@@ -378,9 +380,9 @@ pub fn (mut p Physics) step(mut w ecs.World, mode kernels.Simd, iterations u32, 
 	}
 }
 
-// Çarpışma olayları (spec §8): son adımın temas listesinden varlık indeks çiftleri, anahtar (min << 32 | max),
-// artan ve tekil. Kapasiteyi aşan temaslar temas sırasıyla düşer (ilk cap tutulur), dropped_events'e yazılır.
-// out ve tmp en az cap elemanlıdır. Tahsis yapmaz; fizik durumunu değiştirmez.
+// Collision events (spec §8): index pairs of entities from the last step's contact list, key (min << 32 | max),
+// ascending and unique. Contacts exceeding capacity are dropped in contact order (the first cap are kept) and counted
+// in dropped_events. out and tmp have at least cap elements. Does not allocate; does not change physics state.
 pub fn (mut p Physics) collision_events(out &u64, tmp &u64, cap u32) u32 {
 	mut n := u32(0)
 	mut dropped := u32(0)
@@ -403,7 +405,7 @@ pub fn (mut p Physics) collision_events(out &u64, tmp &u64, cap u32) u32 {
 		n++
 	}
 	radix_sort_u64(out, tmp, n)
-	// Tekilleştirme: aynı varlık hem statik daire hem duvarsa çift iki kez gelir.
+	// Dedup: if the same entity is both a static circle and a wall, the pair arrives twice.
 	mut m := u32(0)
 	for i in 0 .. n {
 		k := unsafe { out[i] }
@@ -421,7 +423,7 @@ pub fn (mut p Physics) collision_events(out &u64, tmp &u64, cap u32) u32 {
 	return m
 }
 
-// LSD taban sıralaması, 8 geçiş × 8 bit; kararlı ve deterministik. Sonuç a'dadır; tmp n elemanlık karalama.
+// LSD radix sort, 8 passes × 8 bits; stable and deterministic. The result is in a; tmp is n elements of scratch.
 pub fn radix_sort_u64(a &u64, tmp &u64, n u32) {
 	if n < 2 {
 		return

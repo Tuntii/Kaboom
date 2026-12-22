@@ -41,7 +41,7 @@ mut:
 	y int
 }
 
-// Alan adları windows.h ile aynı olmalı: V sıfır literalini bu adlarla üretir.
+// Field names must match windows.h: V produces the zero literal with these names.
 @[typedef]
 struct C.MSG {
 mut:
@@ -100,7 +100,7 @@ fn C.ReleaseCapture() int
 fn C.GetKeyState(vk int) i16
 fn C.SetCursor(c voidptr) voidptr
 
-// win_state.h'deki VcoreInput ile aynı düzen; alanlar yalnızca bu dosyada okunur/yazılır.
+// Same layout as VcoreInput in win_state.h; the fields are read and written only in this file.
 @[typedef]
 struct C.VcoreInput {
 mut:
@@ -129,7 +129,7 @@ const cw_usedefault = -2147483648
 const ws_overlappedwindow = 0x00CF0000
 const class_name = 'VCorePlatformWindow'
 
-// Süreç başına bir pencere. Tutamaçlar nil ise ilgili kaynak yoktur; close her durumda güvenlidir.
+// One window per process. If the handles are nil, the related resource does not exist; close is safe in every case.
 pub struct Window {
 mut:
 	hwnd  voidptr
@@ -137,7 +137,7 @@ mut:
 	hglrc voidptr
 }
 
-// WNDPROC. WM_CLOSE pencereyi yok etmez; çağıran close() ile kapatır, poll bayrağı görür.
+// WNDPROC. WM_CLOSE does not destroy the window; the caller closes it with close(), and poll sees the flag.
 fn wnd_proc(hwnd voidptr, msg u32, wp usize, lp isize) isize {
 	if msg == wm_close {
 		C.vcore_win_mark_closed()
@@ -151,7 +151,7 @@ fn wnd_proc(hwnd voidptr, msg u32, wp usize, lp isize) isize {
 		C.SetCursor(C.vcore_cursor_load())
 		return 1
 	}
-	// F10 ve tek Alt: DefWindowProc menü modal döngüsünü (SC_KEYMENU) açar ve kare döngüsü donar.
+	// F10 and a lone Alt: DefWindowProc opens the menu modal loop (SC_KEYMENU) and the frame loop freezes.
 	if (msg == 0x0104 || msg == 0x0105) && (wp == 0x79 || wp == 0x12) {
 		record_input(hwnd, msg, wp, lp)
 		return 0
@@ -167,7 +167,7 @@ fn key_down(vk int) int {
 	return if C.GetKeyState(vk) < 0 { 1 } else { 0 }
 }
 
-// Düğme durumu; ilk basışta yakalama, son bırakışta serbest bırakma.
+// Button state; the mouse is captured on the first press and released when the last button goes up.
 fn set_button(hwnd voidptr, b int, is_down bool) {
 	mut p := C.vcore_in_ptr()
 	if is_down {
@@ -183,11 +183,11 @@ fn set_button(hwnd voidptr, b int, is_down bool) {
 	}
 }
 
-// Win32 olaylarını C static'e yazar; wnd_proc her mesajda çağırır (DefWindowProc ayrıca çalışır).
+// Writes Win32 events to the C statics; wnd_proc calls it for every message (DefWindowProc also runs).
 fn record_input(hwnd voidptr, msg u32, wp usize, lp isize) {
 	mut p := C.vcore_in_ptr()
 	match msg {
-		0x0200 { // WM_MOUSEMOVE: LOWORD/HIWORD işaretli; ekran dışı koordinat negatif olabilir
+		0x0200 { // WM_MOUSEMOVE: LOWORD/HIWORD are signed; off-screen coordinates can be negative
 			p.mouse_x = int(i16(lp & 0xFFFF))
 			p.mouse_y = int(i16((lp >> 16) & 0xFFFF))
 		}
@@ -197,17 +197,17 @@ fn record_input(hwnd voidptr, msg u32, wp usize, lp isize) {
 		0x0205 { set_button(hwnd, 1, false) }
 		0x0207 { set_button(hwnd, 2, true) }
 		0x0208 { set_button(hwnd, 2, false) }
-		0x020A { // WM_MOUSEWHEEL: delta wParam'ın işaretli üst kelimesinde, çentik 120
+		0x020A { // WM_MOUSEWHEEL: delta is in the signed high word of wParam; a notch is 120
 			p.wheel += f32(i16((wp >> 16) & 0xFFFF)) / 120.0
 		}
-		0x0100, 0x0104 { // WM_KEYDOWN, WM_SYSKEYDOWN; tekrarlar (bit 30) repeat bayrağıyla girer
+		0x0100, 0x0104 { // WM_KEYDOWN, WM_SYSKEYDOWN; repeats (bit 30) enter with the repeat flag
 			if p.vkey_count < 16 {
 				p.vkeys[p.vkey_count] = u16(wp)
 				p.vkey_repeat[p.vkey_count] = int((lp >> 30) & 1)
 				p.vkey_count++
 			}
 		}
-		0x0102 { // WM_CHAR: UTF-16 birimi; vekil çifti tek kod noktasına birleşir
+		0x0102 { // WM_CHAR: UTF-16 unit; a surrogate pair is combined into one code point
 			pend, cp := utf16_combine(C.vcore_pending_get(), u16(wp))
 			C.vcore_pending_set(pend)
 			if c := cp {
@@ -218,7 +218,7 @@ fn record_input(hwnd voidptr, msg u32, wp usize, lp isize) {
 			}
 		}
 		0x0007 { p.focused = 1 } // WM_SETFOCUS
-		0x0008 { // WM_KILLFOCUS: bırakılmamış düğmeler ve tutulan tuşlar kapanır (bırakma olayı pencereye gelmez)
+		0x0008 { // WM_KILLFOCUS: unreleased buttons and held keys are cleared (the release event never reaches the window)
 			for b in 0 .. 3 {
 				if p.down[b] != 0 {
 					p.down[b] = 0
@@ -234,16 +234,16 @@ fn record_input(hwnd voidptr, msg u32, wp usize, lp isize) {
 		}
 		else {}
 	}
-	// Tutulan durum (ctrl/shift/alt/space) tuş bırakma mesajlarında da yenilenir: bırakılan tuş bayrakta kalmaz.
+	// Held state (ctrl/shift/alt/space) is also refreshed on key-release messages: a released key does not stay set in the flags.
 	if msg == 0x0200 || msg == 0x0100 || msg == 0x0104 || msg == 0x0101 || msg == 0x0105 || (msg >= 0x0201 && msg <= 0x0208) {
 		p.ctrl = key_down(0x11) // VK_CONTROL
 		p.shift = key_down(0x10) // VK_SHIFT
 		p.alt = key_down(0x12) // VK_MENU
-		p.space = key_down(0x20) // VK_SPACE: tutulan durum (pan için)
+		p.space = key_down(0x20) // VK_SPACE: held state (for pan)
 	}
 }
 
-// Pencere, piksel formatı ve 3.3 core context. Hata durumunda kısmi kaynaklar serbest bırakılır.
+// Window, pixel format and 3.3 core context. On error, partially created resources are released.
 pub fn Window.new(cfg WindowConfig) !Window {
 	C.vcore_win_reset()
 	if cfg.dpi_aware {
@@ -251,7 +251,7 @@ pub fn Window.new(cfg WindowConfig) !Window {
 	}
 	inst := C.GetModuleHandleW(unsafe { nil })
 	cls := class_name.to_wide()
-	// Sınıf zaten kayıtlıysa RegisterClassExW 0 döner; CreateWindowExW başarısızlığı bunu yakalar.
+	// If the class is already registered, RegisterClassExW returns 0; the CreateWindowExW failure catches this.
 	wc := C.WNDCLASSEXW{
 		cbSize:        u32(sizeof(C.WNDCLASSEXW))
 		style:         0x20 // CS_OWNDC
@@ -262,7 +262,7 @@ pub fn Window.new(cfg WindowConfig) !Window {
 	}
 	C.RegisterClassExW(&wc)
 
-	// dpi_aware false: boyut doğrudan fiziksel piksel, ölçek 1.0 (96).
+	// dpi_aware false: the size is physical pixels directly; scale 1.0 (96).
 	dpi := if cfg.dpi_aware { C.vcore_system_dpi() } else { 96 }
 	mut rc := [0, 0, cfg.width * dpi / 96, cfg.height * dpi / 96]!
 	C.vcore_adjust_rect(&rc[0], ws_overlappedwindow, dpi)
@@ -279,7 +279,7 @@ pub fn Window.new(cfg WindowConfig) !Window {
 		hwnd: hwnd
 	}
 	if hwnd == unsafe { nil } {
-		return error('CreateWindowExW basarisiz')
+		return error('CreateWindowExW failed')
 	}
 	C.vcore_dpi_set(if cfg.dpi_aware { C.vcore_dpi_for_window(hwnd) } else { 96 })
 	w.hdc = C.GetDC(hwnd)
@@ -294,36 +294,36 @@ pub fn Window.new(cfg WindowConfig) !Window {
 	pf := C.ChoosePixelFormat(w.hdc, &pfd)
 	if pf == 0 || C.SetPixelFormat(w.hdc, pf, &pfd) == 0 {
 		w.close()
-		return error('piksel formati ayarlanamadi')
+		return error('could not set pixel format')
 	}
 
-	// Core context için önce legacy context gerekir: wglCreateContextAttribsARB onun içinden yüklenir.
+	// The core context needs a legacy context first: wglCreateContextAttribsARB is loaded through it.
 	legacy := C.wglCreateContext(w.hdc)
 	if legacy == unsafe { nil } {
 		w.close()
-		return error('wglCreateContext basarisiz')
+		return error('wglCreateContext failed')
 	}
 	w.hglrc = legacy
 	if C.wglMakeCurrent(w.hdc, legacy) == 0 {
 		w.close()
-		return error('wglMakeCurrent basarisiz')
+		return error('wglMakeCurrent failed')
 	}
 	p := gl_proc(c'wglCreateContextAttribsARB')
 	if p == unsafe { nil } {
 		w.close()
-		return error('wglCreateContextAttribsARB yok')
+		return error('wglCreateContextAttribsARB not available')
 	}
 	create := unsafe { FnCreateCtx(p) }
 	attrs := [0x2091, 3, 0x2092, 3, 0x9126, 0x1, 0]!
 	core := create(w.hdc, unsafe { nil }, &attrs[0])
 	if core == unsafe { nil } {
 		w.close()
-		return error('3.3 core context olusturulamadi')
+		return error('could not create 3.3 core context')
 	}
 	if C.wglMakeCurrent(w.hdc, core) == 0 {
 		C.wglDeleteContext(core)
 		w.close()
-		return error('core context current yapilamadi')
+		return error('could not make core context current')
 	}
 	C.wglDeleteContext(legacy)
 	w.hglrc = core
@@ -334,7 +334,7 @@ pub fn Window.new(cfg WindowConfig) !Window {
 	return w
 }
 
-// Context, DC ve pencereyi serbest bırakır. Tekrar çağrılabilir.
+// Releases the context, DC and window. Safe to call again.
 pub fn (mut w Window) close() {
 	if w.hglrc != unsafe { nil } {
 		C.wglMakeCurrent(unsafe { nil }, unsafe { nil })
@@ -351,12 +351,12 @@ pub fn (mut w Window) close() {
 	}
 }
 
-// Kapanış isteğini tüketir: çağıran (editör) karar verene kadar pencere açık kalır.
+// Consumes the close request: the window stays open until the caller (the editor) decides.
 pub fn (mut w Window) clear_close() {
 	C.vcore_win_clear_closed()
 }
 
-// Bekleyen mesajları boşaltır. Kapanış isteği (WM_CLOSE veya WM_QUIT) görülürse false döner.
+// Drains pending messages. Returns false if a close request (WM_CLOSE or WM_QUIT) is seen.
 pub fn (mut w Window) poll() bool {
 	mut msg := C.MSG{}
 	for C.PeekMessageW(&msg, unsafe { nil }, 0, 0, 0x0001) != 0 { // PM_REMOVE
@@ -369,22 +369,22 @@ pub fn (mut w Window) poll() bool {
 	return C.vcore_win_closed() == 0 && C.vcore_win_quit() == 0
 }
 
-// WM_QUIT kapanış bayrağından ayrıdır: clear_close onu silmez.
+// WM_QUIT is separate from the close flag: clear_close does not clear it.
 pub fn (w &Window) quit_requested() bool {
 	return C.vcore_win_quit() != 0
 }
 
-// Küçültülmüş pencereyi geri yükler (kaydedilmemiş değişiklik şeridi görünsün diye).
+// Restores a minimized window (so the unsaved-changes strip can be seen).
 pub fn (mut w Window) restore() {
 	C.ShowWindow(w.hwnd, 9) // SW_RESTORE
 }
 
-// Küçültülmüş mü (test ve tanı).
+// Whether the window is minimized (for tests and diagnostics).
 pub fn (w &Window) minimized() bool {
 	return C.IsIconic(w.hwnd) != 0
 }
 
-// Bu karenin girdisini döner ve kare başı alanları sıfırlar (pressed, released, wheel, vkeys, chars).
+// Returns this frame's input and resets the per-frame fields (pressed, released, wheel, vkeys, chars).
 pub fn (mut w Window) input() InputFrame {
 	mut p := C.vcore_in_ptr()
 	mut f := InputFrame{
@@ -419,12 +419,12 @@ pub fn (mut w Window) input() InputFrame {
 	return f
 }
 
-// Ölçek = pencere DPI / 96; 1.0 DPI-farkında olmayan süreçte.
+// Scale = window DPI / 96; 1.0 in a process that is not DPI-aware.
 pub fn (w &Window) dpi_scale() f32 {
 	return f32(C.vcore_dpi_get()) / 96.0
 }
 
-// İmleç, WM_SETCURSOR istemci alanında iken uygulanır.
+// The cursor is applied on WM_SETCURSOR while in the client area.
 pub fn (mut w Window) set_cursor(c Cursor) {
 	C.vcore_cursor_set(cursor_idc(c))
 }
@@ -433,7 +433,7 @@ pub fn (w &Window) swap() {
 	C.SwapBuffers(w.hdc)
 }
 
-// İstemci alanı boyutu (piksel).
+// Client area size (pixels).
 pub fn (w &Window) size() (int, int) {
 	mut rc := [0, 0, 0, 0]!
 	C.GetClientRect(w.hwnd, &rc[0])
@@ -448,7 +448,7 @@ pub fn (w &Window) gl_version() string {
 	return unsafe { cstring_to_vstring(&char(p)) }
 }
 
-// wglGetProcAddress sarmalayıcısı. Windows'un döndürdüğü 0, 1, 2, 3 ve -1 hata değerleridir.
+// wglGetProcAddress wrapper. The values 0, 1, 2, 3 and -1 are the error values Windows returns.
 pub fn gl_proc(name &char) voidptr {
 	p := C.wglGetProcAddress(name)
 	v := u64(p)

@@ -13,7 +13,7 @@ import sim
 fn C.vcore_run_set(p voidptr)
 fn C.vcore_run_get() voidptr
 
-// Girdi: vcore run [--capacity N] [--width W] [--height H] [--hidden] [--paused].
+// Usage: vcore run [--capacity N] [--width W] [--height H] [--hidden] [--paused].
 struct RunOpts {
 mut:
 	capacity u32 = 100_000
@@ -24,7 +24,7 @@ mut:
 	root     string
 }
 
-// Pencere ve çizim durumu. Ekran görüntüsü kancası bu yapıya C static işaretçisi üzerinden erişir.
+// Window and drawing state. The screenshot hook reaches this structure through a C static pointer.
 struct RunCtx {
 mut:
 	win   &platform.Window
@@ -32,7 +32,7 @@ mut:
 	srv   &protocol.Server
 	qf    render.QuadFields
 	alpha f32
-	fbo   render.Fbo // ekran görüntüsü için; ilk yakalamada tembel kurulur
+	fbo   render.Fbo // for screenshots; lazily set up on the first capture
 }
 
 fn parse_run_opts(args []string) RunOpts {
@@ -72,14 +72,14 @@ fn parse_run_opts(args []string) RunOpts {
 	return o
 }
 
-// Pencere veya GL kurulamadıysa tek satırlık hata ve çıkış kodu 3.
+// If the window or GL could not be set up: a single-line error and exit code 3.
 @[noreturn]
 fn gl_fail(err IError) {
-	eprintln('GL yok: ${err}')
+	eprintln('no GL: ${err}')
 	exit(3)
 }
 
-// stdin'i okuyan thread: satırları kanala yazar, EOF'ta kanalı kapatır. GL'ye dokunmaz.
+// Thread that reads stdin: writes lines to the channel and closes the channel at EOF. It does not touch GL.
 fn read_stdin(ch chan string) {
 	for {
 		line := os.get_raw_line()
@@ -91,8 +91,8 @@ fn read_stdin(ch chan string) {
 	ch.close()
 }
 
-// Kanalı bekletmeden boşaltır; her yanıt hemen yazılır. Dönüş: EOF görüldüyse true.
-// Ajan kaynağıdır (srv.handle); editör de aynı kanalı kullanır.
+// Drains the channel without blocking; each response is written immediately. Returns true if EOF was seen.
+// Requests carry the agent source (srv.handle); the editor uses the same channel too.
 fn drain_agent(ch chan string, mut srv protocol.Server) bool {
 	for {
 		mut line := ''
@@ -107,24 +107,24 @@ fn drain_agent(ch chan string, mut srv protocol.Server) bool {
 			println(resp)
 			flush_stdout()
 		}
-		// Yanıt satıra referans tutmaz; satır her istekte serbest bırakılır.
+		// The response does not hold a reference to the line; the line is freed on every request.
 		unsafe { line.free() }
 	}
-	// V sonsuz döngüden sonra dönüş ister; bu satıra ulaşılmaz.
+	// V requires a return after the infinite loop; this line is never reached.
 	return false
 }
 
-// Ekran görüntüsü: mevcut kareyi yeniden çizer, okur ve PNG olarak yazar. Tick dışında çalışır.
+// Screenshot: redraws the current frame, reads it, and writes it as PNG. Runs outside the tick.
 fn capture_frame(path string) !(int, int) {
 	mut c := unsafe { &RunCtx(C.vcore_run_get()) }
 	w, h := c.win.size()
 	if w <= 0 || h <= 0 {
-		return error('pencere boyutu sifir')
+		return error('window size is zero')
 	}
 	mut out := c.rend.payload()
-	// Ekran görüntüsü mevcut tick'i gösterir: alfa 1.0 (entity.get ile aynı konum).
+	// The screenshot shows the current tick: alpha 1.0 (same position as entity.get).
 	n, _ := render.prepare(c.srv.world(), c.qf, 1.0, mut out)
-	// Arka tampon yerine FBO'ya çizilir: ekranda görünen kare bu yakalamadan etkilenmez.
+	// Drawn to the FBO instead of the back buffer: the frame shown on screen is not affected by this capture.
 	c.fbo.resize(w, h)!
 	c.fbo.bind()
 	c.rend.draw(render.Camera{}, w, h, n)
@@ -133,7 +133,7 @@ fn capture_frame(path string) !(int, int) {
 	defer {
 		unsafe { px.free() }
 	}
-	// FBO okuması arka tamponla aynı satır sırasını (alt-sol köken) verir; çevirme write_png'deki flip_y ile yapılır.
+	// The FBO read gives the same row order as the back buffer (bottom-left origin); the flip is done by flip_y in write_png.
 	render.read_pixels(0, 0, w, h, render.gl_rgba, render.gl_unsigned_byte, px.data)
 	render.unbind_fbo()
 	render.make_opaque(mut px)
@@ -141,7 +141,7 @@ fn capture_frame(path string) !(int, int) {
 	return w, h
 }
 
-// Pencereli döngü: stdin ayrı thread'de okunur, GL ana thread'de çalışır.
+// Windowed loop: stdin is read on a separate thread, and GL runs on the main thread.
 fn run_window(args []string) {
 	platform.begin_timer_period()
 	defer {
@@ -163,13 +163,13 @@ fn run_window(args []string) {
 		width:   o.width
 		height:  o.height
 		visible:   !o.hidden
-		dpi_aware: false // --width/--height çerçeve piksel kalır; ekran görüntüsü boyutları deterministik
+		dpi_aware: false // --width/--height stay framebuffer pixels; screenshot sizes are deterministic
 	}) or { gl_fail(err) }
 	defer {
 		win.close()
 	}
 	render.load_gl() or { gl_fail(err) }
-	// Yalnız pencere ve load_gl başarısızlığı "GL yok" (çıkış 3); kurulum hataları genel hatadır (çıkış 1).
+	// Only a window or load_gl failure is "no GL" (exit 3); setup errors are generic (exit 1).
 	qf := render.resolve_quad_fields(srv.registry()) or {
 		eprintln('vcore: ${err}')
 		exit(1)
@@ -194,7 +194,7 @@ fn run_window(args []string) {
 	}
 	srv.set_capture(capture_frame)
 	if o.paused {
-		// Bildirim (id yok) yanıt üretmez; duraklatma protokolün kendi yolundan geçer.
+		// A notification (no id) produces no response; the pause goes through the protocol's own path.
 		_ = srv.handle('{"jsonrpc":"2.0","method":"sim.pause"}')
 	}
 
@@ -209,15 +209,15 @@ fn run_window(args []string) {
 		if drain_agent(ch, mut srv) {
 			eof = true
 		}
-		// Dosyadan yüklenen betikler değiştiyse yeniden yüklenir (en fazla her 250 ms).
+		// Scripts loaded from files are reloaded if they changed (at most every 250 ms).
 		reloaded := srv.poll_scripts(i64(platform.now_ns()))
 		if reloaded > 0 {
-			// stderr: stdout protokol yanıtlarına ayrılmıştır; ayrıntı script.list'te (hash, compile_errors).
-			// Bekleyen 1008/1017 yeniden denemesi her yoklamada sayılır: stderr'i boğmasın (en çok 5 sn'de bir).
+			// stderr: stdout is reserved for protocol responses; details are in script.list (hash, compile_errors).
+			// A pending 1008/1017 retry is counted on every poll: do not flood stderr (report at most every 5 s).
 			t := platform.now_ns()
 			if last_note == 0 || t - last_note >= 5_000_000_000 {
 				last_note = t
-				msg := 'vcore: ${reloaded} betik yeniden yüklendi (ya da denendi); ayrıntı için script.list'
+				msg := 'vcore: ${reloaded} script(s) reloaded (or attempted); details in script.list'
 				eprintln(msg)
 				unsafe { msg.free() }
 			}
@@ -231,7 +231,7 @@ fn run_window(args []string) {
 		steps, rem := sim.steps_for(acc, sim.step_ns, 8)
 		srv.advance(steps)
 		acc = rem
-		// Duraklatılmış kare mevcut tick'i gösterir.
+		// A paused frame shows the current tick.
 		ctx.alpha = if srv.paused() { f32(1.0) } else { f32(rem) / f32(sim.step_ns) }
 		mut out := rend.payload()
 		n, _ := render.prepare(srv.world(), qf, ctx.alpha, mut out)
@@ -241,7 +241,7 @@ fn run_window(args []string) {
 		if o.hidden && eof {
 			break
 		}
-		// Takas (swap) sürücü senkronu olmadan bloklamaz; kısa uyku olmazsa döngü tek çekirdeği yakar.
+		// Swap does not block without driver sync; without a short sleep the loop burns a full core.
 		time.sleep(time.millisecond)
 	}
 }

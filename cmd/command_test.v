@@ -4,10 +4,10 @@ import ecs
 import memory
 import math
 
-// Test dünyası: bölge ve dünya birlikte döner; çağıran bölgeyi defer ile serbest bırakır.
+// Test world: the region and the world are returned together; the caller releases the region with defer.
 fn new_world(capacity u32) (&u8, ecs.World) {
-	reg := ecs.core_registry() or { panic('registry basarisiz') }
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	reg := ecs.core_registry() or { panic('registry failed') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	w := ecs.World.new(mut a, &reg, capacity) or { panic('World.new none') }
 	return region, w
@@ -89,4 +89,23 @@ fn test_unknown_kind_is_rejected_without_mutation() {
 	assert r.entity == e
 	assert w.alive_count() == before
 	assert w.is_alive(e)
+}
+
+fn test_clone_apply_results() {
+	region, mut w := new_world(4)
+	defer {
+		memory.release(region)
+	}
+	t := w.spawn()?
+	w.add_component(t, ecs.transform_id)
+	w.set_field(t, ecs.transform_id, 0, 77)
+	r := apply(mut w, Command{ kind: .clone, source: .script, entity: t })
+	assert r.status == .ok && r.entity != t && w.is_alive(r.entity)
+	assert w.get_field(r.entity, ecs.transform_id, 0)? == 77
+	w.despawn(t)
+	assert apply(mut w, Command{ kind: .clone, source: .script, entity: t }).status == .dead_entity
+	w.spawn()?
+	w.spawn()?
+	w.spawn()?
+	assert apply(mut w, Command{ kind: .clone, source: .script, entity: r.entity }).status == .capacity_full
 }

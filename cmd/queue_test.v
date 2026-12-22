@@ -13,10 +13,11 @@ fn f32_of(b u64) f32 {
 	return math.f32_from_bits(u32(b))
 }
 
-// Test ortamı: dünya, kuyruk ve kayıt ayni bölgeden kurulur; çağıran bölgeyi serbest bırakır.
+// Test environment: the world, the queue and the record are set up from the same region; the caller releases the
+// region.
 fn queue_env(queue_cap u32, rec_cap u32) (&u8, ecs.World, CommandQueue, Recorder, History) {
-	reg := ecs.core_registry() or { panic('registry basarisiz') }
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	reg := ecs.core_registry() or { panic('registry failed') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	w := ecs.World.new(mut a, &reg, 8) or { panic('World.new none') }
 	q := CommandQueue.new(mut a, queue_cap) or { panic('CommandQueue.new none') }
@@ -25,7 +26,7 @@ fn queue_env(queue_cap u32, rec_cap u32) (&u8, ecs.World, CommandQueue, Recorder
 	return region, w, q, rec, hist
 }
 
-// Flush dış komutları geçmişe yazar; script komutu yazmaz.
+// Flush writes the external commands to history; a script command is not written.
 fn test_flush_captures_external_only() {
 	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
 	defer {
@@ -39,7 +40,8 @@ fn test_flush_captures_external_only() {
 	assert hist.undo_len() == 1
 }
 
-// Script komutu commit_capture'a da girmez: geçmişte hazır bekleyen yakalama script sonucuyla işlenmemeli.
+// A script command does not enter commit_capture either: a capture pending in history must not be processed with the
+// script result.
 fn test_flush_script_skips_commit_capture() {
 	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
 	defer {
@@ -64,13 +66,13 @@ fn test_flush_applies_by_source_class_then_push_order() {
 	q.push(Command{ kind: .set_field, source: .script, entity: e, comp: 0, field: 0, value: bits(1.0) })
 	q.push(Command{ kind: .set_field, source: .editor, entity: e, comp: 0, field: 0, value: bits(2.0) })
 	assert q.flush(mut w, 0, mut rec, mut hist) == 3
-	assert f32_of(w.get_field(e, 0, 0) or { panic('get') }) == 3.0 // agent en son uygulanır
+	assert f32_of(w.get_field(e, 0, 0) or { panic('get') }) == 3.0 // agent is applied last
 	assert q.result(1).status == .ok
 	assert q.result(0).status == .ok
 	assert q.result(2).status == .ok
 }
 
-// Aynı sınıftaki komutlar push sırasıyla uygulanır: son push edilen kazanır.
+// Commands in the same class are applied in push order: the last pushed wins.
 fn test_flush_push_order_within_class() {
 	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
 	defer {
@@ -109,7 +111,7 @@ fn test_flush_records_ok_only_with_spawn_id() {
 	assert !spawned.is_null()
 }
 
-// Flush iki kez çağrılırsa komutlar yeniden uygulanmaz.
+// If flush is called twice, the commands are not applied again.
 fn test_flush_twice_applies_once() {
 	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
 	defer {
@@ -141,7 +143,7 @@ fn test_push_bad_source_is_distinct_from_full() {
 	assert q.push(Command{ kind: .spawn, source: bad }) == .bad_source
 	assert q.len() == 0
 	assert q.push(Command{ kind: .spawn, source: .agent }) == .ok
-	// Dolu kuyrukta da geçersiz kaynak bad_source kalır.
+	// With a full queue, the invalid source stays bad_source too.
 	assert q.push(Command{ kind: .spawn, source: bad }) == .bad_source
 	assert q.push(Command{ kind: .spawn, source: .agent }) == .full
 }
@@ -159,15 +161,15 @@ fn test_mark_and_truncate() {
 	assert q.len() == 3
 	q.truncate(m)
 	assert q.len() == 1
-	q.truncate(5) // mark'tan büyük: değişmez
+	q.truncate(5) // larger than the mark: unchanged
 	assert q.len() == 1
 	assert q.flush(mut w, 0, mut rec, mut hist) == 1
-	// Flush'tan sonra mark yeni turun başıdır.
+	// After a flush the mark is the start of the new turn.
 	assert q.mark() == 0
 	assert q.len() == 0
 }
 
-// Kayıt script dahil uygulanan bütün komutları uygulama sırasıyla tutar (spec §9; replay betik çalıştırmaz).
+// The record keeps all applied commands, script included, in application order (spec §9; replay does not run scripts).
 fn test_flush_records_all_sources_in_applied_order() {
 	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
 	defer {
@@ -196,7 +198,7 @@ fn test_flush_records_all_sources_in_applied_order() {
 	assert got.entries[2].cmd.value == bits(1.0)
 }
 
-// Bariyerde reddedilen script komutu sayılır; reddedilen dış komut sayılmaz.
+// A rejected script command at the barrier counts; a rejected external command does not count.
 fn test_flush_counts_rejected_script_commands() {
 	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
 	defer {
@@ -210,7 +212,7 @@ fn test_flush_counts_rejected_script_commands() {
 	assert q.script_rejected() == 1
 }
 
-// Flush'tan sonraki ilk push kuyruğu ve sonuçları temizler.
+// The first push after a flush clears the queue and its results.
 fn test_push_after_flush_resets_queue() {
 	region, mut w, mut q, mut rec, mut hist := queue_env(2, 8)
 	defer {
@@ -223,4 +225,29 @@ fn test_push_after_flush_resets_queue() {
 	assert q.len() == 1
 	assert q.flush(mut w, 1, mut rec, mut hist) == 1
 	assert w.alive_count() == 3
+}
+
+// A clone record keeps the template id (it is not replaced with a new id as spawn is); replay regenerates the new id.
+fn test_flush_records_clone_with_template_id() {
+	region, mut w, mut q, mut rec, mut hist := queue_env(8, 8)
+	defer {
+		memory.release(region)
+	}
+	t := w.spawn()?
+	w.add_component(t, ecs.transform_id)
+	rec.start([]u8{}, 0)
+	q.push(Command{ kind: .clone, source: .script, entity: t })
+	q.push(Command{ kind: .clone, source: .script, entity: ecs.make_entity(99, 0) }) // dead template
+	assert q.flush(mut w, 3, mut rec, mut hist) == 1
+	assert q.result(0).status == .ok && q.result(0).entity != t
+	assert q.result(1).status == .dead_entity
+	assert q.script_rejected() == 1
+	assert rec.len() == 1
+	path := os.join_path(os.temp_dir(), 'vcore_cmd_clone_rec.vcrc')
+	defer {
+		os.rm(path) or {}
+	}
+	rec.save(path, 8, 3) or { panic(err) }
+	got := load_recording(path) or { panic(err) }
+	assert got.entries[0].cmd.kind == .clone && got.entries[0].cmd.entity == t
 }

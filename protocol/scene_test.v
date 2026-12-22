@@ -5,7 +5,7 @@ import math
 import sim
 import ecs
 
-// Bu dosya kendi yardımcılarını taşır (server_test.v'deki yardımcılar görünmez).
+// This file carries its own helpers (the helpers in server_test.v are not visible here).
 fn pick(v Val, key string) Val {
 	return v.get(key) or { null_val() }
 }
@@ -15,7 +15,7 @@ fn error_code(v Val) int {
 	return int(pick(e, 'code').f64())
 }
 
-// Bit-eşitlik: f32 metninin geri okunuşu girdiyle aynı bit desenini vermeli.
+// Bit equality: reading back the f32 text must give the same bit pattern as the input.
 fn round_trips(v f32, text string) bool {
 	return math.f32_bits(C.strtof(&char(text.str), unsafe { nil })) == math.f32_bits(v)
 }
@@ -27,7 +27,7 @@ fn test_f32_text_cases() {
 	assert f32_text(f32(100)) == '100'
 	neg_zero := math.f32_from_bits(u32(0x80000000))
 	assert f32_text(neg_zero) == '-0'
-	// Kural R5: |v| < 1e7 tamsayısı düz yazılır; diğerleri en kısa %g metni.
+	// Rule R5: an integer with |v| < 1e7 is written plainly; others use the shortest %g text.
 	assert f32_text(f32(9999999)) == '9999999'
 	assert f32_text(f32(1e7)) == '1e+07'
 	max := f32(3.4028235e38)
@@ -56,8 +56,8 @@ fn test_scene_text_golden() {
 	defer {
 		s.close()
 	}
-	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1,"y":2},"Sprite":{"size":1,"r":1,"g":0,"b":0}}}}') or { panic('yanıt yok') }
-	s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":0.5,"y":-3}}}}') or { panic('yanıt yok') }
+	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1,"y":2},"Sprite":{"size":1,"r":1,"g":0,"b":0}}}}') or { panic('no response') }
+	s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":0.5,"y":-3}}}}') or { panic('no response') }
 	want := '{"format":"vscene","version":1,"capacity":64,"entities":[
 {"components":{"Transform":{"x":1,"y":2},"Sprite":{"size":1,"r":1,"g":0,"b":0,"h":0,"shape":0}}},
 {"components":{"Transform":{"x":0.5,"y":-3}}}
@@ -79,9 +79,9 @@ fn test_scene_text_skips_readonly_and_holes() {
 	defer {
 		s.close()
 	}
-	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1,"y":2}}}}') or { panic('yanıt yok') }
-	s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":5,"y":6}}}}') or { panic('yanıt yok') }
-	s.handle('{"jsonrpc":"2.0","id":3,"method":"entity.despawn","params":{"entity":0}}') or { panic('yanıt yok') }
+	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1,"y":2}}}}') or { panic('no response') }
+	s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":5,"y":6}}}}') or { panic('no response') }
+	s.handle('{"jsonrpc":"2.0","id":3,"method":"entity.despawn","params":{"entity":0}}') or { panic('no response') }
 	text := scene_text(s.world(), s.registry())
 	assert !text.contains('prev_')
 	assert !text.contains('"x":1,')
@@ -98,7 +98,7 @@ fn test_save_atomic_preserves_old_file_on_failure() {
 	}
 	path := os.join_path(dir, 'scene.vscene')
 	os.write_file(path, 'OLD') or { panic(err) }
-	// Tmp yolu bir klasör: tmp açılamaz, taşıma hiç denenmez ve eski dosya yerinde kalır.
+	// The Tmp path is a folder: tmp cannot be opened, the move is never attempted, and the old file stays in place.
 	tmp_dir := path + '.tmp'
 	os.mkdir(tmp_dir) or { panic(err) }
 	mut s := new_scene_server()
@@ -106,8 +106,8 @@ fn test_save_atomic_preserves_old_file_on_failure() {
 		s.close()
 	}
 	jpath := path.replace('\\', '/')
-	res := s.handle('{"jsonrpc":"2.0","id":1,"method":"scene.save","params":{"path":"${jpath}"}}') or { panic('yanıt yok') }
-	assert error_code(parse(res) or { panic('JSON degil') }) == code_io_error
+	res := s.handle('{"jsonrpc":"2.0","id":1,"method":"scene.save","params":{"path":"${jpath}"}}') or { panic('no response') }
+	assert error_code(parse(res) or { panic('not JSON') }) == code_io_error
 	assert (os.read_file(path) or { panic(err) }) == 'OLD'
 	assert os.is_dir(tmp_dir)
 }
@@ -119,15 +119,15 @@ fn test_save_unicode_path() {
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	path := os.join_path(dir, 'sahne_ğüş.vscene')
+	path := os.join_path(dir, 'scene_ğüş.vscene')
 	mut s := new_scene_server()
 	defer {
 		s.close()
 	}
-	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":2}}}}') or { panic('yanıt yok') }
+	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":2}}}}') or { panic('no response') }
 	jpath := path.replace('\\', '/')
-	res := s.handle('{"jsonrpc":"2.0","id":2,"method":"scene.save","params":{"path":"${jpath}"}}') or { panic('yanıt yok') }
-	out := parse(res) or { panic('JSON degil') }
+	res := s.handle('{"jsonrpc":"2.0","id":2,"method":"scene.save","params":{"path":"${jpath}"}}') or { panic('no response') }
+	out := parse(res) or { panic('not JSON') }
 	result := pick(out, 'result')
 	assert pick(result, 'entities').f64() == 1
 	content := scene_text(s.world(), s.registry())
@@ -140,7 +140,7 @@ fn scene_load_dir() string {
 	return os.join_path(os.temp_dir(), 'vcore_scene_load_test')
 }
 
-// Test dosyasını yazar; yol JSON metni için ileri eğik çizgilidir.
+// Writes a test file; the returned path uses forward slashes for the JSON text.
 fn write_scene_file(name string, content string) string {
 	dir := scene_load_dir()
 	os.mkdir_all(dir) or { panic(err) }
@@ -154,7 +154,7 @@ fn load_reply(mut s Server, path string) Val {
 }
 
 fn spawn_one(mut s Server) {
-	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":7,"y":8}}}}') or { panic('yanıt yok') }
+	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":7,"y":8}}}}') or { panic('no response') }
 }
 
 fn test_save_load_save_byte_equal() {
@@ -167,13 +167,13 @@ fn test_save_load_save_byte_equal() {
 	defer {
 		s.close()
 	}
-	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1,"y":2},"Sprite":{"size":1,"r":0.5,"g":0,"b":1}}}}') or { panic('yanıt yok') }
+	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1,"y":2},"Sprite":{"size":1,"r":0.5,"g":0,"b":1}}}}') or { panic('no response') }
 	spawn_one(mut s)
 	path_a := write_scene_file('a.vscene', scene_text(s.world(), s.registry()))
 	path_b := os.join_path(dir, 'b.vscene').replace('\\', '/')
-	s.handle('{"jsonrpc":"2.0","id":2,"method":"scene.save","params":{"path":"${path_a}"}}') or { panic('yanıt yok') }
+	s.handle('{"jsonrpc":"2.0","id":2,"method":"scene.save","params":{"path":"${path_a}"}}') or { panic('no response') }
 	load_reply(mut s, path_a)
-	s.handle('{"jsonrpc":"2.0","id":3,"method":"scene.save","params":{"path":"${path_b}"}}') or { panic('yanıt yok') }
+	s.handle('{"jsonrpc":"2.0","id":3,"method":"scene.save","params":{"path":"${path_b}"}}') or { panic('no response') }
 	assert (os.read_file(path_a) or { panic(err) }) == (os.read_file(path_b) or { panic(err) })
 }
 
@@ -206,7 +206,7 @@ fn test_dense_world_roundtrip_same_hash() {
 		s.close()
 	}
 	for i in 0 .. 5 {
-		s.handle('{"jsonrpc":"2.0","id":${i},"method":"entity.spawn","params":{"components":{"Transform":{"x":${i}.5,"y":-${i}},"Body":{"vx":1,"vy":0.25}}}}') or { panic('yanıt yok') }
+		s.handle('{"jsonrpc":"2.0","id":${i},"method":"entity.spawn","params":{"components":{"Transform":{"x":${i}.5,"y":-${i}},"Body":{"vx":1,"vy":0.25}}}}') or { panic('no response') }
 	}
 	before := s.engine.state_hash()
 	path := write_scene_file('dense.vscene', scene_text(s.world(), s.registry()))
@@ -225,10 +225,10 @@ fn test_holey_world_roundtrip_values() {
 	defer {
 		s.close()
 	}
-	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1,"y":2}}}}') or { panic('yanıt yok') }
-	s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":5,"y":6}}}}') or { panic('yanıt yok') }
-	s.handle('{"jsonrpc":"2.0","id":3,"method":"entity.spawn","params":{"components":{"Transform":{"x":9,"y":10}}}}') or { panic('yanıt yok') }
-	s.handle('{"jsonrpc":"2.0","id":4,"method":"entity.despawn","params":{"entity":1}}') or { panic('yanıt yok') }
+	s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1,"y":2}}}}') or { panic('no response') }
+	s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":5,"y":6}}}}') or { panic('no response') }
+	s.handle('{"jsonrpc":"2.0","id":3,"method":"entity.spawn","params":{"components":{"Transform":{"x":9,"y":10}}}}') or { panic('no response') }
+	s.handle('{"jsonrpc":"2.0","id":4,"method":"entity.despawn","params":{"entity":1}}') or { panic('no response') }
 	saved := scene_text(s.world(), s.registry())
 	path := write_scene_file('holey.vscene', saved)
 	reply := load_reply(mut s, path)
@@ -253,25 +253,25 @@ fn test_load_errors_leave_world_untouched() {
 		many << '{"components":{}}'
 	}
 	cases := [
-		// bozuk JSON
+		// broken JSON
 		['broken.vscene', '{"format":"vscene","version":1,"entities":[', '-32602'],
-		// yanlış format ve sürüm
+		// wrong format and version
 		['format.vscene', '{"format":"json","version":1,"entities":[]}', '-32602'],
 		['version.vscene', '{"format":"vscene","version":3,"entities":[]}', '-32602'],
-		// bilinmeyen bileşen
+		// unknown component
 		['unknown.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Nope":{}}}]}', '1002'],
-		// readonly alan (prev_x)
+		// readonly field (prev_x)
 		['readonly.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Transform":{"x":1,"prev_x":0}}}]}', '1009'],
-		// tip uyumsuzluğu (i32 olmayan değer ya da sayı olmayan f32)
+		// type mismatch (a non-i32 value, or a non-number f32)
 		['type.vscene', '{"format":"vscene","version":1,"entities":[{"components":{"Sprite":{"r":true}}}]}', '-32602'],
-		// dünya kapasitesi (test: 64)
+		// world capacity (test: 64)
 		['many.vscene', '{"format":"vscene","version":1,"entities":[${many.join(',')}]}', '1006'],
 	]
 	for c in cases {
 		path := write_scene_file(c[0], c[1])
 		reply := load_reply(mut s, path)
-		assert error_code(reply).str() == c[2], 'kod ${c[0]}: ${error_code(reply)}'
-		assert s.engine.state_hash() == before, 'dünya değişti: ${c[0]}'
+		assert error_code(reply).str() == c[2], 'code ${c[0]}: ${error_code(reply)}'
+		assert s.engine.state_hash() == before, 'world changed: ${c[0]}'
 	}
 }
 
@@ -292,7 +292,7 @@ fn test_load_error_data_names_entity_component_field() {
 	assert pick(data, 'field').str() == 'prev_y'
 }
 
-// Sonlu olmayan sayı hatası (metin değeri) da varlık, bileşen ve alanı adlandırır: -32602 sözleşmesi.
+// A non-finite number error (text value) also names the entity, component and field: the -32602 contract.
 fn test_load_nonfinite_error_names_entity_component_field() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
@@ -372,7 +372,7 @@ fn test_component_set_rejects_nan_string_in_explicit_range() {
 	assert error_code(reply) == -32602
 }
 
-// Sahnede bildirilen aralık dışı değer (NaN) tipine uyduğu için yüklenir.
+// The out-of-range value (NaN) declared in the scene is loaded, because it matches the type.
 fn test_load_accepts_nan_in_explicit_range() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
@@ -407,7 +407,7 @@ fn test_load_nonfinite_default_range_roundtrip_byte_equal() {
 	assert scene_text(s.world(), s.registry()) == first
 }
 
-// Tam kapasitede sahne: ayrıştırma arenası dosya boyutuna göre ayrılır, istek arenası yetmez.
+// Scene at full capacity: the parse arena is sized from the file size, and the request arena is not enough.
 fn test_full_capacity_scene_roundtrip_byte_equal() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
@@ -434,20 +434,20 @@ fn test_full_capacity_scene_roundtrip_byte_equal() {
 	assert scene_text(s.world(), s.registry()) == first
 }
 
-// server_test.v'deki yardımcılar bu dosyada görünmez: aynı işi burada yapar.
+// The helpers from server_test.v are not visible in this file: it does the same work here.
 fn scene_call(mut s Server, line string) Val {
-	out := s.handle(line) or { panic('yanıt yok: ${line}') }
-	return parse(out) or { panic('yanıt JSON degil: ${out}') }
+	out := s.handle(line) or { panic('no response: ${line}') }
+	return parse(out) or { panic('response is not JSON: ${out}') }
 }
 
 fn scene_result(v Val) Val {
 	return pick(v, 'result')
 }
 
-// JSON NaN sayısı taşıyamaz: field_write'a doğrudan NaN sayısı verilir; protokol yazımında açık aralık guard'ı bunu yakalamalı.
+// JSON cannot carry a NaN number: NaN is passed directly to field_write; the explicit range guard in protocol writes must catch it.
 fn test_field_write_nan_number_rejected_in_explicit_range() {
 	s := new_scene_server()
-	schema := s.registry().component(ecs.sprite_id) or { panic('Sprite yok') }
+	schema := s.registry().component(ecs.sprite_id) or { panic('Sprite not found') }
 	mut code := 0
 	s.field_write('Sprite', schema, 'r', num(math.nan()), false) or {
 		if err is RpcError {
@@ -457,7 +457,7 @@ fn test_field_write_nan_number_rejected_in_explicit_range() {
 	assert code == code_invalid_params
 }
 
-// Sahnede bildirilen aralık dışı değer (inf) tipine uyduğu için yüklenir.
+// The out-of-range value (inf) declared in the scene is loaded, because it matches the type.
 fn test_load_accepts_inf_in_explicit_range() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
@@ -473,7 +473,7 @@ fn test_load_accepts_inf_in_explicit_range() {
 	assert scene_text(s.world(), s.registry()).contains('"r":"inf"')
 }
 
-// Başarılı scene.load sayacı artar; hatalı yükleme (yol yok) artırmaz.
+// A successful scene.load increments the counter; a failed load (no path) does not increment it.
 fn test_load_count_counts_successful_loads() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
@@ -489,11 +489,11 @@ fn test_load_count_counts_successful_loads() {
 	assert s.load_count() == 0
 	load_reply(mut s, path)
 	assert s.load_count() == 1
-	load_reply(mut s, path + '.yok')
-	assert s.load_count() == 1, 'hatalı yükleme sayılmaz'
+	load_reply(mut s, path + '.missing')
+	assert s.load_count() == 1, 'a failed load is not counted'
 }
 
-// Eski biçim (Sprite yalnız size,r,g,b): yeni alanlar eksik sayılır, sıfır olarak okunur.
+// Old format (Sprite with only size,r,g,b): the new fields count as missing and are read as zero.
 fn test_scene_load_without_new_fields() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
@@ -510,7 +510,7 @@ fn test_scene_load_without_new_fields() {
 	assert scene_text(s.world(), s.registry()).contains('"Sprite":{"size":1,"r":0.5,"g":0,"b":1,"h":0,"shape":0}')
 }
 
-// sim.reset ve scene.load yüklü betikleri korur (aynı sıra); betik yeni dünyayı etkilemeyi sürdürür.
+// sim.reset and scene.load keep the loaded scripts (same order); the script keeps affecting the new world.
 fn test_scripts_survive_reset_and_scene_load() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
@@ -540,7 +540,7 @@ fn test_scripts_survive_reset_and_scene_load() {
 		assert s.engine.scripts() == ['first', 'rule']
 		assert s.engine.runtime_errors(0).len == 0
 		scene_call(mut s, '{"jsonrpc":"2.0","id":5,"method":"sim.step","params":{"n":2}}')
-		bits := s.engine.world.get_field(ecs.make_entity(0, 0), ecs.sprite_id, 2) or { panic('alan yok') }
+		bits := s.engine.world.get_field(ecs.make_entity(0, 0), ecs.sprite_id, 2) or { panic('field not found') }
 		assert math.f32_from_bits(u32(bits)) == 0.5
 		lst := pick(pick(scene_call(mut s, '{"jsonrpc":"2.0","id":6,"method":"script.list"}'), 'result'), 'scripts')
 		assert lst.len() == 2
@@ -562,7 +562,7 @@ fn health_scene_server() Server {
 }
 
 fn scene_get(mut s Server, e int) string {
-	return s.handle('{"jsonrpc":"2.0","id":4,"method":"entity.get","params":{"entity":${e}}}') or { panic('yanıt yok') }
+	return s.handle('{"jsonrpc":"2.0","id":4,"method":"entity.get","params":{"entity":${e}}}') or { panic('no response') }
 }
 
 fn test_save_non_f32_no_longer_asserts() {
@@ -599,7 +599,7 @@ fn test_v2_scene_defines_components_and_round_trips() {
 	assert scene_get(mut b, 0) == scene_get(mut a, 0)
 	assert scene_get(mut b, 1) == scene_get(mut a, 1)
 	assert scene_text(b.world(), b.registry()) == scene_text(a.world(), a.registry())
-	// Aynı dosya yeniden yüklenir: şema zaten aynı düzende.
+	// The same file is reloaded: the schema is already in the same layout.
 	assert error_code(load_reply(mut b, path_a)) == -1
 	assert b.registry().count() == 7
 }
@@ -621,17 +621,17 @@ fn test_v2_conflict_keeps_world() {
 	}
 	scene_call(mut b, '{"jsonrpc":"2.0","id":1,"method":"component.define","params":{"name":"Health","fields":[{"name":"hp","type":"f32"}]}}')
 	scene_call(mut b, '{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Health":{"hp":3}}}}')
-	before := b.handle('{"jsonrpc":"2.0","id":5,"method":"schema.components"}') or { panic('yanıt yok') }
+	before := b.handle('{"jsonrpc":"2.0","id":5,"method":"schema.components"}') or { panic('no response') }
 	hash := b.engine.state_hash()
 	reply := load_reply(mut b, path_a)
 	assert error_code(reply) == 1016
 	assert pick(pick(pick(reply, 'error'), 'data'), 'component').str() == 'Health'
 	assert b.world().alive_count() == 1
 	assert b.engine.state_hash() == hash
-	assert (b.handle('{"jsonrpc":"2.0","id":5,"method":"schema.components"}') or { panic('yanıt yok') }) == before
+	assert (b.handle('{"jsonrpc":"2.0","id":5,"method":"schema.components"}') or { panic('no response') }) == before
 }
 
-// Statik bileşen adı v2 şemasında (tam statik düzenle bile) 1016: component.define ile aynı kural.
+// A static component name in the v2 schema gives 1016, even with a fully static layout: the same rule as component.define.
 fn test_v2_static_component_name_conflicts() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
@@ -644,7 +644,7 @@ fn test_v2_static_component_name_conflicts() {
 	}
 	spawn_one(mut b)
 	hash := b.engine.state_hash()
-	tr := b.registry().component(ecs.transform_id) or { panic('Transform yok') }
+	tr := b.registry().component(ecs.transform_id) or { panic('Transform not found') }
 	mut fs := []string{}
 	for f in tr.fields {
 		mut o := '{"name":"${f.name}","type":"${f.typ.name()}"'
@@ -679,7 +679,8 @@ fn spawn_health(mut s Server, fields string) {
 	assert error_code(r) == -1
 }
 
-// Entity alanı dosyada varlık sırasıdır: delikli ve slotu yeniden kullanılmış dünya doğru başvuruyla yüklenir.
+// In the file an entity field holds the target's position in file order: a world with holes and a reused slot loads
+// with the correct references.
 fn test_v2_entity_refs_are_file_ordinals() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
@@ -696,7 +697,7 @@ fn test_v2_entity_refs_are_file_ordinals() {
 	spawn_health(mut a, '"hp":3,"target":0')
 	scene_call(mut a, '{"jsonrpc":"2.0","id":3,"method":"entity.despawn","params":{"entity":0}}')
 	spawn_health(mut a, '"hp":4')
-	// Dosya sırası: slot 0'a yeniden verilen varlık, 1, 2. Ölü hedef (0, nesil 0) null olur.
+	// File order: the entity that reuses slot 0, then 1 and 2. A dead target (0, generation 0) becomes null.
 	text := scene_text(a.world(), a.registry())
 	assert text.contains('"hp":2,"armor":0,"alive":false,"target":2}')
 	assert text.contains('"hp":3,"armor":0,"alive":false,"target":null}')
@@ -708,10 +709,10 @@ fn test_v2_entity_refs_are_file_ordinals() {
 	assert error_code(load_reply(mut b, path)) == -1
 	e1 := ecs.make_entity(1, 0)
 	e2 := ecs.make_entity(2, 0)
-	assert (b.world().get_field(e1, 6, 3) or { panic('alan yok') }) == u64(e2)
-	assert (b.world().get_field(e2, 6, 3) or { panic('alan yok') }) == u64(ecs.null_entity)
+	assert (b.world().get_field(e1, 6, 3) or { panic('field not found') }) == u64(e2)
+	assert (b.world().get_field(e2, 6, 3) or { panic('field not found') }) == u64(ecs.null_entity)
 	assert scene_text(b.world(), b.registry()) == text
-	// Aralık dışı sıra -32602, dünya değişmez.
+	// An out-of-range position gives -32602; the world does not change.
 	hash := b.engine.state_hash()
 	bad := write_scene_file('refs_bad.vscene', text.replace('"target":2}', '"target":9}'))
 	assert error_code(load_reply(mut b, bad)) == -32602
@@ -741,7 +742,7 @@ fn test_v2_component_cap_is_1015() {
 	assert b.registry().count() == 6
 }
 
-// Betik depoları script_component_bytes'a sığmazsa 1015 ve eski dünya kalır (internal_error değil).
+// If the script stores do not fit in script_component_bytes, the result is 1015 and the old world stays (not internal_error).
 fn test_v2_script_budget_is_1015() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
@@ -816,7 +817,7 @@ fn test_v1_loader_still_works() {
 	assert s.world().alive_count() == 1
 }
 
-// Sahne kipinde bildirilen min/max bir düzenleme kısıtıdır: betik aralık dışı yazabilir, kaydedilen sahne yeniden yüklenir.
+// A min/max declared in scene mode is an editing constraint: a script may write out of range, and the saved scene still loads.
 fn test_scene_accepts_out_of_range_script_values() {
 	dir := scene_load_dir()
 	os.rmdir_all(dir) or {}
@@ -835,21 +836,21 @@ fn test_scene_accepts_out_of_range_script_values() {
 		_ = i
 	}
 	scene_call(mut s, '{"jsonrpc":"2.0","id":3,"method":"sim.step","params":{"n":2}}')
-	vit := s.registry().find('Vit') or { panic('Vit yok') }
-	// Entity 1: sonsuz, entity 2: NaN; entity 0: betikle -4; i32 aralık dışı: 99.
+	vit := s.registry().find('Vit') or { panic('Vit not found') }
+	// Entity 1: infinite, entity 2: NaN; entity 0: -4 by the script; i32 out of range: 99.
 	assert s.engine.world.set_field(ecs.make_entity(1, 0), vit, 0, u64(math.f32_bits(f32(math.inf(1))))) == .ok
 	assert s.engine.world.set_field(ecs.make_entity(2, 0), vit, 0, u64(math.f32_bits(f32(math.nan())))) == .ok
 	assert s.engine.world.set_field(ecs.make_entity(0, 0), vit, 1, u64(u32(i32(99)))) == .ok
-	hp0 := s.engine.world.get_field(ecs.make_entity(0, 0), vit, 0) or { panic('alan yok') }
+	hp0 := s.engine.world.get_field(ecs.make_entity(0, 0), vit, 0) or { panic('field not found') }
 	assert math.f32_from_bits(u32(hp0)) == -4
 	text := scene_text(s.world(), s.registry())
 	path := write_scene_file('oor.vscene', text)
 	assert error_code(load_reply(mut s, path)) == -1
 	assert scene_text(s.world(), s.registry()) == text
-	hp1 := s.engine.world.get_field(ecs.make_entity(1, 0), vit, 0) or { panic('alan yok') }
+	hp1 := s.engine.world.get_field(ecs.make_entity(1, 0), vit, 0) or { panic('field not found') }
 	assert math.is_inf(f64(math.f32_from_bits(u32(hp1))), 1)
-	n0 := s.engine.world.get_field(ecs.make_entity(0, 0), vit, 1) or { panic('alan yok') }
+	n0 := s.engine.world.get_field(ecs.make_entity(0, 0), vit, 1) or { panic('field not found') }
 	assert i32(u32(n0)) == 99
-	// Protokol yazımı aralığı sürdürür.
+	// Protocol writes still enforce the range.
 	assert error_code(scene_call(mut s, '{"jsonrpc":"2.0","id":9,"method":"component.set","params":{"entity":0,"component":"Vit","field":"hp","value":101}}')) == -32602
 }

@@ -4,16 +4,16 @@ import os
 import protocol
 import sim
 
-const usage_text = 'kullanim: vcore headless [--capacity N] [--root DIR]
+const usage_text = 'usage: vcore headless [--capacity N] [--root DIR]
        vcore run [--capacity N] [--width W] [--height H] [--hidden] [--paused] [--root DIR]
        vcore gallery [--page editor|widgets] [--width W] [--height H] [--scale S] [--hidden] [--frames N]
                      [--screenshot PATH] [--open-menu] [--hover-tooltip]
        vcore editor [scene] [--width W] [--height H] [--scale S] [--hidden] [--frames N] [--screenshot PATH] [--screenshot-after-eof] [--root DIR]
-       (--root DIR: verilirse scene.load, scene.save, script.load {path}, record.stop, replay.run ve capture.screenshot yalnız DIR içinde çalışır, aksi 1014 path_outside_root; verilmezse yol kısıtı yoktur;
-        editörde dosya çubuğunun Aç/Kaydet işlemleri ve başlangıç sahnesi de bu kurala uyar; --screenshot bayrağı uymaz; sembolik bağlar ve birleşim noktaları çözülmez)
-       (--scale S: pencere W*S x H*S fiziksel piksel, DPI-farkında değil; yakalama her makinede aynı)'
+       (--root DIR: if given, scene.load, scene.save, script.load {path}, record.stop, replay.run and capture.screenshot work only inside DIR, otherwise 1014 path_outside_root; if not given, there is no path restriction;
+        the Open/Save actions of the editor file bar and the starting scene also follow this rule; the --screenshot flag does not; symbolic links and junction points are not resolved)
+       (--scale S: window W*S x H*S physical pixels, not DPI-aware; the capture is the same on every machine)'
 
-// Girdi: vcore headless | vcore run. headless stdin'den satır okur, her yanıtı tek satır yazar.
+// Usage: vcore headless | vcore run. headless reads lines from stdin and writes each response as a single line.
 @[console]
 fn main() {
 	args := os.args[1..]
@@ -63,7 +63,7 @@ fn run_headless(args []string) {
 		exit(2)
 	}
 	for {
-		// get_raw_line satırı '\n' ile döner; boş satır ('\n') EOF değildir.
+		// get_raw_line returns the line with '\n'; an empty line ('\n') is not EOF.
 		line := os.get_raw_line()
 		if line.len == 0 {
 			break
@@ -72,7 +72,7 @@ fn run_headless(args []string) {
 			println(resp)
 			flush_stdout()
 		}
-		// Yanıt satıra referans tutmaz (ayrıştırma kopyalar); satır her istekte serbest bırakılır.
+		// The response holds no reference to the line (parsing copies it); the line is freed on every request.
 		unsafe { line.free() }
 	}
 }

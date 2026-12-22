@@ -38,7 +38,7 @@ fn test_turkish_glyphs_present() {
 	}
 }
 
-// Font eksik glif verirse (glif kimliği 0) atlas '?' çizer, .notdef değil.
+// If the font gives a missing glyph (glyph id 0), the atlas draws '?', not .notdef.
 fn test_face_missing_glyph_maps_to_fallback() {
 	a := must_atlas(1.0)
 	q := a.glyph(.mono, u32(0x3F))
@@ -75,8 +75,8 @@ fn test_missing_glyph_falls_back() {
 
 fn test_measure_monotonic() {
 	a := must_atlas(1.0)
-	assert a.measure('Kaydet', .body) > a.measure('Kay', .body)
-	assert a.measure('Kay', .body) > 0
+	assert a.measure('Save', .body) > a.measure('Sav', .body)
+	assert a.measure('S', .body) > 0
 	assert a.measure('', .body) == 0
 }
 
@@ -109,7 +109,7 @@ fn test_utf8_next_invalid_byte() {
 	assert next == 1
 }
 
-// Kerning tablosu build'de kurulmaz; ilk kern çağrısında kurulur ve sonra önbellekten döner.
+// The kerning table is not built in build(); it is built on the first kern call and served from the cache after that.
 fn test_kern_lazy_first_use() {
 	a := must_atlas(1.0)
 	assert !a.kc.ready[int(FontFace.sans)]
@@ -118,7 +118,7 @@ fn test_kern_lazy_first_use() {
 	assert !a.kc.ready[int(FontFace.mono)]
 }
 
-// Sıfır Atlas{} (önbelleksiz, charset boş) kern ve measure çağrısında panik etmez; genişlik 0.
+// A zero Atlas{} (no cache, empty charset) does not panic on kern and measure calls; width is 0.
 fn test_zero_atlas_no_panic() {
 	z := Atlas{}
 	assert z.kern(.body, u32(0x54), 0x6F) == 0

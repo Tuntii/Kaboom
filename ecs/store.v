@@ -2,12 +2,12 @@ module ecs
 
 import memory
 
-// Tek bir bileşen tipinin deposu: sparse-set + alan başına bir SoA kolonu.
-// Anahtar entity index'idir; canlılık kontrolü World'de yapılır.
-// Tüm diziler parent arenadan 64 hizalı alınır.
+// Store for a single component type: sparse set + one SoA column per field.
+// The key is the entity index; the liveness check is done in World.
+// All arrays are taken 64-aligned from the parent arena.
 pub struct ComponentStore {
 mut:
-	// shortcut: düz sparse dizi (kapasite × 4 B); M6'da betik bileşenleri çoğalınca sayfalı yapıya geç
+	// shortcut: plain sparse array (capacity × 4 B), switch to a paged layout in M6 when script components grow
 	sparse   &u32
 	dense    &u32
 	columns  [max_fields]&u8
@@ -17,13 +17,14 @@ mut:
 	count    u32
 }
 
-// Alanlar tek tek sıfırdan yüklenir; tasmada ya da max_fields / null_index sınırında none ve parent geri sarılır.
+// Fields are laid out one by one from zero; on overflow or at the max_fields / null_index bound it returns none and
+// the parent is rolled back.
 pub fn ComponentStore.new(mut parent memory.LinearArena, fields []FieldType, capacity u32) ?ComponentStore {
 	if fields.len > max_fields || capacity >= null_index {
 		return none
 	}
 	m := parent.mark()
-	// Boyutlar u64'te hesaplanir: V int 32 bit, capacity * size tasabilir.
+	// Sizes are computed in u64: V int is 32 bit, capacity * size can overflow.
 	sparse_mem := parent.alloc_aligned(u64(capacity) * 4, 64) or {
 		parent.rewind(m)
 		return none
@@ -54,7 +55,8 @@ pub fn ComponentStore.new(mut parent memory.LinearArena, fields []FieldType, cap
 	return s
 }
 
-// Yeni satır açar, tüm alanlarını 0'lar ve satır no döner. Zaten varsa ya da index >= capacity ise none.
+// Opens a new row, zeroes all its fields and returns the row number. Returns none if the index
+// already has a row or index >= capacity.
 pub fn (mut s ComponentStore) insert(index u32) ?u32 {
 	if index >= s.capacity || s.has(index) {
 		return none
@@ -73,7 +75,7 @@ pub fn (mut s ComponentStore) insert(index u32) ?u32 {
 		}
 	}
 	s.count++
-	// 8 baytlık alan entity'dir; varsayılanı 0 (index 0) değil null_entity olmalı.
+	// The 8-byte field is the entity; its default must be null_entity, not 0 (index 0).
 	for f in 0 .. s.field_n {
 		if s.sizes[f] == 8 {
 			s.set_raw(row, f, u64(null_entity))
@@ -82,7 +84,8 @@ pub fn (mut s ComponentStore) insert(index u32) ?u32 {
 	return row
 }
 
-// Swap-and-pop: son satırın tüm kolonları silinen satıra taşınır, taşınan entity'nin sparse kaydı güncellenir.
+// Swap-and-pop: all columns of the last row move to the deleted row, and the sparse entry of the moved entity is
+// updated.
 pub fn (mut s ComponentStore) remove(index u32) bool {
 	if !s.has(index) {
 		return false
@@ -131,7 +134,7 @@ pub fn (s &ComponentStore) len() u32 {
 	return s.count
 }
 
-// row >= len ise null_index döner.
+// Returns null_index if row >= len.
 pub fn (s &ComponentStore) index_at(row u32) u32 {
 	if row >= s.count {
 		return null_index
@@ -143,7 +146,7 @@ pub fn (s &ComponentStore) field_count() u16 {
 	return s.field_n
 }
 
-// field aralık dışıysa 0 döner.
+// Returns 0 if the field is out of range.
 pub fn (s &ComponentStore) field_size(field u16) u32 {
 	if field >= s.field_n {
 		return 0
@@ -151,7 +154,7 @@ pub fn (s &ComponentStore) field_size(field u16) u32 {
 	return u32(s.sizes[field])
 }
 
-// Ham bitler, küçük-uçlu okunur ve u64'e sıfır genişletilir. Geçersiz alan ya da satırda 0.
+// Raw bits, read little-endian and zero-extended to u64. Returns 0 for an invalid field or row.
 pub fn (s &ComponentStore) get_raw(row u32, field u16) u64 {
 	if field >= s.field_n || row >= s.count {
 		return 0
@@ -164,7 +167,7 @@ pub fn (s &ComponentStore) get_raw(row u32, field u16) u64 {
 	return v
 }
 
-// Yalnızca alanın size baytını yazar (küçük-uçlu). Geçersiz alan ya da satırda hiçbir şey yapmaz.
+// Writes only the size bytes of the field (little-endian). Does nothing for an invalid field or row.
 pub fn (mut s ComponentStore) set_raw(row u32, field u16, bits u64) {
 	if field >= s.field_n || row >= s.count {
 		return
@@ -177,7 +180,7 @@ pub fn (mut s ComponentStore) set_raw(row u32, field u16, bits u64) {
 	}
 }
 
-// f32 kolonun başlangıç adresi; 64 hizalıdır. field >= field_count() ise nil döner; çağıran bunu denetlemelidir.
+// Start address of the f32 column; 64-aligned. Returns nil if field >= field_count(); the caller must check this.
 pub fn (s &ComponentStore) column_f32(field u16) &f32 {
 	if field >= s.field_n {
 		return unsafe { nil }
@@ -185,7 +188,7 @@ pub fn (s &ComponentStore) column_f32(field u16) &f32 {
 	return unsafe { &f32(s.columns[field]) }
 }
 
-// Satırdaki alanın bayt adresi. Çağıran row < capacity ve field < field_n garantisini verir.
+// Byte address of the field in the row. The caller guarantees row < capacity and field < field_n.
 fn (s &ComponentStore) cell(field u16, row u32) &u8 {
 	return unsafe { &u8(u64(s.columns[field]) + u64(row) * u64(s.sizes[field])) }
 }

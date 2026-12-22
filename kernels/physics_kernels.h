@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-// 1 ise CPU AVX2 destekler (önbellekli).
+// 1 if the CPU supports AVX2 (cached).
 int pk_has_avx2(void);
 
 void pk_integrate_velocity_scalar(float *vx, float *vy, const float *ax, const float *ay, const float *damp, uint32_t n, float dt);

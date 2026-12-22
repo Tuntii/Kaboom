@@ -4,13 +4,13 @@ import ecs
 import math
 import protocol
 
-// strtof: protocol/scene.v ile aynı C bağlaması (yuvarlama IEEE ile; metin → f32 bit-eşit kontrolü).
+// strtof: the same C binding as in protocol/scene.v (rounding is IEEE; text → f32 bit-equal check).
 fn C.strtof(s &char, endp voidptr) f32
 
-// İstek satırı kurucusu: sabit tampon, tahsis yok. Yanıt handle_from'un istek arenasında yaşar.
+// Request line builder: fixed buffer, no allocation. The response lives in handle_from's request arena.
 const req_cap = 1024
 
-// Editör isteğinin tek gönderim noktası (dünya yazımı buradan geçer): yanıt satırı ya da yanıtsızlık döner.
+// Single send point for editor requests (world writes pass through here): returns a response line or a no-response result.
 fn editor_reply(mut srv protocol.Server, line string) ?string {
 	if line == '' {
 		return none
@@ -18,25 +18,25 @@ fn editor_reply(mut srv protocol.Server, line string) ?string {
 	return srv.handle_from(line, .editor)
 }
 
-// Editör isteği; hata (kurulamadı, yanıt yok, hatalı yanıt) durum çubuğunda 4 sn flash olarak what etiketiyle görünür.
-// Başarıda yanıt döner; bildirimlere (note) dokunmaz.
+// Editor request; an error (could not be built, no response, bad response) appears as a 4 s flash in the status bar with the what label.
+// On success the response is returned; notes are not touched.
 fn editor_request(mut e Editor, mut srv protocol.Server, line string, what string) ?string {
 	if line == '' {
-		e.flash_error('${what} kurulamadı: ', 'değer ya da yol sınır dışı')
+		e.flash_error('${what} not sent: ', 'value out of range or path too long')
 		return none
 	}
 	resp := editor_reply(mut srv, line) or {
-		e.flash_error('${what}: ', 'yanıt yok')
+		e.flash_error('${what}: ', 'no response')
 		return none
 	}
 	if !protocol.response_ok(resp) {
-		e.flash_error('${what} başarısız: ', protocol.response_error_message(resp))
+		e.flash_error('${what} failed: ', protocol.response_error_message(resp))
 		return none
 	}
 	return resp
 }
 
-// f32 en büyük sonlu değeri: bunun ötesi (ve NaN, inf) JSON sayısı değildir, istek kurulmaz.
+// Largest finite f32 value: anything beyond it (and NaN, inf) is not a JSON number; the request is not built.
 const editor_f32_max = f64(3.4028234663852886e+38)
 
 pub struct ReqBuf {
@@ -46,10 +46,10 @@ mut:
 	count  int
 	failed bool
 	depth  int
-	saved  [8]int // iç nesnelerin dış düzey sayaçları (obj_begin/obj_end)
+	saved  [8]int // outer-level counters of the inner objects (obj_begin/obj_end)
 }
 
-// Yeni istek: {"jsonrpc":"2.0","id":1,"method":"<m>","params":{...}}. Sayılar ve id protokolün kabul ettiği biçimdedir.
+// New request: {"jsonrpc":"2.0","id":1,"method":"<m>","params":{...}}. Numbers and id are in the format the protocol accepts.
 pub fn (mut r ReqBuf) begin(method string) {
 	r.n = 0
 	r.count = 0
@@ -60,7 +60,7 @@ pub fn (mut r ReqBuf) begin(method string) {
 	r.put('","params":{')
 }
 
-// İç nesne: "key":{ ... }; obj_end dış düzeye döner. En fazla 8 düzey (saved); daha derin çağrı yoktur.
+// Inner object: "key":{ ... }; obj_end returns to the outer level. At most 8 levels (saved); deeper calls do not exist.
 pub fn (mut r ReqBuf) obj_begin(key string) {
 	r.sep()
 	r.put('"')
@@ -96,7 +96,7 @@ pub fn (mut r ReqBuf) param_bool(key string, v bool) {
 	r.put(if v { 'true' } else { 'false' })
 }
 
-// Varlık kimliği: 48 bitlik işaretsiz tamsayı (indeks ve nesil), ondalık.
+// Entity id: 48-bit unsigned integer (index and generation), in decimal.
 pub fn (mut r ReqBuf) param_entity(key string, e ecs.EntityID) {
 	r.sep()
 	r.put('"')
@@ -105,8 +105,8 @@ pub fn (mut r ReqBuf) param_entity(key string, e ecs.EntityID) {
 	r.put_uint(u64(e))
 }
 
-// f32 değeri, protocol.f32_text ile aynı metin: en kısa, bit-eşit geri okunan ondalık (1..9 basamak). Tahsissiz
-// (yığın tamponu, strtof). Sonlu olmayan değer istek kurmaz.
+// f32 value, the same text as protocol.f32_text: the shortest decimal that reads back bit-equal (1..9 digits). Without allocation
+// (stack buffer, strtof). A non-finite value does not build a request.
 pub fn (mut r ReqBuf) param_f32(key string, v f32) {
 	x := f64(v)
 	if x != x || x > editor_f32_max || x < -editor_f32_max {
@@ -117,7 +117,7 @@ pub fn (mut r ReqBuf) param_f32(key string, v f32) {
 	r.put('"')
 	r.put(key)
 	r.put('":')
-	// Tam sayılar sabit noktada (%g 100'ü 1e+02 yazar); -0 ayrı tutulur (protocol.f32_text ile aynı).
+	// Integers in fixed-point notation (%g writes 100 as 1e+02); -0 is kept separate (same as protocol.f32_text).
 	if x == math.floor(x) && math.abs(x) < 1e7 {
 		if math.f32_bits(v) == 0x80000000 {
 			r.put('-0')
@@ -149,7 +149,7 @@ pub fn (mut r ReqBuf) param_str(key string, val string) {
 	r.put('"')
 	r.put(key)
 	r.put('":"')
-	// Yol gibi metinler: \ ve " kaçışlanır, denetim baytları \u00XX olur.
+	// Text such as paths: \ and " are escaped, control bytes become \u00XX.
 	for ch in val {
 		match true {
 			ch == 0x22 || ch == 0x5C {
@@ -169,7 +169,7 @@ pub fn (mut r ReqBuf) param_str(key string, val string) {
 	r.put('"')
 }
 
-// Tamamlanmış satır: kapanış "}}" put_byte'ın ayırdığı iki baytta yazılır. Taşmışsa boş metin (handle_from yok sayar).
+// Completed line: the closing "}}" is written into the two bytes put_byte reserved. If it overflowed, empty text (handle_from ignores it).
 pub fn (mut r ReqBuf) end() string {
 	if r.failed {
 		return ''
@@ -215,7 +215,7 @@ fn (mut r ReqBuf) put_byte(b u8) {
 	if r.failed {
 		return
 	}
-	// Son iki bayt kapanış ("}}") için ayrılır.
+	// The last two bytes are reserved for the closing ("}}").
 	if r.n + 2 >= req_cap {
 		r.failed = true
 		return

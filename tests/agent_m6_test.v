@@ -4,8 +4,8 @@ import protocol
 import sim
 import x.json2
 
-// M6a ajan senaryosu (yalnız çekirdek bileşenler): yazım hatalı betik yapılandırılmış hatalar verir, düzeltilmişi
-// Sprite.g'yi Body.vx'ten yazar, sonsuz döngülü handler yakıt hatası verir ve dünya hash'ini değiştirmez.
+// M6a agent scenario (core components only): a script with a typo gives structured errors; the fixed one
+// writes Sprite.g from Body.vx; an infinite-loop handler gives an instruction budget error and leaves the world hash unchanged.
 
 const typo_script = '@event on_tick(e) with Body, Sprit {\n    e.Sprite.g = e.Body.vxx / 10\n}\n'
 const fixed_script = '@event on_tick(e) with Body, Sprite {\n    e.Sprite.g = e.Body.vx / 10\n}\n'
@@ -13,12 +13,12 @@ const spin_script = '@event on_tick(e) with Body {\n    for true {\n    }\n}\n'
 
 fn rpc(mut s protocol.Server, id int, method string, params string) map[string]json2.Any {
 	line := '{"jsonrpc":"2.0","id":${id},"method":"${method}","params":${params}}'
-	out := s.handle(line) or { panic('yanit yok: ${line}') }
-	return json2.decode[json2.Any](out) or { panic('yanit JSON degil: ${out}') }.as_map()
+	out := s.handle(line) or { panic('no response: ${line}') }
+	return json2.decode[json2.Any](out) or { panic('response is not JSON: ${out}') }.as_map()
 }
 
 fn result(m map[string]json2.Any) map[string]json2.Any {
-	return (m['result'] or { panic('result yok: ${m}') }).as_map()
+	return (m['result'] or { panic('no result: ${m}') }).as_map()
 }
 
 fn js(src string) string {
@@ -44,13 +44,13 @@ fn new_world() protocol.Server {
 }
 
 fn world_hash(mut s protocol.Server) string {
-	return (result(rpc(mut s, 200, 'sim.state_hash', '{}'))['hash'] or { panic('hash yok') }).str()
+	return (result(rpc(mut s, 200, 'sim.state_hash', '{}'))['hash'] or { panic('no hash') }).str()
 }
 
 fn sprite_g(mut s protocol.Server, e int) f64 {
 	r := result(rpc(mut s, 300, 'entity.get', '{"entity":${e}}'))
-	comps := (r['components'] or { panic('components yok') }).as_map()
-	return ((comps['Sprite'] or { panic('Sprite yok') }).as_map()['g'] or { panic('g yok') }).f64()
+	comps := (r['components'] or { panic('no components') }).as_map()
+	return ((comps['Sprite'] or { panic('no Sprite') }).as_map()['g'] or { panic('no g') }).f64()
 }
 
 fn test_agent_m6_typos_fix_and_fuel() {
@@ -66,7 +66,7 @@ fn test_agent_m6_typos_fix_and_fuel() {
 		assert (m['col'] or { panic('') }).int() >= 1
 		assert (m['code'] or { panic('') }).str().starts_with('E_')
 	}
-	// Sprit: 1. satır 30. sütun (with listesi); vxx: 2. satır 25. sütun.
+	// Sprit: line 1, column 30 (with list); vxx: line 2, column 25.
 	e0 := errs[0].as_map()
 	e1 := errs[1].as_map()
 	assert (e0['line'] or { panic('') }).int() == 1 && (e0['col'] or { panic('') }).int() == 30
@@ -90,7 +90,7 @@ fn test_agent_m6_typos_fix_and_fuel() {
 	h_clean5 := world_hash(mut s)
 	s.close()
 
-	// Aynı koşu, bir de sonsuz döngülü handler ile: yakıt hatası, dünya aynı.
+	// The same run, plus an infinite-loop handler: instruction budget error, world unchanged.
 	mut s2 := new_world()
 	assert (load(mut s2, 'rule', fixed_script)['ok'] or { panic('') }).bool()
 	rpc(mut s2, 1, 'sim.step', '{"n":2}')

@@ -5,11 +5,11 @@ import winfile
 import memory
 import sim
 
-// Yanıtlar istek arenasında üretilir ve test tarafından serbest bırakılmaz. İstek satırları sabit
-// literaldir, böylece döngünün kendisi V heap'inde iz bırakmaz; ölçülen artış protokolün kendisine aittir.
+// Responses are produced in the request arena and are not freed by the test. The request lines are fixed literals, so the
+// loop itself leaves no trace on the V heap; the measured growth belongs to the protocol itself.
 fn test_requests_do_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
@@ -19,33 +19,33 @@ fn test_requests_do_not_grow_live_heap() {
 		s.close()
 	}
 	spawn_line := '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5},"Body":{"vx":2}}}}'
-	_ = s.handle(spawn_line) or { panic('yanıt yok') }
+	_ = s.handle(spawn_line) or { panic('no response') }
 	get_line := '{"jsonrpc":"2.0","id":2,"method":"entity.get","params":{"entity":0}}'
 	set_line := '{"jsonrpc":"2.0","id":3,"method":"component.set","params":{"entity":0,"component":"Transform","field":"x","value":1}}'
 	step_line := '{"jsonrpc":"2.0","id":4,"method":"sim.step","params":{"n":1}}'
 	schema_line := '{"jsonrpc":"2.0","id":5,"method":"schema.components"}'
-	// Isınma: ilk isteklerin bir kerelik tahsisleri (sayaç kayıtları vb.) ölçümden önce yapılır.
+	// Warm-up: the one-time allocations of the first requests (counter records, etc.) happen before measuring.
 	for _ in 0 .. 10 {
-		_ = s.handle(get_line) or { panic('yanıt yok') }
-		_ = s.handle(set_line) or { panic('yanıt yok') }
-		_ = s.handle(step_line) or { panic('yanıt yok') }
-		_ = s.handle(schema_line) or { panic('yanıt yok') }
+		_ = s.handle(get_line) or { panic('no response') }
+		_ = s.handle(set_line) or { panic('no response') }
+		_ = s.handle(step_line) or { panic('no response') }
+		_ = s.handle(schema_line) or { panic('no response') }
 	}
 	before := memory.heap_live_count()
 	for _ in 0 .. 1000 {
-		_ = s.handle(get_line) or { panic('yanıt yok') }
-		_ = s.handle(set_line) or { panic('yanıt yok') }
-		_ = s.handle(step_line) or { panic('yanıt yok') }
-		_ = s.handle(schema_line) or { panic('yanıt yok') }
+		_ = s.handle(get_line) or { panic('no response') }
+		_ = s.handle(set_line) or { panic('no response') }
+		_ = s.handle(step_line) or { panic('no response') }
+		_ = s.handle(schema_line) or { panic('no response') }
 	}
 	growth := memory.heap_live_count() - before
-	assert growth <= 16, 'canli tahsis artisi: ${growth}'
+	assert growth <= 16, 'live allocation growth: ${growth}'
 }
 
-// Geri alma, yineleme, kaydetme ve yükleme de istek başına V heap tahsisi bırakmamalı: M4c Ctrl+Z/Ctrl+S'i saatlerce çağıracak.
+// Undo, redo, save and load must also leave no V heap allocation per request: M4c will call Ctrl+Z/Ctrl+S for hours.
 fn test_history_and_scene_do_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
@@ -54,55 +54,55 @@ fn test_history_and_scene_do_not_grow_live_heap() {
 	defer {
 		s.close()
 	}
-	// JSON metninde ters eğik çizgi kaçışı geçersizdir: yol ileri eğik çizgiyle yazılır (Windows).
+	// A backslash escape is invalid in JSON text, so the path is written with forward slashes (Windows).
 	path := os.join_path(os.temp_dir(), 'vcore_leak_scene_test.vscene').replace('\\', '/')
 	defer {
 		os.rm(path) or {}
 	}
-	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5},"Body":{"vx":2}}}}') or { panic('yanıt yok') }
+	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5},"Body":{"vx":2}}}}') or { panic('no response') }
 	set_line := '{"jsonrpc":"2.0","id":2,"method":"component.set","params":{"entity":0,"component":"Transform","field":"x","value":3}}'
 	undo_line := '{"jsonrpc":"2.0","id":3,"method":"history.undo"}'
 	redo_line := '{"jsonrpc":"2.0","id":4,"method":"history.redo"}'
 	save_line := '{"jsonrpc":"2.0","id":5,"method":"scene.save","params":{"path":"${path}"}}'
 	load_line := '{"jsonrpc":"2.0","id":6,"method":"scene.load","params":{"path":"${path}"}}'
-	// Kaydedilecek sahne dosyası: yükleme, dosyadaki varlıkları yeniden kurar.
-	first_save := s.handle(save_line) or { panic('yanıt yok') }
-	// Ölçüm başarılı yolu kapsamalı: hata yanıtı (ör. geçersiz JSON yolu) ölçümü yanlış kılar.
-	assert first_save.contains('"result"'), 'scene.save başarısız: ${first_save}'
-	// Isınma: ilk isteklerin bir kerelik tahsisleri ölçümden önce yapılır.
+	// Scene file to be saved: loading rebuilds the entities in the file.
+	first_save := s.handle(save_line) or { panic('no response') }
+	// The measurement must cover the success path: an error response (e.g. an invalid JSON path) would make it wrong.
+	assert first_save.contains('"result"'), 'scene.save failed: ${first_save}'
+	// Warm-up: the one-time allocations of the first requests happen before measuring.
 	for _ in 0 .. 10 {
-		_ = s.handle(set_line) or { panic('yanıt yok') }
-		_ = s.handle(undo_line) or { panic('yanıt yok') }
-		_ = s.handle(redo_line) or { panic('yanıt yok') }
-		_ = s.handle(save_line) or { panic('yanıt yok') }
-		_ = s.handle(load_line) or { panic('yanıt yok') }
+		_ = s.handle(set_line) or { panic('no response') }
+		_ = s.handle(undo_line) or { panic('no response') }
+		_ = s.handle(redo_line) or { panic('no response') }
+		_ = s.handle(save_line) or { panic('no response') }
+		_ = s.handle(load_line) or { panic('no response') }
 	}
 	before_hist := memory.heap_live_count()
 	for _ in 0 .. 1000 {
-		_ = s.handle(set_line) or { panic('yanıt yok') }
-		_ = s.handle(undo_line) or { panic('yanıt yok') }
-		_ = s.handle(redo_line) or { panic('yanıt yok') }
+		_ = s.handle(set_line) or { panic('no response') }
+		_ = s.handle(undo_line) or { panic('no response') }
+		_ = s.handle(redo_line) or { panic('no response') }
 	}
 	growth_hist := memory.heap_live_count() - before_hist
-	assert growth_hist <= 16, 'undo/redo canli tahsis artisi: ${growth_hist}'
+	assert growth_hist <= 16, 'undo/redo live allocation growth: ${growth_hist}'
 	before_save := memory.heap_live_count()
 	for _ in 0 .. 1000 {
-		_ = s.handle(save_line) or { panic('yanıt yok') }
+		_ = s.handle(save_line) or { panic('no response') }
 	}
 	growth_save := memory.heap_live_count() - before_save
-	assert growth_save <= 16, 'scene.save canli tahsis artisi: ${growth_save}'
+	assert growth_save <= 16, 'scene.save live allocation growth: ${growth_save}'
 	before_load := memory.heap_live_count()
 	for _ in 0 .. 1000 {
-		_ = s.handle(load_line) or { panic('yanıt yok') }
+		_ = s.handle(load_line) or { panic('no response') }
 	}
 	growth_load := memory.heap_live_count() - before_load
-	assert growth_load <= 16, 'scene.load canli tahsis artisi: ${growth_load}'
+	assert growth_load <= 16, 'scene.load live allocation growth: ${growth_load}'
 }
 
-// Transform+Body spawn'ının geri al/yinele döngüsü: her adım bir blok dizisi kopyalar, bu dizilerin sızmaması gerekir.
+// The undo/redo loop for a Transform+Body spawn: each step copies a block array, and those arrays must not leak.
 fn test_spawn_undo_redo_cycles_do_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
@@ -111,26 +111,26 @@ fn test_spawn_undo_redo_cycles_do_not_grow_live_heap() {
 	defer {
 		s.close()
 	}
-	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5},"Body":{"vx":2}}}}') or { panic('yanit yok') }
+	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5},"Body":{"vx":2}}}}') or { panic('no response') }
 	undo_line := '{"jsonrpc":"2.0","id":3,"method":"history.undo"}'
 	redo_line := '{"jsonrpc":"2.0","id":4,"method":"history.redo"}'
 	for _ in 0 .. 10 {
-		_ = s.handle(undo_line) or { panic('yanit yok') }
-		_ = s.handle(redo_line) or { panic('yanit yok') }
+		_ = s.handle(undo_line) or { panic('no response') }
+		_ = s.handle(redo_line) or { panic('no response') }
 	}
 	before := memory.heap_live_count()
 	for _ in 0 .. 1000 {
-		_ = s.handle(undo_line) or { panic('yanit yok') }
-		_ = s.handle(redo_line) or { panic('yanit yok') }
+		_ = s.handle(undo_line) or { panic('no response') }
+		_ = s.handle(redo_line) or { panic('no response') }
 	}
 	growth := memory.heap_live_count() - before
-	assert growth <= 16, 'spawn geri al/yinele canli tahsis artisi: ${growth}'
+	assert growth <= 16, 'spawn undo/redo live allocation growth: ${growth}'
 }
 
-// Tek editör grubunda üç silme: geri alma üç blok ve üç eşleşme üretir; dizi kapasiteleri sızıntıyı önler.
+// Three deletions in one editor group: undo produces three blocks and three matches; array capacities prevent the leak.
 fn test_editor_group_undo_redo_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
@@ -140,32 +140,32 @@ fn test_editor_group_undo_redo_does_not_grow_live_heap() {
 		s.close()
 	}
 	for i in 0 .. 3 {
-		_ = s.handle('{"jsonrpc":"2.0","id":${i + 1},"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5},"Body":{"vx":2}}}}') or { panic('yanit yok') }
+		_ = s.handle('{"jsonrpc":"2.0","id":${i + 1},"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5},"Body":{"vx":2}}}}') or { panic('no response') }
 	}
 	s.history_begin_group()
 	for i in 0 .. 3 {
-		_ = s.handle_from('{"jsonrpc":"2.0","id":${i + 10},"method":"entity.despawn","params":{"entity":${i}}}', .editor) or { panic('yanit yok') }
+		_ = s.handle_from('{"jsonrpc":"2.0","id":${i + 10},"method":"entity.despawn","params":{"entity":${i}}}', .editor) or { panic('no response') }
 	}
 	s.history_end_group()
 	undo_line := '{"jsonrpc":"2.0","id":3,"method":"history.undo"}'
 	redo_line := '{"jsonrpc":"2.0","id":4,"method":"history.redo"}'
 	for _ in 0 .. 10 {
-		_ = s.handle(undo_line) or { panic('yanit yok') }
-		_ = s.handle(redo_line) or { panic('yanit yok') }
+		_ = s.handle(undo_line) or { panic('no response') }
+		_ = s.handle(redo_line) or { panic('no response') }
 	}
 	before := memory.heap_live_count()
 	for _ in 0 .. 1000 {
-		_ = s.handle(undo_line) or { panic('yanit yok') }
-		_ = s.handle(redo_line) or { panic('yanit yok') }
+		_ = s.handle(undo_line) or { panic('no response') }
+		_ = s.handle(redo_line) or { panic('no response') }
 	}
 	growth := memory.heap_live_count() - before
-	assert growth <= 16, 'editor grubu geri al/yinele canli tahsis artisi: ${growth}'
+	assert growth <= 16, 'editor group undo/redo live allocation growth: ${growth}'
 }
 
-// v2 .vscene (betik bileşeni şeması) tekrar tekrar yüklenince canlı tahsis büyümemeli: geçici kayıt her yüklemede bırakılır.
+// Reloading a v2 .vscene (script component schema) repeatedly must not grow live allocations: the temporary registry is released on every load.
 fn test_v2_scene_load_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
@@ -179,33 +179,33 @@ fn test_v2_scene_load_does_not_grow_live_heap() {
 		os.rm(path) or {}
 	}
 	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"component.define","params":{"name":"Health","fields":[{"name":"hp","type":"f32","min":0,"max":100,"unit":"hp"},{"name":"armor","type":"i32"},{"name":"alive","type":"bool"}]}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
 	_ = s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5},"Health":{"hp":3,"armor":-2,"alive":true}}}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
 	save_line := '{"jsonrpc":"2.0","id":5,"method":"scene.save","params":{"path":"${path}"}}'
 	load_line := '{"jsonrpc":"2.0","id":6,"method":"scene.load","params":{"path":"${path}"}}'
-	saved := s.handle(save_line) or { panic('yanıt yok') }
-	assert saved.contains('"result"'), 'scene.save başarısız: ${saved}'
+	saved := s.handle(save_line) or { panic('no response') }
+	assert saved.contains('"result"'), 'scene.save failed: ${saved}'
 	for _ in 0 .. 10 {
-		_ = s.handle(save_line) or { panic('yanıt yok') }
-		_ = s.handle(load_line) or { panic('yanıt yok') }
+		_ = s.handle(save_line) or { panic('no response') }
+		_ = s.handle(load_line) or { panic('no response') }
 	}
 	before := memory.heap_live_count()
 	for _ in 0 .. 1000 {
-		_ = s.handle(save_line) or { panic('yanıt yok') }
-		r := s.handle(load_line) or { panic('yanıt yok') }
+		_ = s.handle(save_line) or { panic('no response') }
+		r := s.handle(load_line) or { panic('no response') }
 		assert r.contains('"result"')
 	}
 	growth := memory.heap_live_count() - before
-	assert growth <= 16, 'v2 scene.save/load canli tahsis artisi: ${growth}'
+	assert growth <= 16, 'v2 scene.save/load live allocation growth: ${growth}'
 }
 
-// Yeni bileşen tanımlayıp varlık değerinde başarısız olan v2 dosyası: geçici kayıt ve V heap dizeleri her seferinde bırakılmalı.
+// A v2 file that defines a new component and fails on the entity value: the temporary registry and the V heap strings must be released every time.
 fn test_v2_failed_load_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
@@ -228,22 +228,22 @@ fn test_v2_failed_load_does_not_grow_live_heap() {
 	os.write_file(v1_path, '{"format":"vscene","version":1,"entities":[{"components":{"Transform":{"x":"a"}}}]}') or {
 		panic(err)
 	}
-	// Hata yolunun kendi tahsisleri (IError kutulama, ${} ipuçları) v1 hatasında da vardır: v2 şema yolu bunun üstüne ekleme yapmamalı.
+	// The error path's own allocations (IError boxing, ${} hints) also occur in the v1 error, so the v2 schema path must not add anything on top.
 	growth_v1 := failed_load_growth(mut s, v1_path)
 	growth_v2 := failed_load_growth(mut s, path)
 	assert s.registry().count() == 6
-	assert growth_v2 <= growth_v1 + 16, 'basarisiz v2 scene.load canli tahsis artisi: ${growth_v2} (v1 hatasi: ${growth_v1})'
+	assert growth_v2 <= growth_v1 + 16, 'failed v2 scene.load live allocation growth: ${growth_v2} (v1 error: ${growth_v1})'
 }
 
 fn failed_load_growth(mut s Server, path string) i64 {
 	load_line := '{"jsonrpc":"2.0","id":6,"method":"scene.load","params":{"path":"${path}"}}'
 	for _ in 0 .. 10 {
-		r := s.handle(load_line) or { panic('yanıt yok') }
+		r := s.handle(load_line) or { panic('no response') }
 		assert r.contains('"error"'), r
 	}
 	before := memory.heap_live_count()
 	for _ in 0 .. 1000 {
-		_ = s.handle(load_line) or { panic('yanıt yok') }
+		_ = s.handle(load_line) or { panic('no response') }
 	}
 	return i64(memory.heap_live_count()) - i64(before)
 }
@@ -252,18 +252,18 @@ const leak_rl_v1 = "@component Health { hp f32 @[min: 0, max: 100] }\n@event on_
 const leak_rl_v2 = "@component Health { hp f32 @[min: 0, max: 100]\n armor i32 @[unit: 'ar'] }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 1\n}\n"
 const leak_rl_bad = '@event on_tick(e) with Nope {\n}\n'
 
-// winfile ile yazar: os.write_file her çağrıda 2 tahsis sızdırır ve ölçümü bozar. Veri geçici dizi (bırakılır).
+// Written with winfile: os.write_file leaks 2 allocations on every call and would skew the measurement. The data is a temporary array (released).
 fn leak_write(path string, src string) {
 	data := src.bytes()
 	winfile.write_file(path, data) or { panic(err) }
 	unsafe { data.free() }
 }
 
-// script.reload: düzen göçü ile derleme hatası dönüşümlü 100 kez (bağımlı bir betikle); canlı tahsis sabit kalmalı (meta, eski dizeler, chunk'lar,
-// önerilen kayıt ve derleyici ara belleği dahil). Dosya yazımı winfile ile yapılır (os.write_file her çağrıda sızdırır).
+// script.reload: a layout migration and a compile error alternate 100 times (with a dependent script); live allocation must stay
+// constant (including meta, old strings, chunks, the proposed registry and the compiler's scratch memory). File writes are done with winfile (os.write_file leaks on every call).
 fn test_script_reload_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
@@ -278,32 +278,32 @@ fn test_script_reload_does_not_grow_live_heap() {
 	}
 	leak_write(path, leak_rl_v1)
 	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"hp","path":"${path}"}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
 	_ = s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Health":{"hp":3}}}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
-	// Bağımlı okuyucu: her düzen göçünde yeniden derlenip değiştirilir (bu yol da ölçülür).
+	// Dependent reader: it is recompiled and swapped in at every layout migration (this path is measured too).
 	_ = s.handle('{"jsonrpc":"2.0","id":4,"method":"script.load","params":{"name":"rd","source":"@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 0\n}\n"}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
 	reload_line := '{"jsonrpc":"2.0","id":3,"method":"script.reload","params":{"name":"hp"}}'
 	srcs := [leak_rl_v2, leak_rl_bad, leak_rl_v1, leak_rl_bad]
-	// Isınma: ilk döngülerin bir kerelik tahsisleri (dizi kapasiteleri vb.) ölçümden önce yapılır.
+	// Warm-up: the one-time allocations of the first loops (array capacities, etc.) happen before measuring.
 	for i in 0 .. 12 {
 		leak_write(path, srcs[i % 4])
-		r := s.handle(reload_line) or { panic('yanıt yok') }
+		r := s.handle(reload_line) or { panic('no response') }
 		assert r.contains('"result"'), r
 	}
 	before := memory.heap_live_count()
 	for i in 0 .. 100 {
 		leak_write(path, srcs[i % 4])
-		r := s.handle(reload_line) or { panic('yanıt yok') }
+		r := s.handle(reload_line) or { panic('no response') }
 		assert r.contains('"result"'), r
 	}
 	growth := memory.heap_live_count() - before
 	assert s.layout_generation() >= 50
-	assert growth <= 16, 'script.reload canli tahsis artisi: ${growth}'
+	assert growth <= 16, 'script.reload live allocation growth: ${growth}'
 }
 
 fn leak_watch_server(tag string) (Server, string) {
@@ -313,15 +313,15 @@ fn leak_watch_server(tag string) (Server, string) {
 	path := os.join_path(os.temp_dir(), 'vcore_leak_watch_${tag}_${os.getpid()}.vs').replace('\\', '/')
 	leak_write(path, leak_rl_v1)
 	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"hp","path":"${path}"}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
 	return s, path
 }
 
-// Değişmeyen dosya: 500 boşta yoklama canlı tahsisi büyütmemeli.
+// Unchanged file: 500 idle polls must not grow live allocations.
 fn test_poll_scripts_idle_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s, path := leak_watch_server('idle')
@@ -340,13 +340,13 @@ fn test_poll_scripts_idle_does_not_grow_live_heap() {
 		assert s.poll_scripts(now) == 0
 	}
 	growth := memory.heap_live_count() - before
-	assert growth <= 0, 'bosta yoklama canli tahsis artisi: ${growth}'
+	assert growth <= 0, 'idle poll live allocation growth: ${growth}'
 }
 
-// Her kaydedişte derleme hatası: 50 deneme (her biri bir yoklama gözlem, biri deneme) 16'dan fazla büyütmemeli.
+// A compile error on every save: 50 attempts (each takes one observing poll and one attempting poll) must not grow by more than 16.
 fn test_poll_scripts_compile_error_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s, path := leak_watch_server('err')
@@ -357,7 +357,7 @@ fn test_poll_scripts_compile_error_does_not_grow_live_heap() {
 	bad := [leak_rl_bad, leak_rl_bad + '\n']
 	mut now := i64(0)
 	mut tried := 0
-	// Ardışık yazımların boyutu farklıdır: damga her kaydedişte değişir.
+	// Consecutive writes differ in size: the stamp changes on every save.
 	mut before := i64(0)
 	for i in 0 .. 60 {
 		if i == 10 {
@@ -372,18 +372,18 @@ fn test_poll_scripts_compile_error_does_not_grow_live_heap() {
 	}
 	growth := memory.heap_live_count() - before
 	assert tried == 50
-	assert growth <= 16, 'hatali kaydetme yoklamasi canli tahsis artisi: ${growth}'
+	assert growth <= 16, 'erroneous save poll live allocation growth: ${growth}'
 }
 
 fn leak_growth_check(label string, before i64) {
 	growth := memory.heap_live_count() - before
-	assert growth <= 16, '${label} canli tahsis artisi: ${growth}'
+	assert growth <= 16, '${label} live allocation growth: ${growth}'
 }
 
-// Başarılı yoklama yüklemeleri (meta_path kopyası, kaynak, arena sıfırlama): 60 döngü.
+// Successful poll loads (meta_path copy, source, arena reset): 60 loops.
 fn test_poll_scripts_successful_reload_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s, path := leak_watch_server('ok')
@@ -407,13 +407,13 @@ fn test_poll_scripts_successful_reload_does_not_grow_live_heap() {
 		tried += s.poll_scripts(now)
 	}
 	assert tried == 60
-	leak_growth_check('basarili yoklama yuklemesi', before)
+	leak_growth_check('successful poll load', before)
 }
 
-// 1017 ile reddedilip her yoklamada yeniden denenen düzen değişikliği: 50 deneme.
+// A layout change rejected with 1017 and retried on every poll: 50 attempts.
 fn test_poll_scripts_busy_retry_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s, path := leak_watch_server('busy')
@@ -433,11 +433,11 @@ fn test_poll_scripts_busy_retry_does_not_grow_live_heap() {
 		now += 250_000_000
 		assert s.poll_scripts(now) == 1
 	}
-	leak_growth_check('1017 yeniden denemesi', before)
+	leak_growth_check('1017 retry', before)
 	s.history_end_group()
 }
 
-// Dosyayı okumaya karşı kilitler (paylaşım yok): stamp okunur, içerik okunamaz. Dönüş fclose edilecek tutamak.
+// Locks the file against reads (no sharing): the stamp can be read, the content cannot. The return value is a handle to fclose.
 #include <stdio.h>
 #include <share.h>
 
@@ -450,10 +450,10 @@ fn leak_lock_file(path string) voidptr {
 	return f
 }
 
-// Var olan ama okunamayan dosya (okumaya karşı kilitli): okuma hatası kutusu bırakılır ve yeniden deneme biter.
+// An existing but unreadable file (locked against reads): the read-error box is released and the retry ends.
 fn test_poll_scripts_unreadable_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s, path := leak_watch_server('unread')
@@ -474,13 +474,13 @@ fn test_poll_scripts_unreadable_does_not_grow_live_heap() {
 		now += 250_000_000
 		assert s.poll_scripts(now) == 0
 	}
-	leak_growth_check('okunamayan dosya yoklamasi', before)
+	leak_growth_check('unreadable file poll', before)
 }
 
-// Bağımlı betik düzen değişimini kaldıramaz: reddedilen yol (dep_errs, set_compile_errors) ile başarılı yol dönüşümlü.
+// A dependent script cannot survive the layout change: the rejected path (dep_errs, set_compile_errors) and the successful path alternate.
 fn test_script_reload_dependent_failure_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s, path := leak_watch_server('dep')
@@ -490,10 +490,10 @@ fn test_script_reload_dependent_failure_does_not_grow_live_heap() {
 	}
 	leak_write(path, leak_rl_v2)
 	reload_line := '{"jsonrpc":"2.0","id":3,"method":"script.reload","params":{"name":"hp"}}'
-	r0 := s.handle(reload_line) or { panic('yanıt yok') }
+	r0 := s.handle(reload_line) or { panic('no response') }
 	assert r0.contains('"ok":true'), r0
 	_ = s.handle('{"jsonrpc":"2.0","id":4,"method":"script.load","params":{"name":"ar","source":"@event on_tick(e) with Health {\n e.Health.armor = 1\n}\n"}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
 	srcs := [leak_rl_v1, leak_rl_v2]
 	mut before := i64(0)
@@ -502,18 +502,18 @@ fn test_script_reload_dependent_failure_does_not_grow_live_heap() {
 			before = memory.heap_live_count()
 		}
 		leak_write(path, srcs[i % 2])
-		r := s.handle(reload_line) or { panic('yanıt yok') }
+		r := s.handle(reload_line) or { panic('no response') }
 		assert r.contains('"result"'), r
-		// v1 armor'u kaldırır: bağımlı betik derlenemez, yeniden yükleme reddedilir; v2 kabul edilir.
+		// v1 removes the armor field: the dependent script cannot compile, so the reload is rejected; v2 is accepted.
 		assert r.contains('"ok":false') == (i % 2 == 0), r
 	}
-	leak_growth_check('bagimli betik reddi', before)
+	leak_growth_check('dependent script rejection', before)
 }
 
-// Çalışırken yoklama: her tick'te hata veren betik, 100 script.errors yoklaması canlı tahsisi büyütmez.
+// Polling while running: a script that errors on every tick, with 100 script.errors polls, must not grow live allocations.
 fn test_script_errors_polling_does_not_grow_live_heap() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap is not set; leak test did not run')
 		return
 	}
 	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
@@ -523,24 +523,24 @@ fn test_script_errors_polling_does_not_grow_live_heap() {
 		s.close()
 	}
 	_ = s.handle('{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"spin","source":"@event on_tick(e) with Body {\n for true {\n }\n}\n"}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
 	_ = s.handle('{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Body":{}}}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
 	step_line := '{"jsonrpc":"2.0","id":3,"method":"sim.step","params":{"n":1}}'
 	poll_line := '{"jsonrpc":"2.0","id":4,"method":"script.errors","params":{"since_tick":0}}'
 	for _ in 0 .. 20 {
-		_ = s.handle(step_line) or { panic('yanıt yok') }
-		r := s.handle(poll_line) or { panic('yanıt yok') }
+		_ = s.handle(step_line) or { panic('no response') }
+		r := s.handle(poll_line) or { panic('no response') }
 		assert r.contains('E_FUEL'), r
 	}
 	before := memory.heap_live_count()
 	for _ in 0 .. 100 {
-		_ = s.handle(step_line) or { panic('yanıt yok') }
-		r := s.handle(poll_line) or { panic('yanıt yok') }
+		_ = s.handle(step_line) or { panic('no response') }
+		r := s.handle(poll_line) or { panic('no response') }
 		assert r.contains('E_FUEL'), r
 	}
 	growth := memory.heap_live_count() - before
-	assert growth <= 16, 'script.errors yoklaması canlı tahsis artışı: ${growth}'
+	assert growth <= 16, 'script.errors poll live allocation growth: ${growth}'
 }

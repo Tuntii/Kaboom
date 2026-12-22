@@ -3,21 +3,23 @@ module cmd
 import ecs
 import memory
 
-// Geçmiş modu: normal işlem undo yığınını besler; undo/redo kendi ters işlemlerini karşı yığına yazar.
+// History mode: normal operation feeds the undo stack; undo/redo write their own inverse operations to the opposite
+// stack.
 pub enum HistoryMode {
 	normal
 	undoing
 	redoing
-	off // yakalama kapalı: iptal edilen grubun ters blokları geçmişe girmez
+	off // capture disabled: the inverse blocks of a cancelled group do not enter history
 }
 
-// Bir komutun ters bloğu. Halkada start mutlak komut sırasıdır; hazırlama alanında göreli ofsettir.
+// The inverse block of a command. In the ring, start is the absolute command index; in the staging area it is a
+// relative offset.
 struct HistoryBlock {
 	start u64
 	n     u32
 }
 
-// Tamamlanmış bir kullanıcı adımı: komut ve blok aralıkları (mutlak sıra, yarı açık).
+// A completed user step: command and block ranges (absolute index, half-open).
 struct HistoryGroup {
 	cstart u64
 	cend   u64
@@ -25,7 +27,7 @@ struct HistoryGroup {
 	bend   u64
 }
 
-// Tek yığın (undo ya da redo). Yalnızca tamamlanmış gruplar burada durur; açık grup History'nin hazırlama alanında.
+// A single stack (undo or redo). Only completed groups are stored here; the open group is in History's staging area.
 struct HistoryStack {
 mut:
 	cmds      &Command
@@ -55,7 +57,7 @@ fn HistoryStack.new(mut parent memory.LinearArena, cap u32, gcap u32) ?HistorySt
 	}
 }
 
-// Sayaçları sıfırlar; düşürme sayısı (tanılama) korunur.
+// Resets the counters; the drop count (for diagnostics) is kept.
 fn (mut s HistoryStack) reset() {
 	s.cmd_first = 0
 	s.cmd_next = 0
@@ -65,7 +67,7 @@ fn (mut s HistoryStack) reset() {
 	s.grp_next = 0
 }
 
-// En eski tamamlanmış grubu düşürür; kapasite baskısı ya da grup tablosu dolunca çağrılır.
+// Drops the oldest completed group; called on capacity pressure or when the group table is full.
 fn (mut s HistoryStack) evict_oldest() {
 	g := unsafe { s.groups[s.grp_first % s.gcap] }
 	s.cmd_first = g.cend
@@ -74,9 +76,9 @@ fn (mut s HistoryStack) evict_oldest() {
 	s.dropped++
 }
 
-// Tamamlanmış grubu yığına yerleştirir. Hazırlama alanındaki n komut ve nb blok tek bir bitişik
-// parça olarak yazılır: sarma gerekiyorsa boşluk atlanır, böylece dilim doğrudan halkaya bakar.
-// Sığmak için en eski gruplar düşer; grup tek başına kapasiteye sığar (çağıran garanti eder).
+// Stores a completed group on the stack. The n commands and nb blocks in the staging area are written as one contiguous
+// piece: if wrap is needed, the gap is skipped, so the slice points directly into the ring.
+// The oldest groups are dropped to make room; the group must fit the capacity by itself (the caller guarantees it).
 fn (mut s HistoryStack) push_group(src &Command, n u32, sblk &HistoryBlock, nb u32) {
 	if s.grp_next - s.grp_first == s.gcap {
 		s.evict_oldest()
@@ -87,7 +89,7 @@ fn (mut s HistoryStack) push_group(src &Command, n u32, sblk &HistoryBlock, nb u
 	}
 	for gs + u64(n) - s.cmd_first > s.cap || s.blk_next - s.blk_first + u64(nb) > s.cap {
 		if s.grp_first == s.grp_next {
-			// Tamamlanmış grup kalmadı: önceki boşluk veri değildir, yalnız bu grup sayılır.
+			// No completed group left: the previous gap is not data; only this group is counted.
 			s.cmd_first = gs
 			s.blk_first = s.blk_next
 			break
@@ -121,7 +123,7 @@ fn (mut s HistoryStack) push_group(src &Command, n u32, sblk &HistoryBlock, nb u
 	s.cmd_next = gs + u64(n)
 }
 
-// En yeni grubu yığından çıkarır; blokları ters sırada gezen görünüm döner.
+// Pops the newest group off the stack; returns a view that walks its blocks in reverse order.
 fn (mut s HistoryStack) pop() ?GroupView {
 	if s.grp_next == s.grp_first {
 		return none
@@ -155,7 +157,7 @@ fn (mut s HistoryStack) remap(old ecs.EntityID, new ecs.EntityID) {
 	}
 }
 
-// Bir grubun blokları. block(0) en son bloktur; her blok uygulama sırasındaki komutlardır.
+// The blocks of a group. block(0) is the last block; each block holds the commands in application order.
 pub struct GroupView {
 	cmds   &Command
 	blocks &HistoryBlock
@@ -168,7 +170,7 @@ pub fn (g &GroupView) block_count() int {
 	return int(g.bend - g.bstart)
 }
 
-// Dilim halka belleğine bakar; çağıran değiştirmeden ya da yeni yazımdan önce kopyalar.
+// The slice looks into the ring buffer; the caller copies it before modifying or writing new data.
 pub fn (g &GroupView) block(i int) []Command {
 	blk := unsafe { g.blocks[(g.bend - 1 - u64(i)) % g.cap] }
 	mut v := []Command{}
@@ -183,7 +185,7 @@ pub fn (g &GroupView) block(i int) []Command {
 	return v
 }
 
-// Açık bir grubun yakalanmış blokları: komutlar ve blok aralıkları, grup 0'dan başlar.
+// Captured blocks of an open group: commands and block ranges; the group starts at 0.
 struct Stage {
 mut:
 	cmds &Command
@@ -192,7 +194,7 @@ mut:
 	n    u32
 	b    u32
 	over bool
-	t    int // hedef yığın (0 undo, 1 redo); -1 açık grup yok
+	t    int // target stack (0 undo, 1 redo); -1 means no open group
 }
 
 fn Stage.new(mut parent memory.LinearArena, cap u32) ?Stage {
@@ -213,7 +215,8 @@ fn (mut s Stage) reset() {
 	s.t = -1
 }
 
-// Geçmiş çekirdeği: yakalanan ters komutlar. Hepsi kurulumda ayrılan belleği kullanır; tick yolu tahsis yapmaz.
+// History core: the captured inverse commands. All of them use memory allocated at setup; the tick path does not
+// allocate.
 pub struct History {
 mut:
 	mode        HistoryMode
@@ -225,32 +228,33 @@ mut:
 	scratch_cap u32
 	scratch_n   u32
 	stacks      [2]HistoryStack // 0 undo, 1 redo
-	// Açık grup yığınlara girmeden hazırlama alanlarında birikir: sığmayan grup hiçbir eski grubu düşürmez.
-	// stg[0] editör grubu ve düz (istek ya da otomatik) gruplar; stg[1] editör grubu açıkken gelen ajan isteği.
+	// Open groups pile up in the staging areas without entering the stacks: a group that does not fit drops no older
+	// group. stg[0] is the editor group and plain (request or automatic) groups; stg[1] is an agent request arriving while
+	// the editor group is open.
 	stg         [2]Stage
-	cur         int  // yakalamanın yazıldığı hazırlama alanı (0 ya da 1)
-	iso         bool // ajan isteği kendi grubunda (stg[1]) açık
-	// Yürütücünün ters bloğu: blok spawn ile başlıyorsa yalnız bu spawn'ın ters işlemi (despawn) yakalanır.
+	cur         int  // staging area the capture is written to (0 or 1)
+	iso         bool // agent request is open in its own group (stg[1])
+	// The executor's inverse block: if the block starts with spawn, only that spawn's inverse (despawn) is captured.
 	in_block    bool
 	block_head  bool
-	block_skip  bool // blok başı yakalandıktan sonra geri kalan komutlar (kısmen) yakalanmaz
-	block_add   bool // blok başı add_component ise yalnız aynı (varlık, bileşen) set'leri atlanır
+	block_skip  bool // after the block head is captured, (some of) the remaining commands are not captured
+	block_add   bool // if the block head is add_component, only sets of the same (entity, component) are skipped
 	block_ent   ecs.EntityID
 	block_comp  u16
-	head_pending bool // son yakalanan komut bloğun ilk komutu; başarılıysa atlama kurulur
+	head_pending bool // the last captured command is the block's first command; if it succeeds, the skip is set up
 	head_kind    CommandKind
 	head_ent     ecs.EntityID
 	head_comp    u16
-	stage_base  u32 // açık bloğun ters komutlarının etkin hazırlama alanındaki başlangıcı
+	stage_base  u32 // start of the open block's inverse commands in the active staging area
 }
 
-// Bir bloğun en büyük boyu: spawn/despawn ters bloğu, her bileşen için add ve her alan için set.
-// Çalışma zamanında bileşen eklenebildiğinden registry'ye değil üst sınırlara göre ayrılır.
+// The maximum size of a block: the spawn/despawn inverse block, an add for each component and a set for each field.
+// Since components can be added at runtime, it is allocated from upper bounds, not from the registry.
 fn scratch_bound() u32 {
 	return u32(1 + ecs.max_components * (1 + ecs.max_fields))
 }
 
-// Her iki yığın, hazırlama alanı ve scratch için bellek. Hata olursa parent geri sarılır.
+// Memory for both stacks, the staging areas and scratch. On error the parent is rolled back.
 pub fn History.new(mut parent memory.LinearArena, reg &ecs.Registry, capacity u32, max_groups u32) ?History {
 	if capacity == 0 || max_groups == 0 {
 		return none
@@ -285,7 +289,7 @@ pub fn History.new(mut parent memory.LinearArena, reg &ecs.Registry, capacity u3
 	}
 }
 
-// Kurulumda ayrılacak toplam bayt; Config.bytes_needed bunu kullanır. Her tahsis için 64 bayt hizalama payı.
+// The total bytes to allocate at setup; Config.bytes_needed uses this. A 64-byte alignment pad for each allocation.
 pub fn History.bytes_needed(reg &ecs.Registry, capacity u32, max_groups u32) u64 {
 	per_stack := u64(capacity) * u64(sizeof(Command)) + u64(capacity) * u64(sizeof(HistoryBlock)) +
 		u64(max_groups) * u64(sizeof(HistoryGroup))
@@ -294,7 +298,7 @@ pub fn History.bytes_needed(reg &ecs.Registry, capacity u32, max_groups u32) u64
 	return 2 * per_stack + 2 * stage + scratch + 11 * 64
 }
 
-// Kullanıcı adımı başlar. Derinlik sayacı: iç içe çağrılar dış grubu bekler.
+// A user step begins. Depth counter: nested calls wait for the outer group.
 pub fn (mut h History) begin_group() {
 	if h.depth == 0 {
 		h.fresh = true
@@ -302,7 +306,7 @@ pub fn (mut h History) begin_group() {
 	h.depth++
 }
 
-// Dış grup kapanınca açık grup yığına girer (boşsa ya da taşmışsa girmez).
+// When the outer group closes, the open group enters the stack (it does not if it is empty or overflowed).
 pub fn (mut h History) end_group() {
 	if h.depth == 0 {
 		return
@@ -313,8 +317,9 @@ pub fn (mut h History) end_group() {
 	}
 }
 
-// İstek grubu. Editör grubu açıkken (depth > 0) ajan isteği (isolate) kendi hazırlama alanında kurulur:
-// editör grubuna karışmaz, bitince yığına kendi grubu olarak girer. Diğer durumlarda begin_group ile aynıdır.
+// Request group. While the editor group is open (depth > 0), an agent request (isolate) is set up in its own staging
+// area: it does not mix into the editor group; when it ends, it enters the stack as its own group. Otherwise it is the
+// same as begin_group.
 pub fn (mut h History) begin_request(isolate bool) {
 	if !isolate || h.depth == 0 {
 		h.begin_group()
@@ -325,7 +330,7 @@ pub fn (mut h History) begin_request(isolate bool) {
 	h.fresh = true
 }
 
-// begin_request ile açılanı kapatır: izole istek kendi grubunu yığına iter, diğeri end_group'tur.
+// Closes what begin_request opened: an isolated request pushes its own group to the stack; the other one is end_group.
 pub fn (mut h History) end_request() {
 	if h.iso {
 		h.iso = false
@@ -336,7 +341,8 @@ pub fn (mut h History) end_request() {
 	h.end_group()
 }
 
-// Hazırlama alanının grubunu hedef yığına yerleştirir. Taşmışsa hiçbir yığına dokunmadan düşürülmüş sayılır.
+// Places the staging area's group in the target stack. If it overflowed, it counts as dropped without touching any
+// stack.
 fn (mut h History) close_stage(i int) {
 	t := h.stg[i].t
 	if t == -1 {
@@ -355,7 +361,7 @@ pub fn (mut h History) set_mode(m HistoryMode) {
 }
 
 fn (mut h History) put(c Command) {
-	// Sınır scratch_bound ile kurulumda hesaplanır; aşım bir kurulum hatasıdır.
+	// The bound is computed at setup by scratch_bound; overflow is a setup error.
 	assert h.scratch_n < h.scratch_cap
 	unsafe {
 		h.scratch[h.scratch_n] = c
@@ -363,8 +369,8 @@ fn (mut h History) put(c Command) {
 	h.scratch_n++
 }
 
-// Bileşenin her alanı için eski değerli set yazar. Bir okuma başarısızsa false döner: sıfır değerli
-// (yanlış) ters işlem yazılmaz, çağıran yakalamayı iptal eder.
+// Writes a set with the old value for each field of the component. If a read fails it returns false: a zero-valued
+// (wrong) inverse is not written, and the caller cancels the capture.
 fn (mut h History) put_fields(w &ecs.World, e ecs.EntityID, comp u16, source Source) bool {
 	for f in 0 .. w.store(comp).field_count() {
 		v := w.get_field(e, comp, f) or { return false }
@@ -380,11 +386,11 @@ fn (mut h History) put_fields(w &ecs.World, e ecs.EntityID, comp u16, source Sou
 	return true
 }
 
-// Uygulamadan önce çağrılır: komutun ters bloğunu scratch alanına yazar. Script komutları ve
-// uygulanamayacak komutlar (yok varlık/bileşen, okunamayan alan) hazırlanmaz.
+// Called before applying: writes the command's inverse block to the scratch area. Script commands and
+// commands that cannot be applied (missing entity/component, unreadable field) are not prepared.
 pub fn (mut h History) capture_before(w &ecs.World, c Command) {
 	h.prepared = false
-	// Blok spawn ile başlıyorsa yalnız o spawn yakalanır (ters: despawn); bloğun geri kalanı onun içindedir.
+	// If the block starts with spawn, only that spawn is captured (inverse: despawn); the rest of the block is inside it.
 	first := h.in_block && h.block_head
 	h.block_head = false
 	h.head_pending = first
@@ -393,7 +399,7 @@ pub fn (mut h History) capture_before(w &ecs.World, c Command) {
 		h.head_ent = c.entity
 		h.head_comp = c.comp
 	}
-	// Tek varlık kuralı: bir blok en fazla bir varlığın spawn/add'iyle başlar; atlama ona göre yapılır.
+	// Single-entity rule: a block starts with at most one entity's spawn/add; the skip is set up accordingly.
 	if h.block_skip && (!h.block_add || (c.kind == .set_field && c.entity == h.block_ent && c.comp == h.block_comp)) {
 		return
 	}
@@ -403,8 +409,8 @@ pub fn (mut h History) capture_before(w &ecs.World, c Command) {
 	h.scratch_n = 0
 	h.prep_kind = c.kind
 	match c.kind {
-		.spawn {
-			// Yeni id commit_capture'da yazılır.
+		.spawn, .clone {
+			// The new id is written in commit_capture.
 			h.put(Command{
 				kind:   .despawn
 				source: c.source
@@ -472,19 +478,21 @@ pub fn (mut h History) capture_before(w &ecs.World, c Command) {
 	h.prepared = true
 }
 
-// Yürütücü bir ters bloğu uygulamadan önce çağırır: blok komutları tek parça geçmişe girsin diye.
-// Blok bir grup içinde çağrılmalı (yoksa yakalanan ters sessizce düşer); iç içe blok dış bloğu bozar.
+// The executor calls this before applying an inverse block, so the block's commands enter history as one piece. The
+// block must be called inside a group (otherwise the captured inverse is silently dropped); a nested block breaks the
+// outer one.
 pub fn (mut h History) begin_block() {
-	// Yakalama kapalıyken (iptal) grup gerekmez: hiçbir şey yazılmaz.
-	assert h.depth > 0 || h.mode == .off, 'begin_block grup dışında'
-	assert !h.in_block, 'begin_block iç içe'
+	// When capture is off (cancelled), no group is needed: nothing is written.
+	assert h.depth > 0 || h.mode == .off, 'begin_block outside a group'
+	assert !h.in_block, 'begin_block nested'
 	h.in_block = true
 	h.block_head = true
 	h.block_skip = false
 	h.stage_base = h.stg[h.cur].n
 }
 
-// Bloğun tüm ters komutları tek bir staged blok olur: geri alma/yineleme adımı blok sayısından bağımsız kalır.
+// All inverse commands of the block become one staged block: the undo/redo step count stays independent of the number
+// of blocks.
 pub fn (mut h History) end_block() {
 	if h.in_block && h.stg[h.cur].t != -1 && !h.stg[h.cur].over && h.stg[h.cur].n > h.stage_base {
 		if h.stg[h.cur].b >= h.stg[h.cur].cap {
@@ -504,7 +512,8 @@ pub fn (mut h History) end_block() {
 	h.block_skip = false
 }
 
-// Blok içinde ters komutu mevcut blokların önüne ekler: sonradan yakalananlar önce uygulanır (ters sıra).
+// Inside a block, puts the inverse commands in front of those already captured: commands captured later are applied
+// first (reverse order).
 fn (mut h History) prepend_inverse(t int, src &Command, n u32) {
 	if h.stg[h.cur].t == -1 {
 		h.stg[h.cur].t = t
@@ -531,7 +540,8 @@ fn (mut h History) prepend_inverse(t int, src &Command, n u32) {
 	h.stg[h.cur].n += n
 }
 
-// Hazırlama alanına blok ekler. Hedef yığın grubun ilk bloğunda sabitlenir; sonraki bloklar aynı yığına gider.
+// Adds a block to the staging area. The target stack is fixed at the group's first block; later blocks go to the same
+// stack.
 fn (mut h History) stage_block(t int, src &Command, n u32) {
 	if h.stg[h.cur].t == -1 {
 		h.stg[h.cur].t = t
@@ -558,7 +568,8 @@ fn (mut h History) stage_block(t int, src &Command, n u32) {
 	h.stg[h.cur].n += n
 }
 
-// Uygulamadan sonra çağrılır: başarılıysa hazırlanan bloğu açık gruba ekler. Grup dışında her blok kendi grubudur.
+// Called after applying: if successful, adds the prepared block to the open group. Outside a group, each block is its
+// own group.
 pub fn (mut h History) commit_capture(r ApplyResult) {
 	head := h.head_pending
 	h.head_pending = false
@@ -569,9 +580,10 @@ pub fn (mut h History) commit_capture(r ApplyResult) {
 	if r.status != .ok {
 		return
 	}
-	// Atlama yalnız blok başı başarıyla uygulandıysa kurulur: başarısız başın tersi yoktur, set'ler yakalanmalı.
+	// The skip is set up only if the block head was applied successfully: a failed head has no inverse, so the sets must
+	// be captured.
 	if head {
-		h.block_skip = h.head_kind == .spawn || h.head_kind == .add_component
+		h.block_skip = h.head_kind == .spawn || h.head_kind == .clone || h.head_kind == .add_component
 		h.block_add = h.head_kind == .add_component
 		h.block_ent = h.head_ent
 		h.block_comp = h.head_comp
@@ -580,15 +592,15 @@ pub fn (mut h History) commit_capture(r ApplyResult) {
 	if auto {
 		h.begin_group()
 	}
-	// Spawn'ın ters bloğu yeni id'yi siler; id ancak uygulamadan sonra bilinir.
-	if h.prep_kind == .spawn {
+	// The spawn's inverse block deletes the new id; the id is known only after applying.
+	if h.prep_kind == .spawn || h.prep_kind == .clone {
 		mut c := unsafe { h.scratch[0] }
 		c.entity = r.entity
 		unsafe {
 			h.scratch[0] = c
 		}
 	}
-	// Normal modda yeni grubun ilk bloğu ileri alma yığınını geçersiz kılar.
+	// In normal mode, the first block of a new group invalidates the redo stack.
 	if h.mode == .normal && h.fresh {
 		h.stacks[1].reset()
 		h.fresh = false
@@ -604,7 +616,7 @@ pub fn (mut h History) commit_capture(r ApplyResult) {
 	}
 }
 
-// En yeni undo grubunu çıkarır. Dönen görünüm halka belleğine bakar; değiştirmeden önce kopyalanmalıdır.
+// Pops the newest undo group. The returned view looks into the ring buffer; it must be copied before modifying.
 pub fn (mut h History) pop_undo() ?GroupView {
 	if h.stg[0].t != -1 {
 		return none
@@ -619,15 +631,15 @@ pub fn (mut h History) pop_redo() ?GroupView {
 	return h.stacks[1].pop()
 }
 
-// Her iki yığındaki tüm komutlarda entity alanını old'dan new'e çevirir (spawn ile yeniden doğan varlık).
+// Changes the entity field from old to new in all commands of both stacks (for an entity re-born by spawn).
 pub fn (mut h History) remap(old ecs.EntityID, new ecs.EntityID) {
 	for i in 0 .. h.stacks.len {
 		h.stacks[i].remap(old, new)
 	}
 }
 
-// Açık grubun yakalanmış blokları (ters sırada: block(0) en son blok). Yığın okunmaz, hazırlama alanı okunur.
-// Editör grubunun (stg[0]) blokları; ajan isteği grubu (stg[1]) burada görünmez.
+// Captured blocks of the open group (in reverse order: block(0) is the last block). The stack is not read; the staging
+// area is read. The blocks of the editor group (stg[0]); the agent request group (stg[1]) is not visible here.
 pub fn (h &History) staged() GroupView {
 	return GroupView{
 		cmds:   h.stg[0].cmds
@@ -638,18 +650,20 @@ pub fn (h &History) staged() GroupView {
 	}
 }
 
-// Açık grup kapasiteyi aştıysa blokların bir kısmı yakalanmamıştır; staged eksik kalır.
+// If the open group exceeded capacity, some blocks were not captured; staged is left incomplete.
 pub fn (h &History) stage_overflowed() bool {
 	return h.stg[0].over
 }
 
-// Açık grubu hiçbir yığına koymadan atar ve derinliği sıfırlar. Çağıran önce staged ile blokları okumalıdır.
+// Discards the open group without putting it in any stack and resets the depth. The caller must read the blocks with
+// staged first.
 pub fn (mut h History) abandon_group() {
 	h.depth = 0
 	h.stg[0].reset()
 }
 
-// Her iki hazırlama alanı ve yığınlar temizlenir; izole istek durumuna dokunulmaz (açıksa kendi end'i kapatır).
+// Both staging areas and stacks are cleared; the isolated request state is not touched (if open, its own end closes
+// it).
 pub fn (mut h History) clear() {
 	h.stacks[0].reset()
 	h.stacks[1].reset()
@@ -666,7 +680,7 @@ pub fn (h &History) redo_len() int {
 	return int(h.stacks[1].grp_next - h.stacks[1].grp_first)
 }
 
-// Halka baskısı ya da tek başına sığmayan grup yüzünden kaybolan grupların toplamı.
+// The total of groups lost to ring pressure or to a group that cannot fit by itself.
 pub fn (h &History) dropped_groups() u64 {
 	return h.stacks[0].dropped + h.stacks[1].dropped
 }

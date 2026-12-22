@@ -2,15 +2,15 @@ module protocol
 
 import ecs
 
-// JSON-RPC 2.0 standart kodları.
+// JSON-RPC 2.0 standard codes.
 pub const code_parse = -32700
 pub const code_invalid_request = -32600
 pub const code_method_not_found = -32601
 pub const code_invalid_params = -32602
-// Beklenmeyen sunucu içi hata; tasarım gereği normal akışta ulaşılmaz.
+// Unexpected internal server error; by design it is not reached on the normal path.
 pub const code_internal = -32603
 
-// Motor kodları. 1012 spec tablosunda yok; ecs.Status.invalid_command için eklendi.
+// Engine codes. 1012 is not in the spec table; it was added for ecs.Status.invalid_command.
 pub const code_dead_entity = 1001
 pub const code_unknown_component = 1002
 pub const code_unknown_field = 1003
@@ -23,21 +23,23 @@ pub const code_readonly_field = 1009
 pub const code_io_error = 1010
 pub const code_replay_diverged = 1011
 pub const code_invalid_command = 1012
-// Pencere yok (headless): ekran görüntüsü alınamaz.
+// No window (headless): a screenshot cannot be taken.
 pub const code_no_renderer = 1013
-// --root verilmişken yol kökün dışında: scene.load, scene.save, script.load {path}, record.stop, replay.run ve capture.screenshot reddedilir.
+// When --root is given, paths outside the root are rejected: scene.load, scene.save, script.load {path}, record.stop, replay.run and capture.screenshot.
 pub const code_path_outside_root = 1014
-// component.define, script.load (@component), script.reload/script.load düzen göçü (yeni bölgeye sığmazsa; eski dünya korunur), scene.load (sürüm 2 şeması) ve sim.reset (betik bileşen depoları yeni dünyaya sığmazsa):
-// bileşen arenası ya da 64 bileşen sınırı doldu.
+// component.define, script.load (@component), script.reload/script.load layout migration (if it does not fit the new region, the old world is kept), scene.load (version 2 schema) and sim.reset (if the script component stores do not fit the new world):
+// the component arena or the 64-component limit is full.
 pub const code_component_budget = 1015
-// component.define ve scene.load (sürüm 2 şeması): aynı ad farklı düzenle (ya da statik bileşen adıyla) tanımlanmak istendi.
-// script.load/script.reload aynı adla yüklü betiğin kendi bileşeninin düzenini değiştirebilir (göç); çekirdek ad, aynı dosyadaki çelişki ya da başka bir betiğin farklı düzenli bildirimi 1016 değil E_COMPONENT_CONFLICT derleme hatası olarak döner.
+// component.define and scene.load (version 2 schema): an attempt to define an existing name with a different layout (or
+// to use a static component name).
+// script.load/script.reload may change the layout of the component of a script already loaded under the same name (migration); a core name, a conflict within the same file, or a different-layout declaration from another script returns as an E_COMPONENT_CONFLICT compile error, not as 1016.
 pub const code_component_conflict = 1016
-// script.reload / script.load: düzen göçü açık bir editör düzenlemesi (history_begin_group) sürerken yapılamaz; grup kapanınca yeniden denenir.
+// script.reload / script.load: a layout migration is not possible while an editor edit (history_begin_group) is open;
+// it is retried when the group closes.
 pub const code_busy = 1017
 
-// Yapılandırılmış hata: ajan kendi hatasını düzeltebilsin diye kod, mesaj ve data taşır.
-// data bir nesne düğümüdür ve istek arenasında yaşar.
+// Structured error: it carries a code, a message and data so that the agent can correct its own error.
+// data is an object node and lives in the request arena.
 pub struct RpcError {
 pub:
 	err_code int
@@ -53,7 +55,7 @@ pub fn (e RpcError) code() int {
 	return e.err_code
 }
 
-// data her zaman bir hint içerir; ilgili entity, component ve field varsa onlar da eklenir.
+// data always contains a hint; if the related entity, component and field exist, they are added too.
 pub fn rpc_error(code int, message string, data Val) RpcError {
 	return RpcError{
 		err_code: code
@@ -62,7 +64,7 @@ pub fn rpc_error(code int, message string, data Val) RpcError {
 	}
 }
 
-// Yalnız hint alanı taşıyan data nesnesi.
+// A data object that carries only the hint field.
 fn hint_data(hint string) Val {
 	o := obj()
 	o.set('hint', str_val(hint))
@@ -81,7 +83,7 @@ pub fn invalid_params(hint string) RpcError {
 	return rpc_error(code_invalid_params, 'invalid params', hint_data(hint))
 }
 
-// ecs.Status -> JSON-RPC kodu. ok bu yola gelmez; gelirse sunucu içi hata.
+// ecs.Status -> JSON-RPC code. ok does not reach this path; if it does, it is an internal server error.
 fn status_code(st ecs.Status) int {
 	return match st {
 		.dead_entity { code_dead_entity }
@@ -124,7 +126,7 @@ fn status_hint(st ecs.Status) string {
 	}
 }
 
-// ecs.Status hatası; refs entity/component/field bağlamını taşıyan nesnedir (hint buna eklenir).
+// ecs.Status error; refs is the object that carries the entity/component/field context (the hint is added to it).
 pub fn status_error(st ecs.Status, refs Val) RpcError {
 	refs.set('hint', str_val(status_hint(st)))
 	return rpc_error(status_code(st), st.str(), refs)

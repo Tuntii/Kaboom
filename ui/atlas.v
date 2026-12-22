@@ -2,13 +2,13 @@ module ui
 
 import math
 
-// stbtt_fontinfo boyutu (64-bit MinGW'de 168); atlas_test.v sizeof ile doğrular.
+// stbtt_fontinfo size (168 on 64-bit MinGW); atlas_test.v verifies it with sizeof.
 const stbtt_info_size = 168
 const roles_n = 7
 const atlas_min_side = 512
 const atlas_max_side = 4096
 
-// Atlas dikdörtgenleri: u/v normalize, x/y fiziksel piksel (taban çizgisine göre).
+// Atlas rectangles: u/v normalized, x/y in physical pixels (relative to the baseline).
 pub struct Glyph {
 pub mut:
 	u0      f32
@@ -23,19 +23,19 @@ pub mut:
 }
 
 struct RoleMetrics {
-	fsc  f32 // fiziksel piksel / font birimi
-	asc  f32 // mantıksal piksel
-	line f32 // mantıksal piksel
+	fsc  f32 // physical pixels per font unit
+	asc  f32 // logical pixels
+	line f32 // logical pixels
 }
 
-// Yüz başına kerning tablosu önbelleği; ilk kern çağrısında dolar. Atlas kopyaları aynı önbelleği paylaşır.
+// Per-face kerning table cache; filled on the first kern call. Atlas copies share the same cache.
 struct KernCache {
 mut:
 	ready [3]bool
-	tabs  [3][]KernPair // sıralı çift tablosu (charset indeksleri)
+	tabs  [3][]KernPair // sorted pair tables (charset indices)
 }
 
-// Tek kanallı (R8) atlas. Stb tutamaçları kerning için saklanır; bayt dizileri gömülü fontlara işaret eder.
+// Single-channel (R8) atlas. The stb handles are kept for kerning; byte slices point at the embedded fonts.
 pub struct Atlas {
 pub:
 	sc f32
@@ -50,12 +50,12 @@ mut:
 	white_v f32
 	metrics [roles_n]RoleMetrics
 	infos   [3][stbtt_info_size]u8
-	kc      &KernCache = unsafe { nil } // Atlas.build doldurur; sıfır Atlas üzerinde kern çağrılmaz
+	kc      &KernCache = unsafe { nil } // Atlas.build fills it; kern is never called on a zero Atlas
 }
 
 pub fn Atlas.build(scale f32) !Atlas {
 	if scale <= 0 {
-		return error('atlas: ölçek pozitif olmalı')
+		return error('atlas: scale must be positive')
 	}
 	cps := charset()
 	n := cps.len
@@ -69,11 +69,11 @@ pub fn Atlas.build(scale f32) !Atlas {
 	for face in [FontFace.sans, .sans_medium, .mono] {
 		data := face_bytes(face)
 		if C.stbtt_InitFont(info_of(&a.infos[int(face)]), unsafe { &u8(data.data) }, 0) == 0 {
-			return error('atlas: font okunamadı')
+			return error('atlas: could not read font')
 		}
 	}
 	mut gid := []int{len: roles_n * n}
-	// Eksik glifler '?' ile aynı atlas konumunu paylaşır; kendi yuvasını almaz.
+	// Missing glyphs share the same atlas slot as '?'; they do not take a slot of their own.
 	mut missing := []bool{len: roles_n * n}
 	for r, role in roles {
 		face, size := role.spec()
@@ -156,7 +156,7 @@ pub fn Atlas.build(scale f32) !Atlas {
 			a.glyphs[idx] = with_uv(a.glyphs[idx], pos[idx + 1], fs)
 		}
 	}
-	// '?' charset'in ilk aralığında (U+0020 başlangıçlı): indeks 0x3F - 0x20.
+	// '?' is in the first range of the charset (starting at U+0020): index 0x3F - 0x20.
 	qi := 0x3F - 0x20
 	for r in 0 .. roles_n {
 		for ci in 0 .. n {
@@ -176,7 +176,7 @@ pub fn Atlas.build(scale f32) !Atlas {
 	return a
 }
 
-// Glifin atlas konumunu (sol üst köşe) ve boyutunu normalize UV'ye çevirir.
+// Converts the glyph's atlas position (top-left corner) and size to normalized UV.
 fn with_uv(g Glyph, p [2]int, fs f32) Glyph {
 	mut o := g
 	o.u0 = f32(p[0]) / fs
@@ -186,7 +186,7 @@ fn with_uv(g Glyph, p [2]int, fs f32) Glyph {
 	return o
 }
 
-// Sıralı raf yerleştirme, 1 px boşluk; sığmazsa kenar ikiye katlanır.
+// Sequential shelf packing with a 1 px gap; if it does not fit, the side length doubles.
 fn shelf_pack(dims [][2]int) !(int, [][2]int) {
 	mut side := atlas_min_side
 	for {
@@ -195,7 +195,7 @@ fn shelf_pack(dims [][2]int) !(int, [][2]int) {
 		}
 		side *= 2
 		if side > atlas_max_side {
-			return error('atlas: 4096 px sınırını aşıyor')
+			return error('atlas: exceeds the 4096 px limit')
 		}
 	}
 	return error('unreachable')
@@ -231,7 +231,7 @@ fn info_of(buf &[stbtt_info_size]u8) &C.stbtt_fontinfo {
 	return unsafe { &C.stbtt_fontinfo(buf) }
 }
 
-// Gömülü font baytları; ikiliden okunur (kopyasız), çalışma zamanında dosya yolu yoktur.
+// Embedded font bytes, read from the binary (no copy); there is no file path at runtime.
 fn face_bytes(face FontFace) []u8 {
 	if face == .sans {
 		mut f := $embed_file('../assets/fonts/Inter-Regular.ttf')
@@ -245,7 +245,7 @@ fn face_bytes(face FontFace) []u8 {
 	return unsafe { (&u8(f.data())).vbytes(f.len) }
 }
 
-// Karakter kümesi, sıralı; U+0020–U+007E, U+00A0–U+017F ve ek noktalama/oklar.
+// Character set, sorted: U+0020–U+007E, U+00A0–U+017F and extra punctuation and arrows.
 fn charset() []u32 {
 	pairs := [u32(0x20), 0x7E, 0xA0, 0xFF, 0x100, 0x17F, 0x2013, 0x2014, 0x2022, 0x2022, 0x2026, 0x2026, 0x2190,
 		0x2193, 0x2212, 0x2212]
@@ -274,7 +274,7 @@ pub fn (a &Atlas) scale() f32 {
 	return a.sc
 }
 
-// Atlasta bulunan glif var mı (yüz başına; eksik glif '?' ile çizilir).
+// Whether the atlas has the glyph (per face; a missing glyph is drawn as '?').
 pub fn (a &Atlas) has_glyph(face FontFace, cp u32) bool {
 	return C.stbtt_FindGlyphIndex(info_of(&a.infos[int(face)]), int(cp)) != 0
 }
@@ -296,7 +296,7 @@ fn (a &Atlas) index_of(cp u32) int {
 	return -1
 }
 
-// Atlasta olmayan kod noktası için '?' indeksi.
+// '?' index for a code point that is not in the atlas.
 fn (a &Atlas) index_or_fallback(cp u32) int {
 	i := a.index_of(cp)
 	if i < 0 {
@@ -317,9 +317,9 @@ pub fn (a &Atlas) white_uv() (f32, f32) {
 	return a.white_u, a.white_v
 }
 
-// Mantıksal piksel genişlik; kerning dahil, tahsis yok.
+// Logical pixel width, kerning included; no allocation.
 pub fn (a &Atlas) measure(text string, role TextRole) f32 {
-	// Sıfır Atlas{} glif tutmaz (charset boş); glif indeksi panik olmasın diye genişlik 0.
+	// A zero Atlas{} holds no glyphs (the charset is empty); return width 0 so that glyph indexing does not panic.
 	if a.cps.len == 0 {
 		return 0
 	}
@@ -346,7 +346,7 @@ pub fn (a &Atlas) ascent(role TextRole) f32 {
 	return a.metrics[int(role)].asc
 }
 
-// Charset glif kimlikleri (yüz başına); eksik glif 0. Kerning yalnızca gerçek kimliklerle kurulur.
+// Charset glyph ids (per face); a missing glyph is 0. Kerning is only built from real ids.
 fn (a &Atlas) face_gids(face FontFace) []int {
 	info := info_of(&a.infos[int(face)])
 	mut gids := []int{len: a.cps.len}
@@ -356,9 +356,9 @@ fn (a &Atlas) face_gids(face FontFace) []int {
 	return gids
 }
 
-// Yüz kerning tablosu; ilk çağrıda kurulur (tek seferlik tahsis), sonra önbellekten döner.
+// Face kerning table; built on the first call (a one-time allocation), then served from the cache.
 fn (a &Atlas) kern_table(face FontFace) []KernPair {
-	// Sıfır Atlas{} önbelleksizdir; kerning yok sayılır (tablo boş).
+	// A zero Atlas{} has no cache; kerning is treated as absent (the table is empty).
 	if isnil(a.kc) {
 		return []KernPair{}
 	}
@@ -370,7 +370,7 @@ fn (a &Atlas) kern_table(face FontFace) []KernPair {
 	return kc.tabs[int(face)]
 }
 
-// Fiziksel piksel; GPOS çifti tablosunda ikili arama, kurulu değilse ilk çağrıda kurulur.
+// Physical pixels; binary search in the GPOS pair table, built on the first call if it is not built yet.
 pub fn (a &Atlas) kern(role TextRole, prev u32, cp u32) f32 {
 	face, _ := role.spec()
 	tab := a.kern_table(face)
@@ -391,7 +391,7 @@ pub fn (a &Atlas) kern(role TextRole, prev u32, cp u32) f32 {
 	return 0
 }
 
-// Kod noktası ve sonraki bayt indeksi; geçersiz dizi U+FFFD, 1 bayt ilerler.
+// Code point and the index of the next byte; an invalid sequence is U+FFFD and advances 1 byte.
 pub fn utf8_next(s string, i int) (u32, int) {
 	b0 := s[i]
 	if b0 < 0x80 {

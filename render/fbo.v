@@ -1,7 +1,7 @@
 module render
 
-// Çerçeve tamponu (FBO): ekran görüntüsü ekran arka tamponu yerine buraya çizilir ve okunur.
-// Renk eki tek RGBA8 renderbuffer; derinlik yok (quad ve UI çizimi derinlik testi kullanmaz).
+// Frame buffer (FBO): the screenshot is drawn into this buffer and read back from it, instead of the screen back buffer.
+// The color attachment is a single RGBA8 renderbuffer; there is no depth (quad and UI drawing do not use a depth test).
 pub struct Fbo {
 mut:
 	fb u32
@@ -10,13 +10,13 @@ mut:
 	h  int
 }
 
-// Yeni FBO kurar. Önkoşul: gl_ready() true. Hata durumunda kaynakları geri verir.
+// Creates a new FBO. Precondition: gl_ready() is true. On error it releases the resources.
 pub fn Fbo.new(w int, h int) !Fbo {
 	if !gl_ready() {
-		return error('GL hazir degil: load_gl basarisiz ya da cagrilmadi')
+		return error('GL not ready: load_gl failed or was not called')
 	}
 	if w <= 0 || h <= 0 {
-		return error('FBO boyutu sifir veya negatif: ${w}x${h}')
+		return error('FBO size is zero or negative: ${w}x${h}')
 	}
 	fb := gen_framebuffer()
 	rb := gen_renderbuffer()
@@ -30,7 +30,7 @@ pub fn Fbo.new(w int, h int) !Fbo {
 	if status != gl_framebuffer_complete {
 		delete_framebuffer(fb)
 		delete_renderbuffer(rb)
-		return error('FBO tam degil: durum 0x${status:X}')
+		return error('FBO incomplete: status 0x${status:X}')
 	}
 	return Fbo{
 		fb: fb
@@ -40,27 +40,27 @@ pub fn Fbo.new(w int, h int) !Fbo {
 	}
 }
 
-// Çizimleri bu FBO'ya yönlendirir. Çağıran unbind_fbo ile geri almalı.
+// Redirects drawing into this FBO. The caller must restore it with unbind_fbo.
 pub fn (f &Fbo) bind() {
-	// fb == 0 olsaydı çizim sessizce ekran arka tamponuna giderdi.
-	assert f.fb != 0, 'Fbo.bind: boyutlandirilmamis FBO'
+	// If fb were 0, drawing would silently go to the screen back buffer.
+	assert f.fb != 0, 'Fbo.bind: FBO was not sized'
 	bind_framebuffer(gl_framebuffer, f.fb)
 }
 
-// Yakalama pikselleri opak olmalı: FBO RGBA8'dir, ekran arka tamponunda alfa yoktur; kenar karışımı
-// alfayı 255'in altına indirebilir. PNG'ye yazmadan önce her alfa baytı 255 yapılır.
+// Captured pixels must be opaque: the FBO is RGBA8 and the screen back buffer has no alpha; edge blending
+// can lower alpha below 255. Every alpha byte is set to 255 before it is written to PNG.
 pub fn make_opaque(mut px []u8) {
 	for i := 3; i < px.len; i += 4 {
 		px[i] = 255
 	}
 }
 
-// Çizimleri ekran arka tamponuna (framebuffer 0) geri yönlendirir.
+// Redirects drawing back to the screen back buffer (framebuffer 0).
 pub fn unbind_fbo() {
 	bind_framebuffer(gl_framebuffer, 0)
 }
 
-// Boyut değişince yeniden kurar; aynı boyutta hiçbir şey yapmaz. İlk çağrıda FBO'yu tembel oluşturur.
+// Recreates the FBO when the size changes; does nothing at the same size. Creates it lazily on the first call.
 pub fn (mut f Fbo) resize(w int, h int) ! {
 	if f.fb != 0 && f.w == w && f.h == h {
 		return
@@ -70,7 +70,7 @@ pub fn (mut f Fbo) resize(w int, h int) ! {
 	f = next
 }
 
-// Kaynakları serbest bırakır; tekrar çağrılabilir. Context canlıyken çağrılmalı.
+// Frees the resources; can be called again. Must be called while the context is alive.
 pub fn (mut f Fbo) close() {
 	if f.fb != 0 {
 		delete_framebuffer(f.fb)

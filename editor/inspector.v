@@ -5,20 +5,20 @@ import math
 import protocol
 import ui
 
-// Inspektör (M4c Görev 8): seçili varlığın bileşen bölümleri ve f32 alan satırları. Alan değeri her karede dünyadan
-// okunur. Sürükleme tek geri alma grubudur (scene_view ile aynı yol); yazılı onay tek component.set'tir. Aralık dışı
-// yazılı değer gönderilmez: alt satırda protokol ipucu metni görünür (Sprite.r must be in [0, 1]).
+// Inspector (M4c Task 8): component sections and f32 field rows of the selected entity. The field value is read from the world each frame.
+// A drag is a single undo group (same path as scene_view); committing a typed value is a single component.set. An
+// out-of-range typed value is not sent: the protocol's hint text appears on the row below (Sprite.r must be in [0, 1]).
 
 const ins_err_slots = 8
-// shortcut: en çok 96 widget kaydı (kare başına); fazlası testte bulunamaz, upgrade: gerekirse büyütülür.
+// shortcut: at most 96 widget records (per frame); more cannot be found in tests, upgrade: grow if needed.
 const ins_hit_cap = 96
 
-// Widget türleri (InsHit.kind): test ve tanı için kare kayıtları.
+// Widget types (InsHit.kind): per-frame records for tests and diagnostics.
 const hit_field = u8(0)
 const hit_section = u8(1)
 const hit_add = u8(2)
-const hit_bool = u8(3) // bool alanı: onay kutusu (val 1 ya da 0)
-const hit_text = u8(4) // salt okunur metin alanı (entity, symbol): txt yuvası
+const hit_bool = u8(3) // bool field: checkbox (val 1 or 0)
+const hit_text = u8(4) // read-only text field (entity, symbol): txt slot
 
 const ins_txt_slots = ins_hit_cap
 const i32_lo = f64(-2147483648)
@@ -29,11 +29,11 @@ struct InsHit {
 	comp  u16
 	field u16
 	id    u32
-	val   f32 // alan satırında gösterilen değer (sayı alanına verilen, çizimden önce)
-	slot  int = -1 // hit_text: Inspector.txt yuvası
+	val   f32 // value shown in the field row (the one given to the number field, before drawing)
+	slot  int = -1 // hit_text: Inspector.txt slot
 }
 
-// Aralık hatası: varlık + bileşen + alan anahtarıyla; metin sabit tampon (tahsissiz).
+// Range error, keyed by entity + component + field; the text is a fixed buffer (no allocation).
 struct InsErr {
 mut:
 	used  bool
@@ -52,24 +52,24 @@ mut:
 	nhits      int
 	errs       [ins_err_slots]InsErr
 	err_next   int
-	grouping   bool // sürükleme grubu açık (geri alma grubu, history_begin_group)
+	grouping   bool // drag group open (undo group, history_begin_group)
 	group_id   ecs.EntityID
 	group_comp u16
-	empty      bool // son karede "Seçim yok" gösterildi (inspector_empty)
-	txt        [ins_txt_slots][status_cap]u8 // kare boyunca yaşayan salt okunur alan metinleri
+	empty      bool // in the last frame, "No selection" was shown (inspector_empty)
+	txt        [ins_txt_slots][status_cap]u8 // read-only field texts, valid for the whole frame
 	txt_len    [ins_txt_slots]int
 	ntxt       int
 }
 
-// Salt okunur alan satırı: metin yuvaya yazılır (tahsissiz), kayıt yuvayı gösterir. Yuva biterse yuvasız kayıt.
+// Read-only field row: the text is written to the slot (no allocation), and the record points at the slot. If slots run out, a record without a slot.
 fn (mut i Inspector) hit_text_row(comp u16, field u16, id u32, null_text bool, v u64) string {
-	// Metin yuvası ve widget kaydı ayrı sınırlıdır: kayıt dolsa da metin çizilir (yuva sayısı kayıt sayısına eşit).
+	// The text slot and the widget record have separate limits: the text is drawn even if records are full (slot count equals record count).
 	if i.ntxt >= ins_txt_slots {
 		return ''
 	}
 	s := i.ntxt
 	i.ntxt++
-	i.txt_len[s] = if null_text { put_str(mut i.txt[s], 0, 'yok') } else { put_uint(mut i.txt[s], 0, v) }
+	i.txt_len[s] = if null_text { put_str(mut i.txt[s], 0, 'none') } else { put_uint(mut i.txt[s], 0, v) }
 	if i.nhits < ins_hit_cap {
 		i.hits[i.nhits] = InsHit{
 			kind:  hit_text
@@ -97,7 +97,7 @@ fn (mut i Inspector) hit(kind u8, comp u16, field u16, id u32, val f32) {
 	i.nhits++
 }
 
-// Bileşen düzeni göçü: alan indeksli hata yuvaları ve açık sürükleme grubunun bileşeni geçersiz (çağıran grubu kapatır).
+// Component layout migration: field-indexed error slots and the component of an open drag group become invalid (the caller closes the group).
 fn (mut i Inspector) reset_layout() {
 	for k in 0 .. ins_err_slots {
 		i.errs[k].used = false
@@ -130,7 +130,7 @@ fn (mut i Inspector) clear_err(id ecs.EntityID, comp u16, field u16) {
 	}
 }
 
-// Aralık hatası: mevcut yuva ya da sıradaki boş (yoksa dönüşlü) yuvaya yazılır.
+// Range error: written to the field's existing slot, otherwise to the next slot, round-robin.
 fn (mut i Inspector) set_range_err(id ecs.EntityID, comp u16, field u16, cname string, f ecs.FieldSchema) {
 	mut k := i.err_slot(id, comp, field)
 	if k < 0 {
@@ -152,8 +152,8 @@ fn (mut i Inspector) set_range_err(id ecs.EntityID, comp u16, field u16, cname s
 	i.errs[k].len = n
 }
 
-// Aralık sınırı metni, protocol.range_text ile aynı biçim: tam sayı ondalıksız, değilse kısa ondalık. Tahsissiz.
-// shortcut: ondalık sınırlar %.9g ile yazılır; protokolün ${x} biçimiyle her değerde aynı olmayabilir, upgrade: ortak biçimlendirici.
+// Range bound text, same format as protocol.range_text: integers without decimals, otherwise a short decimal. No allocation.
+// shortcut: decimal bounds are written with %.9g; they may not match the protocol's ${x} format for every value, upgrade: a shared formatter.
 fn put_bound(mut out [status_cap]u8, at int, x f64) int {
 	if x == math.floor(x) && math.abs(x) < 1e15 {
 		mut n := at
@@ -170,7 +170,7 @@ fn put_bound(mut out [status_cap]u8, at int, x f64) int {
 	return put_str(mut out, at, unsafe { tos(&buf[0], blen) })
 }
 
-// Son karede çizilen bir inspektör widget'ının dikdörtgeni; yoksa none (testler ve tanı için).
+// Rectangle of an inspector widget drawn in the last frame; none if there is none (for tests and diagnostics).
 pub fn (e &Editor) inspector_rect(c &ui.Context, kind u8, comp u16, field u16) ?ui.Rect {
 	for k in 0 .. e.ins.nhits {
 		h := e.ins.hits[k]
@@ -181,12 +181,12 @@ pub fn (e &Editor) inspector_rect(c &ui.Context, kind u8, comp u16, field u16) ?
 	return none
 }
 
-// Alan satırının sayı kutusu (son kare); senaryo girdisi için tıklama hedefi.
+// Number box of a field row (last frame); the click target for scenario input.
 pub fn (e &Editor) field_rect(c &ui.Context, comp u16, field u16) ?ui.Rect {
 	return e.inspector_rect(c, hit_field, comp, field)
 }
 
-// "Bileşen ekle" düğmesinin dikdörtgeni (son kare); bileşen kimliği varlık kimliğiyle kapsamlı olduğundan düz etiketle bulunmaz.
+// Rectangle of the "Add component" button (last frame). The component id is scoped with the entity id, so it cannot be found by a plain label.
 pub fn (e &Editor) add_component_rect(c &ui.Context) ?ui.Rect {
 	for k in 0 .. e.ins.nhits {
 		h := e.ins.hits[k]
@@ -197,7 +197,7 @@ pub fn (e &Editor) add_component_rect(c &ui.Context) ?ui.Rect {
 	return none
 }
 
-// Seçili varlığın inspektörü: başlık #index, bileşen bölümleri, altta "Bileşen ekle". Seçim yoksa sönük metin.
+// Inspector of the selected entity: title #index, component sections, and "Add component" at the bottom. Dimmed text if there is no selection.
 pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 	w := srv.world()
 	reg := srv.registry()
@@ -205,7 +205,7 @@ pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 	alive := has && w.is_alive(id)
 	e.ins.nhits = 0
 	e.ins.ntxt = 0
-	// Sürükleme grubu açıkken seçim değişti ya da bileşen dışarıdan kaldırıldı: grup kapanır (geri alma kilitlenmez).
+	// A drag group was open when the selection changed or a component was removed externally: the group closes (undo is not locked).
 	if e.ins.grouping && (!alive || id != e.ins.group_id || !w.has(id, e.ins.group_comp)) {
 		srv.history_end_group()
 		e.ins.grouping = false
@@ -213,7 +213,7 @@ pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 	e.ins.empty = !alive
 	if !alive {
 		c.text('Inspector', .title, ui.text_primary)
-		c.text('Seçim yok', .body, ui.text_muted)
+		c.text('No selection', .body, ui.text_muted)
 		return
 	}
 	mut n := put_str(mut e.ins.title, 0, '#')
@@ -230,7 +230,7 @@ pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 		e.ins.hit(hit_section, comp, 0, c.id(cs.name), 0)
 		res := c.section_ex(cs.name, cs.name, ui.SectionOpts{
 			trailing_icon: ui.Icon.trash
-			trailing_tip:  'Bileşeni çıkar'
+			trailing_tip:  'Remove component'
 		})
 		if res.trailing_clicked {
 			e.comp_request(mut srv, 'component.remove', id, cs.name)
@@ -251,7 +251,7 @@ pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 		padding: ui.pad_xy(0, ui.space_2)
 	})
 	e.ins.hit(hit_add, 0, 0, c.id('add_component'), 0)
-	if c.menu_button_ex('add_component', 'Bileşen ekle', ui.grow(), ui.Icon.plus) {
+	if c.menu_button_ex('add_component', 'Add component', ui.grow(), ui.Icon.plus) {
 		for comp in u16(0) .. reg.count() {
 			if w.has(id, comp) {
 				continue
@@ -272,7 +272,7 @@ pub fn (mut e Editor) inspector(mut c ui.Context, mut srv protocol.Server) {
 	c.pop_id()
 }
 
-// Bir alan satırı: sayı alanı, sürükleme grubu, yazılı onay ve aralık denetimi.
+// A field row: number box, drag group, commit of a typed value, and range check.
 fn (mut e Editor) field_row(mut c ui.Context, mut srv protocol.Server, w &ecs.World, id ecs.EntityID, comp u16, cname string, fi u16, f ecs.FieldSchema) {
 	is_int := f.typ == .i32_
 	cur := if is_int {
@@ -283,11 +283,11 @@ fn (mut e Editor) field_row(mut c ui.Context, mut srv protocol.Server, w &ecs.Wo
 	}
 	mut v := cur
 	c.property_row_begin(f.name)
-	// Aralıklı alan: yazılı değer [min, max] dışındaysa reddedilir (alan düzenlemede kalır).
+	// Ranged field: a typed value outside [min, max] is rejected (the field stays in edit mode).
 	lo := if f.ranged { f32(f.min) } else if is_int { f32(i32_lo) } else { f32(0) }
 	hi := if f.ranged { f32(f.max) } else if is_int { f32(i32_hi) } else { f32(0) }
-	// shortcut: i32 de f32 sayı alanıyla düzenlenir; f32 yalnız 2^24'e kadar tam sayı tutar, daha büyük değerler
-	// yuvarlanır. upgrade: gerçek tamsayı widget'ı (ui'ya i64 alanı) 2^24 üstü değerler gerekince.
+	// shortcut: i32 is also edited with the f32 number field; f32 holds integers exactly only up to 2^24, larger values
+	// are rounded. upgrade: a real integer widget (an i64 field in ui) when values above 2^24 are needed.
 	res := c.number_field_ex(f.name, mut &v, ui.NumberFieldOpts{
 		unit:     f.unit
 		decimals: if is_int { 0 } else { 2 }
@@ -332,8 +332,8 @@ fn (mut e Editor) field_row(mut c ui.Context, mut srv protocol.Server, w &ecs.Wo
 	}
 }
 
-// Yazım: sürüklemede değer kenara kıstırılır (yazılı değer widget'ta reddedilir, buraya aralık dışı gelmez).
-// Başarılı yazımda alanın hatası temizlenir.
+// Write: during a drag the value is clamped to the edge (a typed value is rejected in the widget, so an out-of-range one does not arrive here).
+// On a successful write, the field's error is cleared.
 fn (mut e Editor) commit_field(mut srv protocol.Server, id ecs.EntityID, comp u16, cname string, fi u16, f ecs.FieldSchema, cur f32, v f32) {
 	mut out := v
 	if f.ranged {
@@ -344,7 +344,7 @@ fn (mut e Editor) commit_field(mut srv protocol.Server, id ecs.EntityID, comp u1
 		}
 	}
 	if f.typ == .i32_ {
-		out = f32(math.round(out)) // en yakın tamsayı
+		out = f32(math.round(out)) // nearest integer
 	}
 	if out != cur {
 		e.field_request(mut srv, id, cname, f, out)
@@ -352,14 +352,14 @@ fn (mut e Editor) commit_field(mut srv protocol.Server, id ecs.EntityID, comp u1
 	e.ins.clear_err(id, comp, fi)
 }
 
-// bool alanı: onay kutusu; tıklama tek component.set (tek geri alma adımı).
+// bool field: checkbox; a click is a single component.set (one undo step).
 fn (mut e Editor) bool_row(mut c ui.Context, mut srv protocol.Server, w &ecs.World, id ecs.EntityID, comp u16, cname string, fi u16, f ecs.FieldSchema) {
 	bits := w.get_field(id, comp, fi) or { return }
 	mut v := bits != 0
 	c.property_row_begin(f.name)
 	c.push_id(int(fi))
 	e.ins.hit(hit_bool, comp, fi, c.id(''), if v { f32(1) } else { f32(0) })
-	// Etiket sütunda zaten yazılı; kutunun kendi etiketi boş.
+	// Already written in the label column; the box's own label is empty.
 	changed := c.checkbox_ex('', mut &v, !f.readonly)
 	c.pop_id()
 	c.property_row_end()
@@ -370,17 +370,17 @@ fn (mut e Editor) bool_row(mut c ui.Context, mut srv protocol.Server, w &ecs.Wor
 		r.param_str('component', cname)
 		r.param_str('field', f.name)
 		r.param_bool('value', v)
-		_ = editor_request(mut e, mut srv, r.end(), 'istek')
+		_ = editor_request(mut e, mut srv, r.end(), 'request')
 	}
 }
 
-// entity ve symbol alanları: salt okunur metin (entity: yok ya da sayı; symbol: sayı).
+// entity and symbol fields: read-only text (entity: none or a number; symbol: a number).
 fn (mut e Editor) text_row(mut c ui.Context, w &ecs.World, id ecs.EntityID, comp u16, fi u16, f ecs.FieldSchema) {
 	bits := w.get_field(id, comp, fi) or { return }
 	c.property_row_begin(f.name)
 	c.push_id(int(fi))
 	s := e.ins.hit_text_row(comp, fi, c.id('v'), f.typ == .entity && bits == u64(ecs.null_entity), bits)
-	// Salt okunur sayı alanıyla aynı kutu (yükseklik, dolgu, kenarlık, sönük metin).
+	// Same box as a read-only number field (height, padding, border, dimmed text).
 	c.open('v', ui.Box{
 		dir:         .row
 		width:       ui.grow()
@@ -400,8 +400,9 @@ fn (mut e Editor) text_row(mut c ui.Context, w &ecs.World, id ecs.EntityID, comp
 	c.property_row_end()
 }
 
-// Sürükleme iptali (Esc): grup geri alınır, yığına girmez. Taşmada değer başlangıca yazılır ve grup normal kapanır.
-// v, iptal anındaki başlangıç değeridir (sayı alanı Esc'te onu döndürür).
+// Drag cancel (Esc): the group is undone and not pushed onto the stack. On overflow the start value is written back and
+// the group closes normally.
+// v is the start value at the moment of cancel (the number field returns it on Esc).
 fn (mut e Editor) cancel_drag(mut srv protocol.Server, id ecs.EntityID, cname string, f ecs.FieldSchema, v f32) {
 	if !e.ins.grouping {
 		return
@@ -410,11 +411,11 @@ fn (mut e Editor) cancel_drag(mut srv protocol.Server, id ecs.EntityID, cname st
 	srv.history_cancel_group() or {
 		e.field_request(mut srv, id, cname, f, v)
 		srv.history_end_group()
-		e.set_note('geri alma geçmişi doldu; değer geri yüklendi')
+		e.set_note('undo history is full; value restored')
 	}
 }
 
-// component.set (tek alan) editör kaynağıyla.
+// component.set (single field) with the editor source.
 fn (mut e Editor) field_request(mut srv protocol.Server, id ecs.EntityID, cname string, f ecs.FieldSchema, v f32) {
 	mut r := ReqBuf{}
 	r.begin('component.set')
@@ -427,25 +428,25 @@ fn (mut e Editor) field_request(mut srv protocol.Server, id ecs.EntityID, cname 
 	} else {
 		r.param_f32('value', v)
 	}
-	_ = editor_request(mut e, mut srv, r.end(), 'istek')
+	_ = editor_request(mut e, mut srv, r.end(), 'request')
 }
 
-// component.add / component.remove (bileşen adıyla, değersiz).
+// component.add / component.remove (by component name, no value).
 fn (mut e Editor) comp_request(mut srv protocol.Server, method string, id ecs.EntityID, cname string) {
 	mut r := ReqBuf{}
 	r.begin(method)
 	r.param_entity('entity', id)
 	r.param_str('component', cname)
-	_ = editor_request(mut e, mut srv, r.end(), 'istek')
+	_ = editor_request(mut e, mut srv, r.end(), 'request')
 }
 
-// Son karede inspektör "Seçim yok" gösterdi mi (okuma; testler için).
+// Did the inspector show "No selection" in the last frame (read; for tests).
 pub fn (e &Editor) inspector_empty() bool {
 	return e.ins.empty
 }
 
-// Son karede bir alan satırında gösterilen değer (sayı alanının çizdiği değerle aynı; bool için 1 ya da 0); yoksa none
-// (testler için).
+// Value shown in a field row in the last frame (the same value the number field drew; 1 or 0 for bool); none if there is none
+// (for tests).
 pub fn (e &Editor) inspector_shown(comp u16, field u16) ?f32 {
 	for k in 0 .. e.ins.nhits {
 		h := e.ins.hits[k]
@@ -456,7 +457,7 @@ pub fn (e &Editor) inspector_shown(comp u16, field u16) ?f32 {
 	return none
 }
 
-// Son karede salt okunur (entity, symbol) alan satırının metni; yoksa none (testler için).
+// Text of the read-only (entity, symbol) field row in the last frame; none if there is none (for tests).
 pub fn (e &Editor) inspector_text(comp u16, field u16) ?string {
 	for k in 0 .. e.ins.nhits {
 		h := e.ins.hits[k]

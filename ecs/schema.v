@@ -5,10 +5,10 @@ import strconv
 pub const max_components = 64
 pub const max_fields = 16
 
-// Min/max verilmeyen alanlar için f32 aralığı; f32 alanın hiçbir değeri dışarıda kalmaz.
+// Field range for fields without min/max: the full f32 range; no value of an f32 field is excluded.
 const default_range = 3.4028234663852886e38
 
-// Betik alanları için sayısal kimlik; register[T] bunu .symbol olarak eşler.
+// Numeric id for script fields; register[T] maps it to .symbol.
 pub type Symbol = u32
 
 pub enum FieldType as u8 {
@@ -29,7 +29,7 @@ pub fn (t FieldType) name() string {
 	}
 }
 
-// Depolamadaki bayt boyu; entity 8 bayt (EntityID u64).
+// Byte size in storage; entity is 8 bytes (EntityID u64).
 pub fn (t FieldType) size() u32 {
 	return match t {
 		.f32_, .i32_, .bool_, .symbol { u32(4) }
@@ -46,7 +46,7 @@ pub mut:
 	max      f64
 	desc     string
 	readonly bool
-	// min ya da max öznitelikle açıkça verildiyse true: varsayılan ±f32 aralığı değildir.
+	// True if min or max was given explicitly: it is not the default ±f32 range.
 	ranged bool
 }
 
@@ -55,7 +55,7 @@ pub:
 	id     u16
 	name   string
 	fields []FieldSchema
-	// define ile çalışma zamanında eklenen bileşen.
+	// Component added at runtime with define.
 	script bool
 }
 
@@ -68,16 +68,16 @@ pub fn (s &ComponentSchema) field_index(name string) ?u16 {
 	return none
 }
 
-// Önce register[T] ile statik bileşenler, sonra define ile betik bileşenleri id alır.
+// First the static components with register[T], then the script components get ids with define.
 pub struct Registry {
 mut:
 	comps []ComponentSchema
-	// İlk define'da comps.len değeri; statik bileşenler [0, static_n) aralığındadır.
+	// The comps.len value at the first define; static components are in the range [0, static_n).
 	static_n u16
 	defined  bool
 }
 
-// Tip başına varsayılan alan: f32 ve i32 tam aralık, diğerleri 0..0 (aralıksız).
+// Default field per type: f32 and i32 full range, others 0..0 (no range).
 pub fn default_field(name string, typ FieldType) FieldSchema {
 	return match typ {
 		.f32_ { FieldSchema{name: name, typ: typ, min: -default_range, max: default_range} }
@@ -88,20 +88,20 @@ pub fn default_field(name string, typ FieldType) FieldSchema {
 
 pub fn (mut r Registry) register[T]() !u16 {
 	if r.defined {
-		return error('statik bileşen tanımdan sonra kaydedilemez: ${T.name}')
+		return error('static component cannot be registered after a define: ${T.name}')
 	}
 	if r.comps.len >= max_components {
-		return error('bileşen üst sınırı aşıldı: ${max_components}')
+		return error('component limit exceeded: ${max_components}')
 	}
-	// T.name modül önekiyle gelir (ecs.Transform); önek atılır.
+	// T.name comes with the module prefix (ecs.Transform); the prefix is dropped.
 	name := T.name.all_after_last('.')
 	if r.find(name) != none {
-		return error('bileşen zaten kayıtlı: ${name}')
+		return error('component already registered: ${name}')
 	}
 	mut fields := []FieldSchema{}
 	$for f in T.fields {
 		mut t := FieldType.f32_
-		// EntityID u64 takma adıdır; ayrı bir dal olarak entity tipine eşlenir.
+		// EntityID is an alias of u64; it maps to the entity type as a separate branch.
 		$if f.typ is f32 {
 			t = .f32_
 		} $else $if f.typ is i32 {
@@ -113,12 +113,12 @@ pub fn (mut r Registry) register[T]() !u16 {
 		} $else $if f.typ is Symbol {
 			t = .symbol
 		} $else {
-			return error('desteklenmeyen alan tipi: ${name}.${f.name}')
+			return error('unsupported field type: ${name}.${f.name}')
 		}
 		mut fs := default_field(f.name, t)
 		fs.name = f.name
-		// Öznitelik biçimi: `unit: 'm'`; tek kelimelik olan `readonly` gibi bayraktır.
-		// Bilinmeyen anahtar hata verir: yazım hatası (ör. `unt`) sessizce yutulmaz.
+		// Attribute form: `unit: 'm'`; a single-word one like `readonly` is a flag.
+		// An unknown key is an error: a typo (e.g. `unt`) is not swallowed silently.
 		for attr in f.attrs {
 			parts := attr.split_nth(': ', 2)
 			if parts.len == 1 {
@@ -126,7 +126,7 @@ pub fn (mut r Registry) register[T]() !u16 {
 					fs.readonly = true
 					continue
 				}
-				return error('bilinmeyen öznitelik: ${name}.${f.name} (${parts[0]})')
+				return error('unknown attribute: ${name}.${f.name} (${parts[0]})')
 			}
 			value := parts[1].trim("'")
 			match parts[0] {
@@ -139,24 +139,24 @@ pub fn (mut r Registry) register[T]() !u16 {
 				'min' {
 					fs.ranged = true
 					fs.min = strconv.atof64(value) or {
-						return error('min sayıya çevrilemedi: ${name}.${f.name}')
+						return error('min is not a number: ${name}.${f.name}')
 					}
 				}
 				'max' {
 					fs.ranged = true
 					fs.max = strconv.atof64(value) or {
-						return error('max sayıya çevrilemedi: ${name}.${f.name}')
+						return error('max is not a number: ${name}.${f.name}')
 					}
 				}
 				else {
-					return error('bilinmeyen öznitelik: ${name}.${f.name} (${parts[0]})')
+					return error('unknown attribute: ${name}.${f.name} (${parts[0]})')
 				}
 			}
 		}
 		fields << fs
 	}
 	if fields.len > max_fields {
-		return error('alan üst sınırı aşıldı: ${name} (${max_fields})')
+		return error('field limit exceeded: ${name} (${max_fields})')
 	}
 	id := u16(r.comps.len)
 	r.comps << ComponentSchema{
@@ -175,41 +175,41 @@ pub fn (r &Registry) static_count() u16 {
 	return if r.defined { r.static_n } else { u16(r.comps.len) }
 }
 
-// Çalışma zamanında bileşen tanımlar; hata olursa kayıt değişmez.
+// Defines a component at runtime; on error the registry does not change.
 pub fn (mut r Registry) define(name string, fields []FieldSchema) !u16 {
 	if r.comps.len >= max_components {
-		return error('bileşen üst sınırı aşıldı: ${max_components}')
+		return error('component limit exceeded: ${max_components}')
 	}
 	if !is_identifier(name) {
-		return error('geçersiz bileşen adı: "${name}"')
+		return error('invalid component name: "${name}"')
 	}
 	if r.find(name) != none {
-		return error('bileşen zaten kayıtlı: ${name}')
+		return error('component already registered: ${name}')
 	}
 	if fields.len == 0 || fields.len > max_fields {
-		return error('alan sayısı 1..${max_fields} olmalı: ${name}')
+		return error('field count must be 1..${max_fields}: ${name}')
 	}
 	for i, f in fields {
 		if !is_identifier(f.name) {
-			return error('geçersiz alan adı: ${name}."${f.name}"')
+			return error('invalid field name: ${name}."${f.name}"')
 		}
 		for g in fields[..i] {
 			if g.name == f.name {
-				return error('alan adı tekrarlı: ${name}.${f.name}')
+				return error('duplicate field name: ${name}.${f.name}')
 			}
 		}
 		if f.ranged && f.typ != .f32_ && f.typ != .i32_ {
-			return error('aralık yalnız f32 ve i32 alanda olabilir: ${name}.${f.name}')
+			return error('range is only allowed on f32 and i32 fields: ${name}.${f.name}')
 		}
-		// Sınırlar tipin değer aralığında ve sonlu olmalı (NaN de elenir): depolama kesilmesin.
+		// Bounds must be finite and within the value range of the type (NaN is also rejected): storage must not be truncated.
 		lim := if f.typ == .i32_ { 2147483648.0 } else { default_range }
 		lo_ok := f.min >= -lim && f.min <= (if f.typ == .i32_ { 2147483647.0 } else { default_range })
 		hi_ok := f.max >= -lim && f.max <= (if f.typ == .i32_ { 2147483647.0 } else { default_range })
 		if (f.typ == .f32_ || f.typ == .i32_) && !(lo_ok && hi_ok) {
-			return error('min/max ${f.typ.name()} aralığı dışında: ${name}.${f.name}')
+			return error('min/max outside the ${f.typ.name()} range: ${name}.${f.name}')
 		}
 		if f.min > f.max {
-			return error('min max değerinden büyük: ${name}.${f.name}')
+			return error('min is greater than max: ${name}.${f.name}')
 		}
 	}
 	if !r.defined {
@@ -217,7 +217,7 @@ pub fn (mut r Registry) define(name string, fields []FieldSchema) !u16 {
 		r.defined = true
 	}
 	id := u16(r.comps.len)
-	// Büyüme eski tamponu bırakmaz (V, GC'siz sızdırır): elle büyütülür.
+	// Growth does not free the old buffer (V leaks without a GC): it is grown manually.
 	if r.comps.len == r.comps.cap {
 		mut bigger := []ComponentSchema{cap: r.comps.cap * 2 + 4}
 		bigger << r.comps
@@ -233,17 +233,17 @@ pub fn (mut r Registry) define(name string, fields []FieldSchema) !u16 {
 	return id
 }
 
-// Betik bileşeninin alanlarını yeniden tanımlar (id ve ad sabit); doğrulama define ile aynıdır, hata olursa kayıt
-// değişmez. Depo göçü World.migrate_script_stores ile yapılır.
+// Redefines the fields of a script component (id and name stay fixed); validation is the same as define, on error the
+// registry does not change. Store migration is done with World.migrate_script_stores.
 pub fn (mut r Registry) redefine(id u16, fields []FieldSchema) ! {
 	if int(id) >= r.comps.len || !r.comps[id].script {
-		return error('yalnız betik bileşeni yeniden tanımlanabilir: ${id}')
+		return error('only a script component can be redefined: ${id}')
 	}
-	// Doğrulama için boş bir kayıtta define denenir (aynı kurallar, tek kaynak).
+	// Define is tried on an empty registry for validation (same rules, one source).
 	mut probe := Registry{}
 	probe.define(r.comps[id].name, fields)!
 	probe.free()
-	// Önce klonlanır, sonra eski dizi bırakılır: fields eski diziyle aynı olsa da güvenli.
+	// Cloned first, then the old array is released: safe even if fields is the old array itself.
 	cloned := fields.clone()
 	unsafe { r.comps[id].fields.free() }
 	r.comps[id] = ComponentSchema{
@@ -254,7 +254,7 @@ pub fn (mut r Registry) redefine(id u16, fields []FieldSchema) ! {
 	}
 }
 
-// clone'un ya da define'ların V heap'teki dizilerini bırakır; ikinci çağrı zararsızdır.
+// Releases the V heap arrays created by clone or define; a second call is harmless.
 pub fn (mut r Registry) free() {
 	for i in 0 .. r.comps.len {
 		unsafe { r.comps[i].fields.free() }
@@ -264,8 +264,8 @@ pub fn (mut r Registry) free() {
 	r.defined = false
 }
 
-// Yalnız geri alma içindir: define'ın hemen ardından başarısız olan depo ekleme sonrası kaydı n bileşene indirir.
-// n statik sayıya düşerse define bilgisi de sıfırlanır.
+// For rollback only: shrinks the registry back to n components when adding the store right after a define fails.
+// If n drops to the static count, the define info is also reset.
 pub fn (mut r Registry) truncate(n u16) {
 	if int(n) >= r.comps.len {
 		return
@@ -280,7 +280,7 @@ pub fn (mut r Registry) truncate(n u16) {
 	}
 }
 
-// Alanlar dahil tam bağımsız kopya: kopyaya yapılan tanım orijinali değiştirmez.
+// A fully independent copy including the fields: a define on the copy does not change the original.
 pub fn (r &Registry) clone() Registry {
 	mut out := Registry{
 		comps:    []ComponentSchema{cap: r.comps.len}
@@ -298,7 +298,7 @@ pub fn (r &Registry) clone() Registry {
 	return out
 }
 
-// Ad, tip, sıra, aralık, birim, açıklama ve salt okunurluk; id ve script karşılaştırılmaz.
+// Name, type, order, range, unit, description and read-only; id and script are not compared.
 pub fn same_layout(a ComponentSchema, b ComponentSchema) bool {
 	if a.name != b.name || a.fields.len != b.fields.len {
 		return false

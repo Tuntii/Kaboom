@@ -16,7 +16,7 @@ fn count_kind(l &DrawList, kind DrawKind) u32 {
 	return n
 }
 
-// Renk eşleşen ilk rect komutunu döner (kutu konumu için).
+// Returns the first rect command with the matching color (for the box position).
 fn find_rect(l &DrawList, color Color) DrawCmd {
 	for i in 0 .. l.len() {
 		cmd := l.at(i)
@@ -24,7 +24,7 @@ fn find_rect(l &DrawList, color Color) DrawCmd {
 			return cmd
 		}
 	}
-	panic('rect bulunamadı')
+	panic('rect not found')
 }
 
 fn test_row_padding_gap() {
@@ -178,7 +178,7 @@ fn test_long_text_clipped_to_parent() {
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
 	c.begin(Input{}, 400, 100, 1.0)
 	c.open('clipped', Box{ width: fixed(60), height: fixed(30), clip: true })
-	c.text('Çok uzun bir metin satırı burada kırpılmalı ve taşmamalı', .body, text_primary)
+	c.text('A very long line of text that must be truncated here and must not overflow', .body, text_primary)
 	c.close()
 	l := c.end()
 	assert count_kind(l, .glyph) > 0
@@ -257,7 +257,7 @@ fn test_prev_rect_available_next_frame() {
 	c.begin(Input{}, 200, 200, 1.0)
 	c.open('panel', Box{ width: fixed(40), height: fixed(30) })
 	c.close()
-	r := c.prev_rect(panel) or { panic('önceki kare dikdörtgeni yok') }
+	r := c.prev_rect(panel) or { panic('no previous frame rectangle') }
 	assert r.w == 40
 	assert r.h == 30
 	c.end()
@@ -322,7 +322,7 @@ fn test_grow_min_raises_child() {
 	assert find_rect(l, surface_hover).w == 75
 }
 
-// Kırpılmış ebeveynin dışındaki çocuk hiçbir komut üretmez.
+// A child outside its clipped parent produces no command.
 fn test_child_outside_clip_emits_nothing() {
 	mut atl := layout_atlas(1.0)
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -337,7 +337,7 @@ fn test_child_outside_clip_emits_nothing() {
 	assert l.len() == 0
 }
 
-// Fit ebeveyn, grow çocukların en küçük (içerik) genişliğini alır; çocuklar o genişliğe dolar.
+// A fit parent is sized by the minimum (content) widths of its grow children; the children fill that width.
 fn test_grow_child_contributes_min_content_to_fit_parent() {
 	mut atl := layout_atlas(1.0)
 	w_short := atl.measure('abc', .body)
@@ -362,16 +362,16 @@ fn test_grow_child_contributes_min_content_to_fit_parent() {
 	assert b.sz[0] == w_long
 }
 
-// Kimliğin ilk düğümü (test yardımcısı).
+// The first node of an id (test helper).
 fn layout_node(c &Context, id u32) Node {
 	for i in 0 .. c.n {
 		if c.nodes[i].id == id {
 			return c.nodes[i]
 		}
 	}
-	panic('düğüm yok')
+	panic('no node')
 }
-// Ayırıcı ve kenarlık: fiziksel kalınlık her konumda aynı tamsayı; 1.25 ve 1.5 ölçeklerinde.
+// Separator and border: the physical thickness is the same whole number at every position, at 1.25 and 1.5 scales.
 fn test_hairlines_and_borders_integer_thickness() {
 	for sc in [f32(1.25), f32(1.5)] {
 		want := f32(math.max(f64(1), math.floor(1 * f64(sc) + 0.5)))
@@ -409,7 +409,7 @@ fn test_hairlines_and_borders_integer_thickness() {
 	}
 }
 
-// Kırpma dışındaki satırların alt ağaçlarına inilmez: görünür satırlar kadar ziyaret, çıktı değişmez.
+// Rows outside the clip are not descended into: only visible rows are visited, and the output does not change.
 fn test_paint_skips_offclip_subtrees() {
 	mut atl := layout_atlas(1.0)
 	mut c := Context.new(&atl, 4096, 8192) or { panic(err) }
@@ -432,7 +432,7 @@ fn test_paint_skips_offclip_subtrees() {
 	}
 	c.close()
 	l := c.end()
-	// 100 px kutuda 4 satır (kısmen görünen dahil) ve kutu: ziyaret sayısı satır mertebesinde.
-	assert c.paint_visits() <= 12, 'ziyaret: ${c.paint_visits()}'
-	assert l.len() == 4, 'komut: ${l.len()}'
+	// In a 100 px box: 4 rows (including the partly visible one) and the box; the visit count is on the order of the rows.
+	assert c.paint_visits() <= 12, 'visits: ${c.paint_visits()}'
+	assert l.len() == 4, 'commands: ${l.len()}'
 }

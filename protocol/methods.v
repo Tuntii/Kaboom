@@ -8,192 +8,197 @@ import os
 import sim
 import vscript
 
-// Entity id JSON'da tamsayıdır ve 2^48 altında kalir (index 32 bit, nesil 16 bit).
+// An entity id is an integer in JSON and stays below 2^48 (index 32 bits, generation 16 bits).
 const entity_id_limit = 281474976710656.0
 const max_f32 = 3.4028234663852886e38
 const symbol_limit = 4294967296.0
 
-// Doğrulanmış bir bileşen yazımı: alan indeksi ve f32 bit deseni.
+// A verified component write: the field index and the f32 bit pattern.
 struct FieldWrite {
 	field u16
 mut:
 	bits u64
 }
 
-// Bir bileşen ve yazimlari; spawn ve component.add bunu kuyruga çevirir.
+// A component and its writes; spawn and component.add turn it into a queue entry.
 struct Plan {
 	comp u16
 mut:
 	writes []FieldWrite
 }
 
-// schema.commands tablosu: her metot icin params ve result açıklamasi.
+// The schema.commands table: the params and result description for each method.
 struct CommandDoc {
 	method string
 	params string
 	result string
 }
 
-// Yol alan altı metodun (scene.load, scene.save, script.load {path}, record.stop, replay.run, capture.screenshot) ortak kuralı.
-const root_rule = '--root verilmişse path kökün içinde olmalı (mutlak ya da düz göreli, .. çözülmüş, Windows\'ta büyük/küçük harf duyarsız), yoksa 1014 path_outside_root; reddedilenler: sürücüye göreli yol (C:x), sürücüsüz kök-göreli yol (\\x; geçerli sürücüye çözülür, kökün içine düşmedikçe reddedilir), Windows\'ta ayrılmış aygıt adları (CON, NUL, COM1 ...) ve ilk iki karakterden sonra ":" içeren yol; sembolik bağlar ve birleşim noktaları çözülmez; başarılı sonuçta dönen path, io_error data.path ve derleme hatası file normal mutlak yoldur (1014 data.path gönderilen ham yolu gösterir); kök yoksa kısıt yok'
+// The rule shared by the six path-taking methods (scene.load, scene.save, script.load {path}, record.stop, replay.run, capture.screenshot).
+const root_rule = 'when --root is given, the path must be inside the root (absolute or plain relative, .. resolved, case-insensitive on Windows), otherwise 1014 path_outside_root; rejected: a drive-relative path (C:x), a drive-less root-relative path (\\x; it is resolved against the current drive and is rejected unless it falls inside the root), a reserved device name on Windows (CON, NUL, COM1 ...), and a path that contains ":" after its first two characters; symbolic links and junction points are not resolved; in a successful result, the returned path, io_error data.path and the compile error file are the normalized absolute path (1014 data.path shows the raw path that was sent); with no root there is no restriction'
 
-// Alan değerlerinin JSON biçimi; değer alan komutlarının docs satırlarında ortaktır.
-const value_forms = 'value: f32 sayı (yazarken sonlu olmalı; entity.get ve .vscene sonsuz/NaN için "inf", "-inf", "nan" metnini kullanır), i32 tamsayı, bool true/false, entity tamsayı id ya da null, symbol 0..4294967295 tamsayı'
+// The JSON form of field values; it is shared across the docs lines of the commands that take a value.
+const value_forms = 'value: f32 number (must be finite when written; entity.get and .vscene use the text "inf", "-inf", "nan" for infinite and NaN values), i32 integer, bool true/false, entity integer id or null, symbol integer 0..4294967295'
 
 const command_docs = [
 	CommandDoc{
 		method: 'entity.spawn'
 		params: '{"components"?: {"<Comp>": {"<field>": value}}}; ${value_forms}'
-		result: '{"entity": id}; id değerleri yalnız mevcut dünya için geçerlidir; scene.load/sim.reset sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; Editör karşılığı: Hiyerarşi → Ekle'
+		result: '{"entity": id}; id values are valid only for the current world; after scene.load/sim.reset, old id values are invalid and may match another entity; Editor equivalent: Hierarchy → Add'
+	},
+	CommandDoc{
+		method: 'entity.clone'
+		params: '{"entity": id}'
+		result: '{"entity": id}; all component and field values of the template (including prev_*) are copied to a new entity as they are, after the pending script commands are applied; an entity field that points to the template still points to the template in the copy; undone like entity.spawn; errors: -32602 the template is not alive, 1006 capacity; Editor equivalent: Hierarchy → Duplicate (Ctrl+D)'
 	},
 	CommandDoc{
 		method: 'entity.despawn'
 		params: '{"entity": id}'
-		result: '{}; Editör karşılığı: Hiyerarşi → Sil (Delete)'
+		result: '{}; Editor equivalent: Hierarchy → Delete (Delete)'
 	},
 	CommandDoc{
 		method: 'component.add'
 		params: '{"entity": id, "component": "<Comp>", "values"?: {"<field>": value}}; ${value_forms}'
-		result: '{}; Editör karşılığı: Inspector → Bileşen ekle'
+		result: '{}; Editor equivalent: Inspector → Add component'
 	},
 	CommandDoc{
 		method: 'component.remove'
 		params: '{"entity": id, "component": "<Comp>"}'
-		result: '{}; Editör karşılığı: Inspector → bileşen başlığı, çöp kutusu'
+		result: '{}; Editor equivalent: Inspector → component header, trash icon'
 	},
 	CommandDoc{
 		method: 'component.set'
 		params: '{"entity": id, "component": "<Comp>", "field": "<field>", "value": value}; ${value_forms}'
-		result: '{}; Editör karşılığı: Inspector → alanlar; sahne gizmosu'
+		result: '{}; Editor equivalent: Inspector → fields; scene gizmo'
 	},
 	CommandDoc{
 		method: 'entity.get'
 		params: '{"entity": id}'
-		result: '{"entity": id, "index": n, "generation": n, "components": {"<Comp>": {"<field>": value}}}; ${value_forms}; sonlu olmayan f32 değerler metin olarak döner; Editör karşılığı: Inspector'
+		result: '{"entity": id, "index": n, "generation": n, "components": {"<Comp>": {"<field>": value}}}; ${value_forms}; non-finite f32 values are returned as text; Editor equivalent: Inspector'
 	},
 	CommandDoc{
 		method: 'query.entities'
 		params: '{"with": ["<Comp>", ...], "limit"?: n}'
-		result: '{"entities": [id, ...], "count": n}; index artan sırada; count limit oncesi toplam; Editör karşılığı: Hiyerarşi'
+		result: '{"entities": [id, ...], "count": n}; in ascending index order; count is the total before the limit; Editor equivalent: Hierarchy'
 	},
 	CommandDoc{
 		method: 'schema.components'
 		params: 'none'
-		result: '{"components": [{"id", "name", "script": bool, "fields": [{"name", "type": "f32"|"i32"|"bool"|"entity"|"symbol", "unit", "min", "max", "desc", "readonly"}]}]}; script true olan bileşenler component.define ile tanımlanmıştır; bool, entity ve symbol alanlarında min ve max null; Editör karşılığı: Inspector → bileşen şeması'
+		result: '{"components": [{"id", "name", "script": bool, "fields": [{"name", "type": "f32"|"i32"|"bool"|"entity"|"symbol", "unit", "min", "max", "desc", "readonly"}]}]}; components with script true were defined with component.define; for bool, entity and symbol fields, min and max are null; Editor equivalent: Inspector → component schema'
 	},
 	CommandDoc{
 		method: 'schema.commands'
 		params: 'none'
-		result: '{"commands": [{"method", "params", "result"}]}; Editör karşılığı: Protokol → Komut başvurusu'
+		result: '{"commands": [{"method", "params", "result"}]}; Editor equivalent: Protocol → Command reference'
 	},
 	CommandDoc{
 		method: 'sim.step'
 		params: '{"n": 1..1000000}'
-		result: '{"tick": n}; Editör karşılığı: Araç çubuğu → Adım (F10)'
+		result: '{"tick": n}; Editor equivalent: Toolbar → Step (F10)'
 	},
 	CommandDoc{
 		method: 'sim.reset'
 		params: 'none'
-		result: '{}; dünyayı, kuyruğu, kaydı ve geçmişi sıfırlar; yüklü betikler aynı yükleme sırasıyla korunur (script_id değişmez), çalışma zamanı hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, sıfırlamadan sonra eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; aktif kayıt varken 1008; betik bileşeni varken yeni dünya kurulamazsa (bileşen depoları script_component_bytes sınırını aşarsa) 1015; Editör karşılığı: Protokol → Dünyayı sıfırla (onay şeridiyle)'
+		result: '{}; resets the world, the queue, the recording and the history; loaded scripts are kept in the same load order (script_id does not change), and the runtime error ring is emptied; id values are valid only for the current world, after the reset old id values are invalid and may match another entity; 1008 while a recording is active; 1015 if the new world cannot be built while a script component exists (when the component stores exceed the script_component_bytes limit); Editor equivalent: Protocol → Reset world (with the confirmation strip)'
 	},
 	CommandDoc{
 		method: 'component.define'
 		params: '{"name": string, "fields": [{"name": string, "type": "f32"|"i32"|"bool"|"entity"|"symbol", "min"?: number, "max"?: number, "unit"?: string, "desc"?: string, "readonly"?: bool}]}'
-		result: '{"id": n}; 1..16 alan; min ve max yalnız f32 ve i32 alanda (verilmeyen uç tipin tam aralığıdır); bilinmeyen anahtar, bilinmeyen tip ve geçersiz ad -32602; aynı düzenle yeniden tanım hiçbir şey yapmaz ve mevcut id döner; bileşenler asla silinmez (sim.reset ve scene.load tanımları korur); aktif kayıt varken 1008; bileşen arenası ya da 64 bileşen sınırı dolduysa 1015 component_budget; farklı düzenle yeniden tanım ya da statik bileşen adı 1016 component_conflict. Değerler JSON\'da: f32 sayı (yazarken sonlu; entity.get ve .vscene "inf", "-inf", "nan" metni), i32 aralıktaki tamsayı, bool true/false, entity tamsayı id (0..2^48-1) ya da null, symbol 0..4294967295 tamsayı; Editör karşılığı: Betikler paneli → @component betiği yükle (ayrı form yok)'
+		result: '{"id": n}; 1..16 fields; min and max only on f32 and i32 fields (an omitted bound defaults to the limit of the type\'s full range); an unknown key, an unknown type or an invalid name gives -32602; redefining with the same layout does nothing and returns the existing id; components are never removed (sim.reset and scene.load keep the definitions); 1008 while a recording is active; 1015 component_budget if the component arena or the 64-component limit is full; redefining with a different layout or a static component name gives 1016 component_conflict. Values in JSON: f32 number (finite when written; entity.get and .vscene use the text "inf", "-inf", "nan"), i32 integer in the i32 range, bool true/false, entity integer id (0..2^48-1) or null, symbol integer 0..4294967295; Editor equivalent: Scripts panel → load a @component script (no separate form)'
 	},
 	CommandDoc{
 		method: 'sim.state_hash'
 		params: 'none'
-		result: '{"tick": n, "hash": "0x<16 hex>"}; Editör karşılığı: Protokol → Durum hash\'i'
+		result: '{"tick": n, "hash": "0x<16 hex>"}; Editor equivalent: Protocol → State hash'
 	},
 	CommandDoc{
 		method: 'sim.physics_stats'
 		params: 'none'
-		result: '{"contacts", "dropped_contacts", "dynamic", "static_circles", "walls", "dropped_statics", "dropped_events" (on_collision olay tamponuna sığmayan temaslar), "dropped_spawn_events", "dropped_runtime_errors", "cell_size"}; son sim.step tick için sayaçlar (dropped_spawn_events ve dropped_runtime_errors birikimlidir); Editör karşılığı: Protokol → Fizik istatistikleri'
+		result: '{"contacts", "dropped_contacts", "dynamic", "static_circles", "walls", "dropped_statics", "dropped_events" (contacts that do not fit in the on_collision event buffer), "dropped_spawn_events", "dropped_runtime_errors", "cell_size"}; counters for the last sim.step tick (dropped_spawn_events and dropped_runtime_errors are cumulative); Editor equivalent: Protocol → Physics stats'
 	},
 	CommandDoc{
 		method: 'sim.pause'
 		params: 'none'
-		result: '{"paused": true}; ilerleme durur, sim.step çalışmaya devam eder; Editör karşılığı: Araç çubuğu → Duraklat (F5)'
+		result: '{"paused": true}; the simulation stops advancing on its own, sim.step keeps working; Editor equivalent: Toolbar → Pause (F5)'
 	},
 	CommandDoc{
 		method: 'sim.resume'
 		params: 'none'
-		result: '{"paused": false}; Editör karşılığı: Araç çubuğu → Oynat (F5)'
+		result: '{"paused": false}; Editor equivalent: Toolbar → Play (F5)'
 	},
 	CommandDoc{
 		method: 'capture.screenshot'
 		params: '{"path": string}'
-		result: '{"path", "width", "height"}; pencereli çalışmada (vcore run ve vcore editor; editörde menüden istenirse önceki kare yazılır); headless modda 1013; ${root_rule}; Editör karşılığı: Protokol → Ekran görüntüsü…'
+		result: '{"path", "width", "height"}; in a windowed run (vcore run and vcore editor; in the editor, if requested from the menu, the previous frame is written); 1013 in headless mode; ${root_rule}; Editor equivalent: Protocol → Screenshot…'
 	},
 	CommandDoc{
 		method: 'history.undo'
 		params: 'none'
-		result: '{"applied": bool, "commands": n, "failed": n, "remap": [{"old": id, "new": id}]}; uygulanmadıysa applied false ve "reason": "empty" (boş yığın, hata değil) ya da "editor_group_open" (açık editör grubu içinde reddedilir); yalnız reddedilince neden alanı döner. Açık editör grubu iptali (D1) yalnız editör yazımlarını geri alır; ajan istekleri kendi geri alma adımlarıdır. Aynı alanı iki kaynak değiştirdiyse iptal editörün başlangıç değerini yazar, ajanın adımı yığında kalır; geri alma sırası grupların kapanma sırasını izler, bu yüzden aynı alanda ajan adımının geri alınması editörün ara değerini yazabilir; Editör karşılığı: Araç çubuğu → Geri al (Ctrl+Z)'
+		result: '{"applied": bool, "commands": n, "failed": n, "remap": [{"old": id, "new": id}]}; if it was not applied, applied is false and "reason": "empty" (an empty stack, not an error) or "editor_group_open" (rejected inside an open editor group); the reason field is present only when applied is false. Cancelling an open editor group (D1) only undoes editor writes; agent requests are their own undo steps. If two sources changed the same field, the cancel writes the editor\'s starting value and the agent\'s step stays on the stack; the undo order follows the order in which the groups were closed, so undoing an agent step on the same field can write the editor\'s intermediate value; Editor equivalent: Toolbar → Undo (Ctrl+Z)'
 	},
 	CommandDoc{
 		method: 'history.redo'
 		params: 'none'
-		result: '{"applied": bool, "commands": n, "failed": n, "remap": [{"old": id, "new": id}]}; uygulanmadıysa applied false ve "reason": "empty" (boş yığın, hata değil) ya da "editor_group_open" (açık editör grubu içinde reddedilir); yalnız reddedilince neden alanı döner; Editör karşılığı: Araç çubuğu → Yinele (Ctrl+Y)'
+		result: '{"applied": bool, "commands": n, "failed": n, "remap": [{"old": id, "new": id}]}; if it was not applied, applied is false and "reason": "empty" (an empty stack, not an error) or "editor_group_open" (rejected inside an open editor group); the reason field is present only when applied is false; Editor equivalent: Toolbar → Redo (Ctrl+Y)'
 	},
 	CommandDoc{
 		method: 'record.start'
 		params: 'none'
-		result: '{}; her dünyada çalışır: o anki dünyanın birebir görüntüsü ve tick kayda yazılır; aktif kayıt varken scene.load ve sim.reset reddedilir; Editör karşılığı: Protokol → Kaydı başlat'
+		result: '{}; works in any world: an exact snapshot of the current world and the tick are written to the recording; while a recording is active, scene.load and sim.reset are rejected; Editor equivalent: Protocol → Start recording'
 	},
 	CommandDoc{
 		method: 'record.stop'
 		params: '{"path": string}'
-		result: '{"path", "commands", "end_tick", "hash"}; ${root_rule}; Editör karşılığı: Protokol → Kaydı durdur…'
+		result: '{"path", "commands", "end_tick", "hash"}; ${root_rule}; Editor equivalent: Protocol → Stop recording…'
 	},
 	CommandDoc{
 		method: 'replay.run'
 		params: '{"path": string}'
-		result: '{"end_tick", "hash"}; bileşen düzenini değiştiren bir script.reload/script.load göçünden ÖNCE alınmış kayıt artık yeniden oynatılamayabilir (kayıttaki alan sayıları ve boyutları geçerli düzenle uyuşmazsa 1010); kayıt görüntüsü şema uyumunu alan sayısı ve boyutlarıyla denetler, alan adlarıyla değil; uyuşmazlık io_error (1010); kayıttaki bileşen sayısı bu sunucununkinden farklıysa da 1010 ("recording has N components, this server has M"): kayıt, o anki bileşen tanımlarının aynı sırayla var olmasını ister (önce tanımlayın ya da betiği/sahneyi yükleyin, ya da taze sunucu kullanın); ${root_rule}; Editör karşılığı: Protokol → Kaydı oynat…'
+		result: '{"end_tick", "hash"}; a recording taken BEFORE a script.reload/script.load migration that changes a component layout may no longer be replayable (if the field counts and sizes in the recording do not match the current layout, 1010); the recording snapshot checks schema compatibility by field counts and sizes, not by field names; a mismatch is io_error (1010); if the number of components in the recording differs from this server\'s, it is also 1010 ("recording has N components, this server has M"): the recording requires the component definitions it was made with to exist in the same order (define them first, or load the script/scene, or use a fresh server); ${root_rule}; Editor equivalent: Protocol → Play recording…'
 	},
 	CommandDoc{
 		method: 'scene.save'
 		params: '{"path": string}'
-		result: '{"path", "entities": n, "bytes": n}; .vscene metni <path>.tmp üzerinden atomik olarak yazılır; betik bileşeni varsa sürüm 2 ve "components" şeması yazılır; entity alanları dosyada varlık sırasıdır (entities dizisindeki 0 tabanlı konum), canlı olmayan ya da null başvuru null yazılır; hata io_error (1010) ve eski dosya yerinde kalır; başka betik bileşenleri olan bir sunucuya yeniden kaydetmek anlamca gidiş-dönüş güvenlidir ama bayt bayt aynı değildir; ${root_rule}; Editör karşılığı: Araç çubuğu → Kaydet (Ctrl+S)'
+		result: '{"path", "entities": n, "bytes": n}; the .vscene text is written atomically through <path>.tmp; if there is a script component, version 2 and the "components" schema are written; entity fields are written as the entity\'s index in the file (its 0-based position in the entities array), and a reference that is not alive or is null is written as null; on error it is io_error (1010) and the old file stays in place; saving again on a server that has other script components is round-trip safe in meaning but not byte for byte identical; ${root_rule}; Editor equivalent: Toolbar → Save (Ctrl+S)'
 	},
 	CommandDoc{
 		method: 'scene.load'
 		params: '{"path": string}'
-		result: '{"entities": [id, ...]}; dosya tamamen doğrulanır, sonra dünya sıfırlanıp kurulur ve geçmiş temizlenir; yüklü betikler sim.reset gibi korunur, hata halkası boşalır; id değerleri yalnız mevcut dünya için geçerlidir, scene.load sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; dosyadaki entity alanları varlık sırasıdır (entities dizisindeki 0 tabanlı konum) ya da null; sürüm 2 dosyası betik bileşenlerini kendisi tanımlar (aynı ad aynı düzenle yeniden tanım no-op, farklı düzen ya da statik ad 1016, 64 bileşen sınırı ya da bileşen arenası 1015); hatalar: -32602 (biçim, tip aralığı, varlık sırası aralık dışı; bildirilen min/max yüklemede uygulanmaz, betiğin yazdığı değer olduğu gibi yüklenir; varlık ve alan hatalarında data: entity_index, component, field), -32603 (bellek), 1002 bilinmeyen bileşen, 1003 bilinmeyen alan, 1006 kapasite, 1007 kuyruk dolu, 1008 kayıt aktif, 1009 readonly alan, 1010 io_error, 1014 path_outside_root; yol kuralı: ${root_rule}; kök verilmişken 1024 bayt sınırı mutlak yola uygulanır; doğrulama hataları dünyayı değiştirmez; Editör karşılığı: Araç çubuğu → Aç'
+		result: '{"entities": [id, ...]}; the file is fully validated, then the world is reset and built, and the history is cleared; loaded scripts are kept as in sim.reset, the error ring is emptied; id values are valid only for the current world, after scene.load old id values are invalid and may match another entity; entity fields in the file are entity indexes (0-based positions in the entities array) or null; a version 2 file defines the script components itself (the same name with the same layout is a no-op redefinition, a different layout or a static name gives 1016, the 64-component limit or the component arena gives 1015); errors: -32602 (format, type range, entity index out of range; declared min/max are not applied on load, the value the script wrote is loaded as is; for entity and field errors, data: entity_index, component, field), -32603 (out of memory), 1002 unknown component, 1003 unknown field, 1006 capacity, 1007 queue full, 1008 recording active, 1009 read-only field, 1010 io_error, 1014 path_outside_root; path rule: ${root_rule}; when a root is given, the 1024-byte limit applies to the absolute path; validation errors do not change the world; Editor equivalent: Toolbar → Open'
 	},
 		CommandDoc{
 			method: 'script.load'
 			params: '{"name": string, "source": string | "path": string}'
-			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}], "migrated": ["<Comp>", ...]}; aynı ad yüklüyse script.reload ile aynı atomik yoldan yerinde değişir ve script_id korunur (yükleme sırası indeksi); derleme hatasında ok false, hiçbir şey değişmez ve önceki sürüm (varsa) yüklü kalır; path, scene.load ile aynı yol kuralını izler (en çok 1024 bayt, kök verilmişken mutlak yola uygulanır; okunamazsa io_error 1010); yol kuralı: ${root_rule}; yükleme tick dışında olur; betikteki yeni @component tanımları handler\'lardan önce tanımlanır, aynı düzenli blok no-op\'tur; aynı adla yüklü betiğin yeniden yüklenmesinde betik bileşeninin düzenini değiştiren blok göçtür (migrated: düzeni değişen bileşen adları; yeni ad ya da başka betik farklı düzen bildirirse E_COMPONENT_CONFLICT): önce kuyruk uygulanır, alanlar ad+tip eşleşmesiyle korunur, yeni alanlar varsayılanını (sıfır / null) alır, yeni bileşenler aynı bölgede kurulur ve sığmazsa 1015 ile hiçbir şey değişmez, geçmiş temizlenir, varlık kimlikleri ve tick korunur; diğer yüklü betikler kayıtlı kaynaklarından yeniden derlenir ve biri derlenemezse ok false ve hata, o betiğin file değeriyle döner (hiçbir şey değişmez); çekirdek bileşen adı ve aynı dosyada çelişen bildirim E_COMPONENT_CONFLICT, bir bileşenin alanı aynı dosyada bildirimden önce kullanılıyorsa E_REDEFINE_AFTER_USE; component.define ve sürüm 2 scene.load farklı düzeni yine 1016 ile reddeder; bileşenler asla silinmez; RPC hataları: 1008 (kayıt aktif ve betik bileşen tanımlıyor ya da düzenini değiştiriyor; yalnız kod değişen yükleme kayıtta serbesttir), 1017 busy (düzen göçü gerekiyor ve editör düzenlemesi sürüyor: editör düzenlemesi sürüyor), 1015 (bileşen bütçesi; göçte eski dünya korunur). Editör karşılığı: Betikler paneli → yükle'
+			result: '{"ok": bool, "script_id": n | null, "errors": [{"file", "line", "col", "len", "code", "message", "hint"}], "migrated": ["<Comp>", ...]}; if a script with the same name is already loaded, it is replaced in place through the same atomic path as script.reload and its script_id (the load order index) is kept; on a compile error, ok is false, nothing changes, and the previous version (if any) stays loaded; path follows the same path rule as scene.load (at most 1024 bytes; when a root is given, applied to the absolute path; if it cannot be read, io_error 1010); path rule: ${root_rule}; loading happens outside the tick; new @component definitions in the script are defined before the handlers, and a block with an identical layout is a no-op; when a script with the same name is reloaded, a block that changes the layout of a script component is a migration (migrated: names of the components whose layout changed; a script under a new name, or another script, that declares a different layout gives E_COMPONENT_CONFLICT): the queue is applied first, fields are kept by name+type match, new fields get their defaults (zero / null), new components are built in the same region and if they do not fit, 1015 and nothing changes, the history is cleared, entity ids and the tick are kept; other loaded scripts are recompiled from their stored sources, and if one cannot be compiled, ok is false and the error is returned with that script\'s file value (nothing changes); a core component name and a conflicting declaration in the same file give E_COMPONENT_CONFLICT, and if a component\'s field is used in the same file before its declaration, E_REDEFINE_AFTER_USE; component.define and version 2 scene.load still reject a different layout with 1016; components are never removed; RPC errors: 1008 (a recording is active and the script defines or changes the layout of a component; a load that changes only code is allowed during a recording), 1017 busy (a layout migration is needed while an editor edit is in progress), 1015 (component budget; on migration the old world is kept). Editor equivalent: Scripts panel → load'
 		},
 		CommandDoc{
 			method: 'script.reload'
 			params: '{"name": string}'
-			result: 'script.load ile aynı sonuç ({"ok", "script_id", "errors", "migrated"}); betiğin yüklendiği yolu yeniden okur ve script.load {path} ile aynı atomik yoldan geçirir (kod değişikliği hash\'i değiştirmez; düzen değişikliği göçtür ve sim.state_hash değişebilir); source ile yüklenen betikte -32602 ("kaynakla yüklendi; script.load ile yeniden gönder"), yüklü olmayan ad -32602, okunamayan yol io_error 1010; kayıt aktifken düzen değişikliği ya da yeni bileşen tanımı 1008 (yalnız kod değişikliği serbest); düzen göçü sürerken açık editör düzenlemesi varsa 1017; ok false iken hiçbir şey değişmez. Editör karşılığı: Betikler paneli → yeniden yükle (ve dosya izleyicisi)'
+			result: 'the same result as script.load ({"ok", "script_id", "errors", "migrated"}); rereads the path the script was loaded from and passes it through the same atomic path as script.load {path} (a code change does not change the hash; a layout change is a migration and sim.state_hash may change); for a script loaded from inline source, -32602 ("loaded from source; resend with script.load"); a name that is not loaded gives -32602; an unreadable path gives io_error 1010; while a recording is active, a layout change or a new component definition gives 1008 (only a code change is allowed); 1017 if a layout migration is needed while an editor edit is open; when ok is false, nothing changes. Editor equivalent: Scripts panel → reload (and the file watcher)'
 		},
 		CommandDoc{
 			method: 'script.unload'
 			params: '{"name": string}'
-			result: '{}; yüklü olmayan ad -32602; Editör karşılığı: Betikler paneli → kaldır'
+			result: '{}; a name that is not loaded gives -32602; Editor equivalent: Scripts panel → unload'
 		},
 		CommandDoc{
 			method: 'script.list'
 			params: 'none'
-			result: '{"scripts": [{"script_id": n, "name", "handlers": ["on_tick", ...], "source_hash": "0x<16 hex>", "path": string | null, "compile_errors": [{"file", "line", "col", "len", "code", "message", "hint"}], "missing": bool}]}; yükleme sırasıyla; source_hash kaynağın 64 bit FNV-1a değeridir; path yalnız dosyadan yüklenen betikte vardır (source ile yüklenende null, script.reload yapılamaz); compile_errors son başarısız yeniden yüklemenin derleme hatalarıdır, başarılı yüklemeden sonra []; missing (bool): izlenen dosya yok; yüklü sürüm çalışmaya devam eder; Editör karşılığı: Betikler paneli → liste'
+			result: '{"scripts": [{"script_id": n, "name", "handlers": ["on_tick", ...], "source_hash": "0x<16 hex>", "path": string | null, "compile_errors": [{"file", "line", "col", "len", "code", "message", "hint"}], "missing": bool}]}; in load order; source_hash is the 64-bit FNV-1a value of the source; path is present only for a script loaded from a file (null for a script loaded from inline source, where script.reload is not possible); compile_errors are the compile errors of the last failed reload, and are [] after a successful load; missing (bool): the watched file does not exist; the loaded version keeps running; Editor equivalent: Scripts panel → list'
 		},
 		CommandDoc{
 			method: 'script.errors'
 			params: '{"since_tick"?: n}'
-			result: '{"errors": [{"tick", "script", "kind": "error"|"info", "line", "col", "entity", "code"?, "message", "value"?}], "dropped": n}; kind error kayıtlarında code (E_FUEL gibi), log kayıtlarında (info) value (sayı, bool, null ya da varlık id) bulunur; sonlu olmayan f64 değerler "inf", "-inf" ve "nan" metni olarak döner (null yalnız nil değeridir); eskiden yeniye; Editör karşılığı: Betikler paneli → çalışma hataları'
+			result: '{"errors": [{"tick", "script", "kind": "error"|"info", "line", "col", "entity", "code"?, "message", "value"?}], "dropped": n}; records of kind "error" have a code (such as E_FUEL), and log records (kind "info") have a value (a number, bool, null or entity id); non-finite f64 values are returned as the text "inf", "-inf" and "nan" (null means only nil); from oldest to newest; Editor equivalent: Scripts panel → runtime errors'
 		},
 		CommandDoc{
 			method: 'schema.script'
 			params: 'none'
-			result: '{"events", "statements", "expressions", "types", "builtins": [{"id", "name", "arity", "args", "ret", "desc"}], "error_codes": [{"code", "template", "desc"}], "opcodes": [{"name", "value", "format", "meaning"}]}; docs/vscript.md ile aynı tablolardan (vscript/reference.v); Editör karşılığı: Betikler paneli → hata açıklamaları'
+			result: '{"events", "statements", "expressions", "types", "builtins": [{"id", "name", "arity", "args", "ret", "desc"}], "error_codes": [{"code", "template", "desc"}], "opcodes": [{"name", "value", "format", "meaning"}]}; from the same tables as docs/vscript.md (vscript/reference.v); Editor equivalent: Scripts panel → error descriptions'
 		},
 ]
 
-// Protokolün metot adları (command_docs sırasıyla); editör eşlik tablosu ve testler bunu kullanır.
+// The protocol's method names (in command_docs order); the editor's parity table and the tests use this.
 pub fn command_names() []string {
 	mut out := []string{cap: command_docs.len}
 	for d in command_docs {
@@ -212,8 +217,26 @@ fn (mut s Server) entity_spawn(p Val) !Val {
 	return kv('entity', num(f64(u64(e))))
 }
 
-// Bir varlığın bileşen nesnesinden planları üretir (entity.spawn ve scene.load ortak yolu); dünyaya dokunmaz.
-// Yinelenen anahtarda yalnız son değer geçerlidir. scene: .vscene değerleri kabul edilir.
+// entity.clone: the same `.clone` command as the script builtin; every component and field bit is copied at the barrier.
+fn (mut s Server) entity_clone(p Val) !Val {
+	e := entity_param(p)!
+	// Pending script commands land first: they can change or delete the template.
+	if s.engine.flush() > 0 {
+		s.changes++
+	}
+	if !s.engine.world.is_alive(e) {
+		return invalid_params('entity ${u64(e)} is not alive')
+	}
+	r := s.commit_one(cmd.Command{
+		kind:   .clone
+		source: s.source
+		entity: e
+	})!
+	return kv('entity', num(f64(u64(r.entity))))
+}
+
+// Produces the plans from an entity's component object (the common path of entity.spawn and scene.load); does not touch the world.
+// On a duplicate key only the last value is valid. scene: .vscene values are accepted.
 fn (s &Server) component_plans(reg &ecs.Registry, comps Val, scene bool) ![]Plan {
 	mut plans := []Plan{cap: comps.child_count()}
 	mut ok := false
@@ -242,7 +265,7 @@ fn (s &Server) component_plans(reg &ecs.Registry, comps Val, scene bool) ![]Plan
 	return plans
 }
 
-// Spawn bir komut, her bileşen bir add, her alan bir set: hepsi kuyrukta sığmalı.
+// Spawn is one command, each component is an add, each field is a set: all of them must fit in the queue.
 fn (s &Server) check_queue_slots(plans []Plan) ! {
 	mut need := u64(1)
 	for pl in plans {
@@ -253,20 +276,20 @@ fn (s &Server) check_queue_slots(plans []Plan) ! {
 	}
 }
 
-// Planları bir varlığa dönüştürür: önce spawn (id'yi alır), sonra her bileşen bir add, her alan bir set.
-// Çağıran kuyruk sığmasını check_queue_slots ile önceden denetler.
+// Turns the plans into an entity: first spawn (it takes the id), then each component is an add, each field is a set.
+// The caller checks in advance, with check_queue_slots, that the queue has room.
 fn (mut s Server) spawn_planned(plans []Plan) !ecs.EntityID {
-	// Spawn ve bileşen yazımları tek geçmiş bloğu: tersi yalnız despawn olur, geri alma bloğu tek parça kalır.
+	// Spawn and component writes form one history block: the inverse is only despawn, and the undo block stays a single piece.
 	s.engine.history.begin_block()
 	defer {
 		s.engine.history.end_block()
 	}
-	// Tek komut: dizi literali (heap) ayrılmadan commit_one.
+	// A single command: commit_one, without allocating an array literal (heap).
 	e := s.commit_one(cmd.Command{
 		kind:   .spawn
 		source: s.source
 	})!.entity
-	// Kapasite önceden: büyüyen dizi yeniden ayırır (tahsis sayacı bunu sızıntı sayar).
+	// Capacity up front: a growing array reallocates (the allocation counter counts this as a leak).
 	mut slots := 0
 	for pl in plans {
 		slots += 1 + pl.writes.len
@@ -317,7 +340,7 @@ fn (mut s Server) component_add(p Val) !Val {
 	defer {
 		unsafe { plan.writes.free() }
 	}
-	// Mevcut bileşeni ya da olmayan varlığı, sets'in yanlis satıra dokunmasını olmadan reddet.
+	// Rejects an existing component or a non-existent entity, so that sets cannot touch the wrong row.
 	if !s.engine.world.is_alive(e) {
 		return s.cmd_error(.dead_entity, cmd.Command{
 			kind:   .add_component
@@ -332,7 +355,7 @@ fn (mut s Server) component_add(p Val) !Val {
 			comp:   plan.comp
 		})
 	}
-	// Ekleme ve değer yazımları tek geçmiş bloğu: tersi yalnız remove_component olur.
+	// Add and value writes form one history block: the inverse is only remove_component.
 	s.engine.history.begin_block()
 	defer {
 		s.engine.history.end_block()
@@ -483,7 +506,7 @@ fn (s &Server) schema_components() !Val {
 			fo.set('name', str_val(f.name))
 			fo.set('type', str_val(f.typ.name()))
 			fo.set('unit', str_val(f.unit))
-			// bool, entity ve symbol alanlarının aralığı yoktur.
+			// bool, entity and symbol fields have no range.
 			numeric := f.typ == .f32_ || f.typ == .i32_
 			fo.set('min', if numeric { num(f.min) } else { null_val() })
 			fo.set('max', if numeric { num(f.max) } else { null_val() })
@@ -522,27 +545,27 @@ fn (mut s Server) sim_step(p Val) !Val {
 	for _ in 0 .. n {
 		s.engine.step()
 	}
-	// R6: simülasyon adımı dünyayı değiştirir (kaydedilmiş dosyadan ayrılır).
+	// R6: a simulation step changes the world (it now differs from the saved file).
 	s.changes += u64(n)
 	return kv('tick', num(f64(u64(s.engine.tick()))))
 }
 
-// Yeni motoru eskisi bırakılmadan kurar; hata olursa eski motor yerinde kalır. Tepe bellek kısa süre iki Sim bölgesi (+betik bölgeleri).
+// Builds the new engine without dropping the old one; if there is an error, the old engine stays in place. Peak memory briefly holds two Sim regions (plus script regions).
 fn (mut s Server) sim_reset() !Val {
 	s.sim_reset_with(s.reg())!
 	return empty_object()
 }
 
-// Ortak sıfırlama: yeni motor verilen kayıttan kurulur (Sim.new kaydı klonlar). reg eski motorun kaydı olabilir;
-// eski motor yeni kurulduktan sonra bırakıldığı için işaretçi o ana dek geçerlidir.
+// Common reset: the new engine is built from the given registry (Sim.new clones it). reg may be the old engine's
+// registry; since the old engine is released after the new one is built, the pointer stays valid up to that point.
 fn (mut s Server) sim_reset_with(reg &ecs.Registry) ! {
-	// Kayıt, dünya görüntüsüyle başladığı için ortasında dünya değişemez.
+	// A recording starts with a world snapshot, so the world cannot be replaced in the middle of it.
 	if s.engine.recorder.is_active() {
 		return record_error('a recording is active; call record.stop before sim.reset')
 	}
-	// Yüklü betikler yeni motorda korunur (aynı yükleme sırası); chunk'lar V heap'tedir. Ad ve chunk dizileri
-	// birlikte kurulur (hizalı kalır). Yeni motor eskisi bırakılmadan kurulur: hata olursa eski motor yerinde kalır.
-	// Sim.free chunk bırakmaz, bu yüzden iki Sim kısa süre aynı chunk dizilerine bakabilir.
+	// Loaded scripts are kept in the new engine (same load order); chunks are on the V heap. The name and chunk arrays
+	// are built together (they stay aligned). The new engine is built without dropping the old one: if there is an error, the old engine stays in place.
+	// Sim.free does not release chunks, so for a short time the two Sims may look at the same chunk arrays.
 	mut names := []string{}
 	mut chunks := []vscript.Chunk{}
 	for n in s.engine.scripts() {
@@ -557,7 +580,7 @@ fn (mut s Server) sim_reset_with(reg &ecs.Registry) ! {
 	mut a := memory.LinearArena.new(region, need)
 	mut engine := sim.Sim.new(mut a, reg, s.cfg) or {
 		_ = memory.release(region)
-		// Betik bileşeni varken tek makul neden: depoları script_component_bytes'a sığmadı.
+		// When a script component exists, the only plausible reason is that its stores did not fit in script_component_bytes.
 		if reg.static_count() < reg.count() {
 			return rpc_error(code_component_budget, 'component budget', hint_data('script components do not fit script_component_bytes (${s.cfg.script_component_bytes}); the previous world is kept'))
 		}
@@ -574,7 +597,7 @@ fn (mut s Server) sim_reset_with(reg &ecs.Registry) ! {
 	_ = memory.release(s.region)
 	s.region = region
 	s.engine = engine
-	// Yeni motorun geçmişi boş ve derinliği 0: açık editör grubu da artık yok.
+	// The new engine's history is empty and its depth is 0: there is no open editor group any more.
 	s.editor_depth = 0
 	s.changes++
 	s.world_gen++
@@ -601,7 +624,7 @@ fn (mut s Server) component_define(p Val) !Val {
 	return kv('id', num(f64(id)))
 }
 
-// Bilinmeyen anahtar -32602 (yazım hatası sessizce yutulmaz).
+// An unknown key gives -32602 (a typo is not silently ignored).
 fn only_keys(v Val, allowed []string, what string) ! {
 	mut c := v.first()
 	for !c.is_nil() {
@@ -612,7 +635,7 @@ fn only_keys(v Val, allowed []string, what string) ! {
 	}
 }
 
-// Sabit dizi: her çağrıda yığın dizisi ayrılmaz (yükleme döngüsü sızıntı testi).
+// Constant array: no heap array is allocated on every call (load loop leak test).
 const field_schema_keys = ['name', 'type', 'min', 'max', 'unit', 'desc', 'readonly']
 const component_schema_keys = ['name', 'fields']
 
@@ -667,7 +690,7 @@ fn field_schema_param(v Val) !ecs.FieldSchema {
 	return f
 }
 
-// Sim tanım hatasını RPC hatasına çevirir: kod 2 -> 1015, 3 -> 1016, diğerleri -32602.
+// Converts the Sim definition error to an RPC error: code 2 -> 1015, 3 -> 1016, others -32602.
 fn define_error(err IError) RpcError {
 	return match err.code() {
 		sim.err_component_budget {
@@ -682,9 +705,9 @@ fn define_error(err IError) RpcError {
 	}
 }
 
-// Bileşen tanımının tek yolu (component.define, betik kayıtları): sim hata kodlarını 1015/1016'ya eşler.
-// Sim ve kayıt dizeleri saklar ama çağıranın dizeleri istek arenasındadır: tanım için V heap kopyaları verilir;
-// yeni bileşen eklenmediyse (aynı tanım ya da hata) kopyalar bırakılır.
+// The only path for component definition (component.define, components declared by scripts): maps sim error codes to
+// 1015/1016. Sim and the registry keep the strings, but the caller's strings live in the request arena: V heap copies
+// are given for the definition; if no new component was added (same definition or an error), the copies are released.
 fn (mut s Server) define_component(name string, fields []ecs.FieldSchema) !u16 {
 	if s.engine.recorder.is_active() {
 		return record_error('a recording is active; call record.stop before defining components')
@@ -719,6 +742,26 @@ fn (mut s Server) define_component(name string, fields []ecs.FieldSchema) !u16 {
 	return id
 }
 
+// Whether the registered Input component is exactly the same as the layout of ecs.input_fields() (key() depends on the field order).
+fn (s &Server) input_layout_ok(id u16) bool {
+	old := s.reg().component(id) or { return false }
+	return old.script && ecs.same_layout(old, ecs.ComponentSchema{
+		name:   ecs.input_name
+		fields: ecs.input_fields()
+	})
+}
+
+// Wraps Sim.ensure_input: an undefined Input cannot be added while a recording is active (the define_component rule).
+pub fn (mut s Server) ensure_input() !u16 {
+	// If it is already defined with the same layout, it is a no-op (idempotent) even while a recording is active.
+	if id := s.reg().find(ecs.input_name) {
+		if s.input_layout_ok(id) {
+			return id
+		}
+	}
+	return s.define_component(ecs.input_name, ecs.input_fields())
+}
+
 fn (mut s Server) sim_pause() Val {
 	s.is_paused = true
 	return kv('paused', bool_val(true))
@@ -729,7 +772,7 @@ fn (mut s Server) sim_resume() Val {
 	return kv('paused', bool_val(false))
 }
 
-// Kanca pencereden gelir; headless modda yoktur ve 1013 döner.
+// The hook comes from the window; in headless mode it does not exist and returns 1013.
 fn (s &Server) capture_screenshot(p Val) !Val {
 	path := s.path_param(p)!
 	hook := s.capture or {
@@ -780,12 +823,12 @@ fn (mut s Server) record_stop(p Val) !Val {
 		return record_error('no recording is active; call record.start first')
 	}
 	tick := s.engine.tick()
-	// Taşmış kayıt yazılmaz; kayıt yine de durdurulur ki bir sonraki record.start çalışabilsin.
+	// An overflowed recording is not written; the recording is stopped anyway so that the next record.start can run.
 	if s.engine.recorder.overflowed() {
 		s.engine.recorder.stop()
 		return io_error(path, 'recording buffer overflowed; restart with a larger record capacity')
 	}
-	// Kayıt, yazma başarılı olmadan durdurulmaz: I/O hatasında kayıt aktif kalır ve tekrar denenebilir.
+	// The recording is not stopped without a successful write: on an I/O error the recording stays active and can be retried.
 	s.engine.recorder.save(path, s.cfg.capacity, tick) or {
 		return io_error(path, 'could not write file; retry record.stop with another path')
 	}
@@ -806,7 +849,7 @@ fn (s &Server) replay_run(p Val) !Val {
 	if rec.capacity > s.cfg.capacity {
 		return io_error(path, 'recording needs capacity ${rec.capacity}; start vcore with --capacity >= ${rec.capacity}')
 	}
-	// Görüntünün store sayısı (başlık, ofset 12) bu sunucununkiyle aynı olmalı: bileşenler silinmez, yalnız eklenir.
+	// The snapshot's store count (header, offset 12) must match this server's: components are not deleted, only added.
 	if rec.snapshot.len >= 16 {
 		have := u32(rec.snapshot[12]) | u32(rec.snapshot[13]) << 8 | u32(rec.snapshot[14]) << 16 | u32(rec.snapshot[15]) << 24
 		if have != u32(s.reg().count()) {
@@ -815,8 +858,8 @@ fn (s &Server) replay_run(p Val) !Val {
 	}
 	res := sim.replay(rec, s.reg()) or {
 		msg := err.msg()
-		// Yalnızca "replay diverged: " önekli hatalar kaydın ayrıştığını gösterir; diğerleri sunucu içi hatadır.
-		// Görüntü geri yüklenemedi: başka derlemeden ya da bozuk kayıt; yeniden kaydedilmeli (1010).
+		// Only errors with the "replay diverged: " prefix show that the recording diverged; the others are internal server errors.
+		// The snapshot could not be restored: from another build or a corrupt recording; it must be recorded again (1010).
 		if msg.starts_with('replay snapshot rejected: ') {
 			return io_error(path, 'recording from an incompatible build or corrupted; record it again with record.start and record.stop')
 		}
@@ -834,7 +877,7 @@ fn (s &Server) replay_run(p Val) !Val {
 	return out
 }
 
-// Dünyayı .vscene metni olarak yazar; yazım atomiktir (scene.v). Sim durumuna dokunmaz, tick dışındadır.
+// Writes the world as .vscene text; the write is atomic (scene.v). It does not touch sim state and is outside the tick.
 fn (s &Server) scene_save(p Val) !Val {
 	path := s.path_param(p)!
 	text := scene_text(s.world(), s.registry())
@@ -851,9 +894,9 @@ fn (s &Server) scene_save(p Val) !Val {
 	return res
 }
 
-// .vscene dosyasını yükler: önce tamamen doğrular, sonra dünyayı sıfırlayıp komutlarla kurar.
-// Ayrıştırma ve doğrulama dosya boyutuna göre ayrılan kendi arenasında yapılır; istek arenası sonuç dizisini tutar.
-// Sonuç dizisi dünya sıfırlanmadan önce kurulur: sıfırlamadan sonra yetmezlik olmaz.
+// Loads a .vscene file: it is first fully validated, then the world is reset and built with commands.
+// Parsing and validation run in their own arena, sized from the file size; the request arena holds the result array.
+// The result array is built before the world is reset, so memory cannot run out after the reset.
 fn (mut s Server) scene_load(p Val) !Val {
 	path := s.path_param(p)!
 	if path.len > last_path_cap {
@@ -878,12 +921,12 @@ fn (mut s Server) scene_load(p Val) !Val {
 		_ = arena_switch(s.req_region, request_arena_bytes(s.cfg), req_off)
 		return rehome(err)
 	}
-	// Sıfırlama başarılı olana dek şema dizeleri ve geçici kayıt bu işleve aittir.
+	// Until the reset succeeds, the schema strings and the temporary registry belong to this function.
 	mut reset_done := false
 	defer {
 		sr.release(reset_done)
 	}
-	// Bundan sonra istek arenası etkin; ayrıştırma bölgesi yalnız okunur (release'e kadar yaşar).
+	// From here on the request arena is active; the parse region is read-only (it lives until release).
 	_ = arena_switch(s.req_region, request_arena_bytes(s.cfg), req_off)
 	n := ents.len()
 	out := arr()
@@ -896,10 +939,11 @@ fn (mut s Server) scene_load(p Val) !Val {
 	if s.engine.recorder.is_active() {
 		return record_error('a recording is active; call record.stop before scene.load')
 	}
-	// Dünya sıfırlanır: tick 0, boş geçmiş ve editor_depth 0 (sim.reset ile aynı iç yol); yeni motor geçici kayıttan kurulur.
+	// The world is reset: tick 0, empty history and editor_depth 0 (same internal path as sim.reset); the new engine is
+	// built from the temporary registry.
 	s.sim_reset_with(&sr.reg)!
 	reset_done = true
-	// Sıfırlama yeni motor (derinlik 0) kurar: kurulum bir grup içinde yazılır, geçmişi sonunda temizlenir.
+	// The reset builds a new engine (depth 0): the build is written inside a group, and its history is cleared at the end.
 	s.engine.history.begin_group()
 	defer {
 		s.engine.history.end_group()
@@ -917,14 +961,14 @@ fn (mut s Server) scene_load(p Val) !Val {
 			return err
 		}
 		free_plans(plans)
-		// Yer tutucu düğüm değerini yerinde değiştirir: bellek ayırmaz, yani yanıt arenası yetmezliği olmaz.
+		// A placeholder node's value is changed in place: no memory is allocated, so the response arena cannot run short.
 		node.set_num(f64(u64(e)))
 		node = node.next()
 	}
-	// Kurulum komutları geçmişe yazılmış olabilir: yüklenen sahne tek geri alma adımı değildir.
+	// The setup commands may have been written to the history: the loaded scene is not a single undo step.
 	s.engine.history.clear()
 	s.loads++
-	// Ajan yüklemesi de editörde yol olarak benimsenir (last_load_path).
+	// An agent load is also adopted as a path by the editor (last_load_path).
 	s.last_path_len = path.len
 	for i in 0 .. path.len {
 		s.last_path[i] = path[i]
@@ -934,14 +978,15 @@ fn (mut s Server) scene_load(p Val) !Val {
 	return res
 }
 
-// Ayrıştırma bölgesi boyutu: cJSON düğümleri ve anahtarları metinden birkaç kat büyüktür; 32 kat ve 1 MiB taban yeter.
+// Parse region size: cJSON nodes and keys are several times larger than the text; a factor of 32 and a 1 MiB base are enough.
 fn scene_arena_bytes(text_len int) u64 {
 	return u64(text_len) * 32 + u64(1) << 20
 }
 
-// Yükleme sırasında kurulan geçici kayıt: motorun kaydının kopyası + dosyanın şemasından gelen yeni bileşenler.
-// Yeni bileşenlerin dizeleri V heap kopyalarıdır (Registry.define dizeleri saklar); owned bunların işaretçileridir.
-// Sıfırlama başarılıysa yeni motor onlara bakar ve kalıcıdır; aksi halde release(false) bırakır.
+// Temporary registry built during loading: a copy of the engine's registry plus the new components from the file's
+// schema. The strings of the new components are V heap copies (Registry.define stores the strings); owned holds their
+// pointers. If the reset succeeds, the new engine points to them and they are permanent; otherwise release(false)
+// releases them.
 struct SceneRegistry {
 mut:
 	reg   ecs.Registry
@@ -958,11 +1003,11 @@ fn (mut sr SceneRegistry) release(kept bool) {
 	sr.reg.free()
 }
 
-// Dizenin V heap kopyası; boş dize sabit kalır (bırakılamaz).
+// V heap copy of the string; the empty string stays constant (it cannot be released).
 fn (mut sr SceneRegistry) own(s string) string {
 	c := s.clone()
 	if c.len > 0 {
-		// Büyüme eski tamponu bırakmaz (V, GC'siz sızdırır): elle büyütülür.
+		// Growing does not release the old buffer (V leaks it without a GC): it is grown manually.
 		if sr.owned.len == sr.owned.cap {
 			mut bigger := []voidptr{cap: sr.owned.cap * 2 + 16}
 			bigger << sr.owned
@@ -974,8 +1019,8 @@ fn (mut sr SceneRegistry) own(s string) string {
 	return c
 }
 
-// Metni ayrıştırır ve tamamen doğrular; dünyaya dokunmaz. Döner: varlık dizisi (ayrıştırma bölgesinde) ve
-// varlıkların planlandığı geçici kayıt (çağıran sahiplenir).
+// Parses the text and fully validates it; does not touch the world. Returns: the entity array (in the parse region) and
+// the temporary registry the entities are planned against (the caller owns it).
 fn (s &Server) scene_parse(text string) !(Val, SceneRegistry) {
 	doc := parse(text) or {
 		if exhausted() {
@@ -986,8 +1031,8 @@ fn (s &Server) scene_parse(text string) !(Val, SceneRegistry) {
 	return s.scene_validate(doc)
 }
 
-// Hatayı istek arenasına taşır: ayrıştırma bölgesi serbest bırakılınca eski düğümler geçersiz olur.
-// Çağıran istek arenasını etkinleştirmiş olmalıdır.
+// Moves the error into the request arena: when the parse region is released, the old nodes become invalid.
+// The caller must have activated the request arena.
 fn rehome(err IError) IError {
 	if err is RpcError {
 		return rpc_error(err.err_code, err.message, dup(err.data))
@@ -995,8 +1040,9 @@ fn rehome(err IError) IError {
 	return err
 }
 
-// Belgeyi doğrular; dünyaya dokunmaz. Sürüm 2'de "components" şeması geçici kayda tanımlanır ve varlıklar o kayda
-// göre planlanır (dosya, henüz tanımlı olmayan bileşenlerle de açılır). Hata durumunda geçici kayıt bırakılır.
+// Validates the document; does not touch the world. In version 2 the "components" schema is defined in the temporary
+// registry and entities are planned against that registry (the file also opens with components that are not yet
+// defined). On error, the temporary registry is released.
 fn (s &Server) scene_validate(doc Val) !(Val, SceneRegistry) {
 	if !doc.is_object() {
 		return invalid_params('scene must be a JSON object')
@@ -1043,7 +1089,8 @@ fn (s &Server) scene_validate(doc Val) !(Val, SceneRegistry) {
 	return ents, sr
 }
 
-// Şema dizisini kayda işler: var olan ad aynı düzende olmalı (1016), yeni ad V heap kopyalarıyla tanımlanır.
+// Adds the schema array to the registry: an existing name must have the same layout (1016); a new name is defined with
+// V heap copies.
 fn (mut sr SceneRegistry) define_schema(cv Val) ! {
 	if !cv.is_array() {
 		return invalid_params('components must be an array of {"name", "fields"} objects')
@@ -1110,8 +1157,9 @@ fn (mut sr SceneRegistry) define_one(c Val, mut seen []string) ! {
 	sr.reg.define(cname, cf) or { return invalid_params(err.msg()) }
 }
 
-// .vscene'de entity alanı dosyadaki varlık sırasıdır (0 <= k < n) ya da null. Yükleme taze dünyada sırayla spawn eder
-// (id = indeks, nesil 0): sıra, o varlığın id'sine çevrilir. Aralık dışı sıra -32602.
+// In .vscene an entity field is the entity's index in the file (0 <= k < n) or null. Loading spawns in order in the
+// fresh world (id = index, generation 0): the index is converted to that entity's id. An out-of-range index gives
+// -32602.
 fn resolve_entity_refs(reg &ecs.Registry, plans []Plan, n int) ! {
 	for pl in plans {
 		schema := reg.component(pl.comp) or { continue }
@@ -1132,7 +1180,7 @@ fn resolve_entity_refs(reg &ecs.Registry, plans []Plan, n int) ! {
 	}
 }
 
-// Tek varlığın planları; dünyaya dokunmaz. Hata, varlık indeksini taşır.
+// Plans of a single entity; does not touch the world. An error carries the entity index.
 fn (s &Server) scene_entity_plans(reg &ecs.Registry, ent Val, index int) ![]Plan {
 	comps := ent.get('components') or {
 		return scene_error(index, invalid_params('components is required: an object of component values'))
@@ -1143,7 +1191,7 @@ fn (s &Server) scene_entity_plans(reg &ecs.Registry, ent Val, index int) ![]Plan
 	return s.component_plans(reg, comps, true) or { return scene_error(index, err) }
 }
 
-// Varlık indeksini hata verisine ekler.
+// Adds the entity index to the error data.
 fn scene_error(index int, err IError) IError {
 	if err is RpcError {
 		d := err.data
@@ -1153,19 +1201,19 @@ fn scene_error(index int, err IError) IError {
 	return err
 }
 
-// Bileşen adini kayit id'sine çevirir; yoksa 1002.
+// Converts a component name to its registry id; 1002 if there is none.
 fn (s &Server) component_id(name string) !u16 {
 	return s.reg().find(name) or { return status_error(.unknown_component, kv('component', str_val(name))) }
 }
 
-// Değerleri doğrular ve dünyaya dokunmadan bir Plan uretir. Sıra: ad, alan adı, readonly, tip, değer.
-// Yinelenen anahtarda yalnız son değer alınır. scene_values: .vscene değerleri ("nan" gibi metinler) kabul edilir.
+// Validates the values and produces a Plan without touching the world. Order: name, field name, readonly, type, value.
+// On a duplicate key only the last value is taken. scene_values: .vscene values (text such as "nan") are accepted.
 fn (s &Server) plan_component(reg &ecs.Registry, name string, values Val, scene_values bool) !Plan {
 	id := reg.find(name) or { return status_error(.unknown_component, kv('component', str_val(name))) }
 	schema := reg.component(id) or {
 		return status_error(.unknown_component, kv('component', str_val(name)))
 	}
-	// +2: Transform'un prev_x/prev_y tohumu (seed_transform_prev) en fazla iki yazım ekler.
+	// +2: the Transform's prev_x/prev_y seed (seed_transform_prev) adds at most two writes.
 	mut writes := []FieldWrite{cap: values.child_count() + 2}
 	mut ok := false
 	defer {
@@ -1187,8 +1235,8 @@ fn (s &Server) plan_component(reg &ecs.Registry, name string, values Val, scene_
 	}
 }
 
-// Transform verilen spawn'da prev_x/prev_y'yi x/y ile tohumlar: ilk karede interpolasyon sıçramaz.
-// İç yazım: prev alanları protokol girişinde readonly, ama bu yol field_write'dan geçmez.
+// On a spawn that is given a Transform, seeds prev_x/prev_y from x/y: interpolation does not jump on the first frame.
+// Internal write: the prev fields are readonly at the protocol entry, but this path does not go through field_write.
 fn seed_transform_prev(reg &ecs.Registry, mut pl Plan) {
 	if pl.comp != ecs.transform_id {
 		return
@@ -1198,7 +1246,7 @@ fn seed_transform_prev(reg &ecs.Registry, mut pl Plan) {
 	yi := schema.field_index('y') or { return }
 	pxi := schema.field_index('prev_x') or { return }
 	pyi := schema.field_index('prev_y') or { return }
-	// Verilmeyen x/y 0 kalır: bileşen varsayılanı da 0 bitidir.
+	// Omitted x/y stay 0: the component default is also the 0 bit pattern.
 	mut xb := u64(0)
 	mut yb := u64(0)
 	for w in pl.writes {
@@ -1212,9 +1260,10 @@ fn seed_transform_prev(reg &ecs.Registry, mut pl Plan) {
 	pl.writes << FieldWrite{ field: pyi, bits: yb }
 }
 
-// Tek bir alan yazımını doğrular: alan adı, readonly, tip, aralık.
-// scene: .vscene değerleri. Bildirilen min/max yalnız protokol yazımlarında zorunludur; sahnede tipine uyan her değer
-// (aralık dışı i32, sonlu olmayan f32 dahil) kabul edilir, çünkü betik aralık dışı yazabilir ve kayıt yüklenebilmelidir.
+// Validates a single field write: field name, readonly, type, range.
+// scene: .vscene values. A declared min/max is enforced only on protocol writes; in a scene every value that matches
+// its type (including an i32 out of range and a non-finite f32) is accepted, because a script can write out of range
+// and a saved scene must stay loadable.
 fn (s &Server) field_write(name string, schema ecs.ComponentSchema, fname string, v Val, scene bool) !FieldWrite {
 	fi := schema.field_index(fname) or {
 		return status_error(.unknown_field, component_field_ref(name, fname))
@@ -1249,11 +1298,11 @@ fn (s &Server) field_write(name string, schema ecs.ComponentSchema, fname string
 				return type_error(name, fname, 'an integer')
 			}
 			x := v.f64()
-			// NaN ve sonsuz da burada elenir (x != floor(x) ya da aralık dışı).
+			// NaN and infinity are also rejected here (x != floor(x) or out of range).
 			if x != math.floor(x) {
 				return type_error(name, fname, 'an integer')
 			}
-			// Bildirilen sınırdan bağımsız: i32 dışı değer sessizce kesilmez.
+			// Regardless of the declared bound: a value outside i32 is not silently truncated.
 			if (!scene && (x < f.min || x > f.max)) || x < -2147483648.0 || x > 2147483647.0 {
 				return range_error(name, fname, f)
 			}
@@ -1306,15 +1355,15 @@ fn (s &Server) field_write(name string, schema ecs.ComponentSchema, fname string
 	}
 }
 
-// Tip uyuşmazlığı ya da biçim hatası: -32602, bileşen ve alan adıyla.
+// Type mismatch or format error: -32602, with the component and field name.
 fn type_error(name string, fname string, want string) RpcError {
 	d := component_field_ref(name, fname)
 	d.set('hint', str_val('${name}.${fname} must be ${want}'))
 	return rpc_error(code_invalid_params, 'invalid params', d)
 }
 
-// Alan bitlerinin JSON karşılığı: f32 sayı ("inf"/"nan" metin), i32 tamsayı, bool true/false,
-// entity tamsayı id ya da null (null_entity), symbol tamsayı. Okuyan her yer bunu kullanır.
+// The JSON form of a field's bits: f32 number ("inf"/"nan" text), i32 integer, bool true/false,
+// entity integer id or null (null_entity), symbol integer. Every reader uses this.
 fn field_json(f ecs.FieldSchema, bits u64) Val {
 	return match f.typ {
 		.f32_ { f32_json(bits) }
@@ -1325,7 +1374,7 @@ fn field_json(f ecs.FieldSchema, bits u64) Val {
 	}
 }
 
-// Sonlu olmayan ya da sayı olmayan değer: -32602, bileşen ve alan adıyla (scene yolunda varlık indeksi scene_error ile eklenir).
+// A non-finite or non-numeric value: -32602, with the component and field name (in the scene path the entity index is added with scene_error).
 fn finite_error(name string, fname string) RpcError {
 	d := component_field_ref(name, fname)
 	d.set('hint', str_val('${name}.${fname} must be a finite number'))
@@ -1338,7 +1387,7 @@ fn range_error(name string, fname string, f ecs.FieldSchema) RpcError {
 	return rpc_error(code_invalid_params, 'invalid params', d)
 }
 
-// .vscene'de sonsuz ve NaN değerler metin olarak yazılır; üç bilinen metin f64'e çevrilir.
+// Infinity and NaN values are written as text in .vscene; the three known texts are converted to f64.
 fn scene_nonfinite(v Val) ?f64 {
 	if !v.is_string() {
 		return none
@@ -1355,11 +1404,11 @@ fn scene_nonfinite(v Val) ?f64 {
 	return none
 }
 
-// Komutları kuyruğa koyar ve tek flush ile uygular. Sonuçların ilk ok olmayanı hata olur.
-// Kapasite komutlardan önce denetlenir: yarım kalmış bir kuyruk sonraki isteğe sızmaz.
-// Başta bekleyen script komutları flush edilir; mark() tabanı yine de okunur (0 olur ama doğru kalır).
+// Queues the commands and applies them with a single flush. The first result that is not ok becomes the error.
+// Capacity is checked before the commands: a half-finished queue does not leak into the next request.
+// Pending script commands are flushed first; the mark() base is still read (it is 0 but stays correct).
 fn (mut s Server) commit(cmds []cmd.Command) ! {
-	// Bekleyen script komutları önce uygulanır (zaten ilk uygulananlardır): kuyruk dolu kalıp yazmaları kilitlemesin.
+	// Pending script commands are applied first (they are already the first ones applied): a full queue must not lock writes.
 	if s.engine.flush() > 0 {
 		s.changes++
 	}
@@ -1379,7 +1428,8 @@ fn (mut s Server) commit(cmds []cmd.Command) ! {
 		}
 	}
 	_ = s.engine.flush()
-	// Kuyruk her komutu uygular: her başarılı sonuç sayılır, hata ilk hatalı komuttan döner.
+	// The queue applies each command: every successful result is counted, and the error comes from the first failing
+	// command.
 	mut first := -1
 	for i in 0 .. cmds.len {
 		if s.engine.queue.result(base + u32(i)).status == .ok {
@@ -1393,12 +1443,12 @@ fn (mut s Server) commit(cmds []cmd.Command) ! {
 	}
 }
 
-// commit'in tek komutluk hali: dizi tahsisi yapmaz, denetimler commit ile aynıdır. Komutun sonucunu döner.
+// The single-command form of commit: it does no array allocation; its checks are the same as commit's. It returns the command's result.
 fn (mut s Server) commit_one(c cmd.Command) !cmd.ApplyResult {
 	if 1 > int(s.cfg.queue_capacity) {
 		return rpc_error(code_queue_full, 'command queue is full', hint_data('request needs 1 queue slots but queue_capacity is ${s.cfg.queue_capacity}'))
 	}
-	// bkz. commit
+	// see commit
 	if s.engine.flush() > 0 {
 		s.changes++
 	}
@@ -1421,7 +1471,7 @@ fn (mut s Server) commit_one(c cmd.Command) !cmd.ApplyResult {
 	return r
 }
 
-// Komut hatasını entity, component ve field bağlamıyla kodlar.
+// Encodes a command error with the entity, component and field context.
 fn (s &Server) cmd_error(st ecs.Status, c cmd.Command) RpcError {
 	refs := obj()
 	if c.kind != .spawn {
@@ -1438,7 +1488,7 @@ fn (s &Server) cmd_error(st ecs.Status, c cmd.Command) RpcError {
 	return status_error(st, refs)
 }
 
-// Nesne tipindeki parametre; yoksa nil (boş nesne gibi okunur). Tip yanlışsa -32602.
+// An object-type parameter; nil if absent (read as an empty object). A wrong type gives -32602.
 fn object_param(p Val, key string) !Val {
 	v := p.get(key) or { return Val{} }
 	if !v.is_object() {
@@ -1455,7 +1505,7 @@ fn string_param(p Val, key string) !string {
 	return v.str()
 }
 
-// Entity id: JSON tamsayısı, 0 <= x < 2^48.
+// Entity id: a JSON integer, 0 <= x < 2^48.
 fn entity_param(p Val) !ecs.EntityID {
 	v := p.get('entity') or { return invalid_params('entity is required: a non-negative integer id') }
 	if !v.is_number() {
@@ -1468,7 +1518,7 @@ fn entity_param(p Val) !ecs.EntityID {
 	return ecs.EntityID(u64(x))
 }
 
-// Tamsayı parametresi; [lo, hi] aralığında olmali.
+// Integer parameter; it must be in the range [lo, hi].
 fn int_param(p Val, key string, lo int, hi int) !int {
 	v := p.get(key) or { return invalid_params('${key} is required') }
 	if !v.is_number() {
@@ -1481,7 +1531,7 @@ fn int_param(p Val, key string, lo int, hi int) !int {
 	return int(x)
 }
 
-// JSON sayısı f32 aralığındaysa ve sonluysa bit desenini döner.
+// If the JSON number is within the f32 range and finite, returns its bit pattern.
 fn f32_bits(v Val) ?u64 {
 	if !v.is_number() {
 		return none
@@ -1493,8 +1543,8 @@ fn f32_bits(v Val) ?u64 {
 	return u64(math.f32_bits(f32(x)))
 }
 
-// f32 bit deseni JSON degeri: sonlu sayi sayi olarak, sonsuz ve NaN metin olarak ("inf", "-inf", "nan").
-// JSON'da inf/NaN yoktur; alan tasmasi (ornegin hareket sonrasi) bu yoldan cikar.
+// The JSON value of an f32 bit pattern: a finite number as a number, infinity and NaN as text ("inf", "-inf", "nan").
+// JSON has no inf/NaN; a field overflow (for example after movement) leaves through this path.
 fn f32_json(bits u64) Val {
 	x := f64(math.f32_from_bits(u32(bits)))
 	if x != x {
@@ -1509,7 +1559,7 @@ fn f32_json(bits u64) Val {
 	return num(x)
 }
 
-// Tam sayı sınırları "0" biçiminde, ondalıklılar olduğu gibi yazılır.
+// Integer limits are written in the "0" form; fractional values are written as they are.
 fn range_text(x f64) string {
 	if x == math.floor(x) {
 		return '${i64(x)}'
@@ -1517,7 +1567,7 @@ fn range_text(x f64) string {
 	return '${x}'
 }
 
-// "0x" + 16 hex: tampon yığında kurulur ve arenaya kopyalanır (string interpolation tahsis eder).
+// "0x" + 16 hex: the buffer is built on the stack and copied to the arena (string interpolation allocates).
 fn hash_val(h u64) Val {
 	mut buf := [19]u8{}
 	digits := '0123456789abcdef'
@@ -1526,7 +1576,7 @@ fn hash_val(h u64) Val {
 	for i in 0 .. 16 {
 		buf[2 + i] = digits[int((h >> u64(60 - 4 * i)) & 0xf)]
 	}
-	// buf[18] NUL kalır: cJSON_CreateString uzunluğu strlen ile bulur.
+	// buf[18] stays NUL: cJSON_CreateString finds the length with strlen.
 	return str_val(unsafe { tos(&u8(&buf[0]), 18) })
 }
 
@@ -1534,7 +1584,7 @@ fn empty_object() Val {
 	return obj()
 }
 
-// Tek anahtarlı nesne; hata bağlamı (entity, component ...) için.
+// A single-key object; for the error context (entity, component ...).
 fn kv(key string, x Val) Val {
 	o := obj()
 	o.set(key, x)
@@ -1552,25 +1602,25 @@ fn record_error(hint string) RpcError {
 	return rpc_error(code_record_state, 'record state', hint_data(hint))
 }
 
-// Yol kökünü ayarlar (boş: kısıt yok). Kök mutlak ve normal biçimde saklanır; bir kez çağrılır.
-// Sürücüye göreli ya da var olmayan dizin reddedilir (yanlış yazılmış kök sessizce her yolu 1014 yapmasın).
+// Sets the path root (empty: no restriction). The root is stored absolute and normalized; it is called once.
+// A drive-relative path or a directory that does not exist is rejected (a misspelled root must not silently turn every path into 1014).
 pub fn (mut s Server) set_root(dir string) ! {
 	if dir == '' {
 		s.root = ''
 		return
 	}
 	if is_drive_relative(dir) {
-		return error('--root ${dir}: sürücüye göreli yol olamaz (C:x); mutlak ya da düz göreli yol verin')
+		return error('--root ${dir}: a drive-relative path is not allowed (C:x); give an absolute or plain relative path')
 	}
 	abs := os.abs_path(dir)
 	if !os.is_dir(abs) {
-		return error('--root ${dir}: dizin yok')
+		return error('--root ${dir}: directory does not exist')
 	}
 	s.root = abs
 }
 
-// Her yol alan metot için TEK yol okuyucu: "path" parametresini okur; kök yoksa olduğu gibi döner, varsa kökün içinde
-// olmalı ve dosya çağrısına NORMAL MUTLAK yol döner (denetlenen yol = açılan yol), aksi 1014.
+// The single path reader for every method that takes a path: it reads the "path" parameter; if there is no root it is returned as is; if there is one,
+// it must be inside the root and the file call gets the NORMAL ABSOLUTE path (checked path = opened path); otherwise 1014.
 fn (s &Server) path_param(p Val) !string {
 	path := string_param(p, 'path')!
 	if s.root == '' {
@@ -1585,7 +1635,7 @@ fn (s &Server) path_param(p Val) !string {
 	}
 }
 
-// Dosya hatası: path ve bir hint.
+// File error: the path and a hint.
 fn io_error(path string, hint string) RpcError {
 	d := obj()
 	d.set('path', str_val(path))
@@ -1593,7 +1643,7 @@ fn io_error(path string, hint string) RpcError {
 	return rpc_error(code_io_error, 'io error', d)
 }
 
-// Ayrılmış planların dizilerini serbest bırakır (istek sonunda çağrılır).
+// Frees the arrays of the allocated plans (called at the end of the request).
 fn free_plans(plans []Plan) {
 	for pl in plans {
 		unsafe { pl.writes.free() }

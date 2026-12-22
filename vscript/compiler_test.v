@@ -3,7 +3,7 @@ module vscript
 import os
 import ecs
 
-// Test bileşeni: spec örneğindeki Health.
+// Test component: the Health from the spec example.
 struct Health {
 	hp f32
 }
@@ -19,7 +19,7 @@ fn comp(src string) CompileResult {
 	return compile('t', src, &reg)
 }
 
-// Golden: handler başlığı + disasm.
+// Golden: handler headers + disasm.
 fn render_chunk(c Chunk) string {
 	mut s := ''
 	for h in c.handlers {
@@ -30,7 +30,7 @@ fn render_chunk(c Chunk) string {
 
 fn first_err(src string) CompileError {
 	res := comp(src)
-	assert res.errors.len > 0, 'hata bekleniyordu: ${src}'
+	assert res.errors.len > 0, 'expected an error: ${src}'
 	return res.errors[0]
 }
 
@@ -46,7 +46,7 @@ fn h(body string) string {
 	return '@event on_tick(e) {\n${body}\n}'
 }
 
-// VSCRIPT_UPDATE_GOLDEN=1 eksik/eski .out dosyalarını yazar; çıktı elle gözden geçirilir.
+// VSCRIPT_UPDATE_GOLDEN=1 writes missing or old .out files; they are then reviewed by hand.
 fn test_disasm_goldens() {
 	dir := os.join_path(os.dir(@FILE), 'testdata')
 	update := os.getenv('VSCRIPT_UPDATE_GOLDEN') == '1'
@@ -56,14 +56,14 @@ fn test_disasm_goldens() {
 		src := os.read_file(f) or { panic(err) }
 		res := comp(src)
 		assert res.errors.len == 0, '${f}: ${res.errors}'
-		ch := res.chunk or { panic('${f}: chunk yok') }
+		ch := res.chunk or { panic('${f}: no chunk') }
 		got := render_chunk(ch)
 		out := f.replace('.vs', '.out')
 		if update {
 			os.write_file(out, got) or { panic(err) }
 			continue
 		}
-		want := os.read_file(out) or { panic('${out} yok') }
+		want := os.read_file(out) or { panic('${out} is missing') }
 		assert got == want.replace('\r\n', '\n'), f
 	}
 }
@@ -72,8 +72,8 @@ fn test_field_table() {
 	res := comp(os.read_file(os.join_path(os.dir(@FILE), 'testdata', 'ok_fields.vs')) or {
 		panic(err)
 	})
-	ch := res.chunk or { panic('chunk yok') }
-	hid := u16(6) // Health core bileşenlerinden sonra
+	ch := res.chunk or { panic('no chunk') }
+	hid := u16(6) // Health, after the core components
 	assert ch.fields[0] == FieldRef{
 		comp:  hid
 		field: 0
@@ -88,7 +88,7 @@ fn test_field_table() {
 fn test_builtin_ids_stable() {
 	names := builtins.map(it.name)
 	assert names == ['abs', 'min', 'max', 'clamp', 'floor', 'sqrt', 'dt', 'tick', 'despawn', 'add',
-		'remove', 'has', 'log']
+		'remove', 'has', 'log', 'key', 'clone']
 }
 
 fn test_err_syntax() {
@@ -137,7 +137,7 @@ fn test_err_arity() {
 
 fn test_err_undeclared() {
 	check_err(h('    y = 1'), .e_undeclared, 2, 5)
-	assert comp(h('    y')).errors.len == 1 // ek "deyim olarak kullanılamaz" hatası yok
+	assert comp(h('    y')).errors.len == 1 // no extra "cannot be used as a statement" error
 	e := check_err(h('    xx := 1\n    z := xy'), .e_undeclared, 3, 10)
 	assert e.hint == 'xx'
 }
@@ -157,7 +157,7 @@ fn test_err_bad_event() {
 
 fn test_err_duplicate_with() {
 	e := check_err('@event on_tick(e) with Transform, Body, Transform {\n}', .e_bad_event, 1, 41)
-	assert e.message == "'Transform' bileşeni 'with' listesinde zaten var"
+	assert e.message == "component 'Transform' is already in the 'with' list"
 }
 
 fn test_test_op_position_is_condition() {
@@ -168,14 +168,14 @@ fn test_test_op_position_is_condition() {
 	} {
 		res := comp(src)
 		assert res.errors.len == 0, '${res.errors}'
-		ch := res.chunk or { panic('chunk yok') }
+		ch := res.chunk or { panic('no chunk') }
 		mut found := false
 		for i, ins in ch.code {
 			if decode_op(ins) == .test && ch.lines[i] == want[0] && ch.cols[i] == want[1] {
 				found = true
 			}
 		}
-		assert found, 'TEST koşul konumunda değil: ${src}'
+		assert found, 'TEST is not at the position of the condition: ${src}'
 	}
 }
 
@@ -189,8 +189,8 @@ fn test_err_too_many_locals() {
 	for i in 0 .. 300 {
 		b << '    v${i} := 0'
 	}
-	// e=R0, v0..v254=R1..R255; v255 için kayıtçı kalmaz
-	// hata değişken adında (v255), başlatıcıda değil
+	// e=R0, v0..v254=R1..R255; no register is left for v255
+	// the error is reported at the variable name (v255), not at the initializer
 	check_err(h(b.join('\n')), .e_too_many_locals, 257, 5)
 }
 
@@ -201,7 +201,7 @@ fn test_err_too_many_locals_in_for_range() {
 	}
 	b << '    for i in 0 .. 3 {'
 	b << '    }'
-	// e + 254 yerel = 255 kayıtçı; döngü 3 tane daha ister: hata döngü değişkeni adında (satır 256, sütun 9)
+	// e + 254 locals = 255 registers; the for loop needs 3 more: the error is at the loop variable name (line 256, column 9)
 	check_err(h(b.join('\n')), .e_too_many_locals, 256, 9)
 }
 
@@ -223,7 +223,7 @@ fn test_err_too_many_fields() {
 		assert c.field_ref(u16(i / 16), u16(i % 16), .f32_, t) == i
 	}
 	assert c.errors.len == 0
-	assert c.field_ref(u16(0), u16(0), .f32_, t) == 0 // tekrar eden girdi yeni yer açmaz
+	assert c.field_ref(u16(0), u16(0), .f32_, t) == 0 // a repeated entry does not get a new slot
 	c.field_ref(u16(16), u16(0), .f32_, t)
 	assert c.errors.len == 1
 	assert c.errors[0].code == .e_too_many_fields
@@ -241,22 +241,23 @@ fn test_err_too_deep() {
 	e := first_err(src)
 	assert e.code == .e_too_deep
 	assert e.line == 2
-	assert e.col == 266 // 257. '(' (ilki sütun 10); 256 iç içe ifade sığar
-	assert e.message == 'ifade iç içeliği sınırı aşıldı (256)'
+	assert e.col == 266 // 257th '(' (the first is at column 10); 256 nested expressions fit
+	assert e.message == 'expression nesting limit exceeded (256)'
 	assert comp(src).errors.len == 1
 }
 
 fn test_err_too_deep_block() {
-	// handler bloğu 1. derinlik; n. satırdaki '{' (n+1). derinliği açar, hata sonraki satırın ilk tokenında
+	// the handler block is depth 1; the { of the n-th if opens depth n+1, and the error is at the first token of the
+	// next line
 	deep := comp(h('    if true {\n'.repeat(400)))
 	assert deep.errors.map(it.code) == [ErrCode.e_too_deep]
 	e := deep.errors[0]
-	assert e.line == 258 // 257. blok: 1 handler + 256 if; ilk if satır 2'de
+	assert e.line == 258 // 257th block: 1 handler + 256 ifs; the first if is on line 2
 	assert e.col == 5
-	assert e.message == 'blok iç içeliği sınırı aşıldı (256)'
+	assert e.message == 'block nesting limit exceeded (256)'
 }
 
-// Blok ve ifade sayaçları ayrıdır: 200 blok içinde 200 parantez iki sınırı da aşmaz.
+// Block and expression counters are separate: 200 parentheses inside 200 blocks exceed neither limit.
 fn test_depth_counters_independent() {
 	body := '    if true {\n'.repeat(200) + '    x := ' + '('.repeat(200) + '1' + ')'.repeat(200) + '\n' +
 		'    }\n'.repeat(200)
@@ -293,7 +294,7 @@ fn test_lexer_error_message_empty_token() {
 	assert l.error_message(Token{.error, 0, 0, 1, 1}) != ''
 }
 
-// Review Focus 2: bozuk kaynaklar hata döner, asla panik ya da sınır dışı okuma olmaz.
+// Review Focus 2: broken sources return an error; they never panic or read out of bounds.
 fn test_compiler_fuzz_corpus() {
 	dir := os.join_path(os.dir(@FILE), 'testdata')
 	mut corpus := ['', '@', '@event', '@event on_tick', '@event on_tick(', '@event on_tick(e)',
@@ -319,7 +320,7 @@ fn test_compiler_fuzz_corpus() {
 			corpus << s[..n] + s[n + 1..]
 		}
 	}
-	// deterministik LCG ile bayt değiştirme
+	// deterministic byte mutation with an LCG
 	mut x := u32(12345)
 	alphabet := '(){}.,:=+-*/%<>!&|@ \n\t0123456789abcdexyz_"#\xff'
 	for s in seeds {
@@ -346,7 +347,7 @@ fn test_compiler_fuzz_corpus() {
 	}
 }
 
-// E_TOO_MANY_FIELDS uçtan uca: 16 bileşen x 16 alan = 256 farklı çift, 257. çift Health.hp.
+// E_TOO_MANY_FIELDS end to end: 16 components x 16 fields = 256 distinct pairs; the 257th pair is Health.hp.
 
 struct Wide0 {
 	a0 f32
@@ -681,9 +682,9 @@ fn test_err_too_many_fields_from_source() {
 			lines << '    log(e.Wide${c}.a${f})'
 		}
 	}
-	// 256 farklı çift sığar
+	// 256 distinct pairs fit
 	assert compile('t', h(lines.join('\n')), &reg).errors.len == 0
-	// 257. çift hata verir; konum alan adı tokenı
+	// the 257th pair is an error; the position is at the field-name token
 	lines << '    log(e.Health.hp)'
 	res := compile('t', h(lines.join('\n')), &reg)
 	assert res.errors.len == 1, '${res.errors}'
@@ -691,18 +692,18 @@ fn test_err_too_many_fields_from_source() {
 	assert e.code == .e_too_many_fields
 	assert e.line == 258
 	assert e.col == 18
-	assert e.message == 'alan tablosu sınırı aşıldı (256 farklı alan)'
+	assert e.message == 'field table limit exceeded (256 distinct fields)'
 }
 
-// ---- M6b Görev 5: @component ----
+// ---- M6b Task 5: @component ----
 
 const health_src = "@component Health { hp f32 @[min: 0, max: 100, unit: 'hp'] armor i32 }\n@event on_tick(e) with Health { e.Health.hp = e.Health.hp - 1 }"
 
 fn test_component_block_compiles_and_resolves() {
-	reg := ecs.core_registry() or { panic(err) } // Health burada statik değil
+	reg := ecs.core_registry() or { panic(err) } // Health is not static here
 	res := compile('t', health_src, &reg)
 	assert res.errors.len == 0, '${res.errors}'
-	ch := res.chunk or { panic('chunk yok') }
+	ch := res.chunk or { panic('no chunk') }
 	assert ch.components.len == 1
 	cs := ch.components[0]
 	assert cs.id == reg.count() && cs.name == 'Health' && cs.script
@@ -750,9 +751,9 @@ fn test_err_bad_component() {
 }
 
 fn test_err_component_bad_number() {
-	// min > max değil, sayı hatası: sayı tokenında E_SYNTAX
+	// not min > max but a number error: E_SYNTAX at the number token
 	e := check_err('@component Foo {\n    hp f32 @[min: 1e999]\n}', .e_syntax, 2, 19)
-	assert e.message.contains('geçersiz sayı')
+	assert e.message.contains('invalid number')
 	assert comp('@component Foo {\n    hp f32 @[min: 1e999]\n}').errors.len == 1
 }
 
@@ -768,19 +769,19 @@ fn test_err_component_conflict() {
 	assert e.len == 9
 	mut reg := build_reg()
 	reg.define('Mana', [ecs.default_field('mp', .f32_)]) or { panic(err) }
-	// aynı düzen: no-op, chunk'a girmez, ad kayıttan çözülür
+	// same layout as in the registry: no-op, not in the chunk, the name is resolved from the registry
 	ok := compile('t', '@component Mana { mp f32 }\n@event on_tick(e) with Mana { e.Mana.mp = 1 }', &reg)
 	assert ok.errors.len == 0, '${ok.errors}'
 	assert (ok.chunk or { panic('') }).components.len == 0
-	// farklı düzen
+	// different layout
 	bad := compile('t', '@component Mana { mp i32 }', &reg)
 	assert bad.errors.len == 1 && bad.errors[0].code == .e_component_conflict
-	// aynı ad iki kez, farklı düzen
+	// same name twice, different layout
 	dup := comp('@component A { x f32 }\n@component A { x i32 }')
 	assert dup.errors.len == 1 && dup.errors[0].code == .e_component_conflict && dup.errors[0].line == 2
 }
 
-// ---- M6c Görev 2: yeniden tanım kipi ----
+// ---- M6c Task 2: redefine mode ----
 
 fn redef_reg() ecs.Registry {
 	mut reg := ecs.core_registry() or { panic(err) }
@@ -792,15 +793,15 @@ const redef_src = '@component Health { hp f32 shield f32 }\n@event on_tick(e) wi
 
 fn test_redefine_mode_accepts_layout_change() {
 	reg := redef_reg()
-	id := reg.find('Health') or { panic('yok') }
+	id := reg.find('Health') or { panic('missing') }
 	res := compile_with('t', redef_src, &reg, CompileOpts{ redefine: true })
 	assert res.errors.len == 0, '${res.errors}'
-	ch := res.chunk or { panic('chunk yok') }
+	ch := res.chunk or { panic('no chunk') }
 	assert ch.components.len == 0
 	assert ch.redefined.len == 1
 	assert ch.redefined[0].id == id && ch.redefined[0].name == 'Health' && ch.redefined[0].script
 	assert ch.redefined[0].fields.len == 2
-	// shield yeni düzende 1. alan
+	// shield is field 1 of the new layout
 	assert ch.fields.any(it.comp == id && it.field == 1)
 	assert ch.handlers[0].with == [id]
 }
@@ -840,7 +841,7 @@ fn test_redefine_after_use_error() {
 	e := res.errors[0]
 	assert e.code == .e_redefine_after_use && e.line == 2 && e.col == 12 && e.len == 6
 	assert e.message == msg_redefine_after_use
-	// kullanım yoksa sıra önemsiz: blok sonda da olsa betik başka bileşene dokunmuyorsa hata yok
+	// if the redefined component is not used, order does not matter: the block can come last without an error
 	ok := compile_with('t', '@event on_tick(e) with Transform { e.Transform.x = 1 }\n@component Health { hp f32 shield f32 }', &reg, CompileOpts{ redefine: true })
 	assert ok.errors.len == 0, '${ok.errors}'
 }
@@ -859,12 +860,12 @@ fn redef_err(src string) []CompileError {
 const redef_blk = '@component Health { hp f32 shield f32 }'
 
 fn test_redefine_after_use_variants() {
-	// yalnız with
+	// only with
 	assert redef_err('@event on_tick(e) with Health { }\n' + redef_blk)[0].code == .e_redefine_after_use
-	// yalnız yerleşik (has / add)
+	// only builtins (has / add)
 	assert redef_err('@event on_tick(e) { x := has(e, Health) }\n' + redef_blk)[0].code == .e_redefine_after_use
 	assert redef_err('@event on_tick(e) { add(e, Health) }\n' + redef_blk)[0].code == .e_redefine_after_use
-	// ilk olmayan handler
+	// a handler that is not the first
 	e := redef_err('@event on_tick(e) { }\n@event on_tick(e) with Health { }\n' + redef_blk)
 	assert e.len == 1 && e[0].code == .e_redefine_after_use && e[0].line == 3
 }
@@ -872,11 +873,39 @@ fn test_redefine_after_use_variants() {
 fn test_redefine_same_file_noop_then_different() {
 	e := redef_err('@component Health { hp f32 }\n' + redef_blk)
 	assert e.len == 1 && e[0].code == .e_component_conflict && e[0].line == 2
-	// aynı düzen iki kez: hata yok
+	// same layout twice: no error
 	assert redef_err('@component Health { hp f32 }\n@component Health { hp f32 }').len == 0
 }
 
 fn test_redefine_readonly_enforced() {
 	e := redef_err('@component Health { hp f32 @[readonly] }\n@event on_tick(e) with Health { e.Health.hp = 1 }')
 	assert e.len == 1 && e[0].code == .e_readonly
+}
+
+// ---- Arena Task 1: key() ----
+
+fn test_unknown_key_is_compile_error() {
+	e := first_err(h("if key('jump') {\n log(1)\n}"))
+	assert e.code == .e_unknown_key
+	assert e.message == "unknown key 'jump'; valid: left, right, up, down, action, restart", e.message
+	assert e.hint == 'up'
+	e2 := first_err(h("if key('actoin') {\n log(1)\n}"))
+	assert e2.code == .e_unknown_key
+	assert e2.hint == 'action'
+	// Non-literal argument.
+	e3 := first_err(h('x := 1\nif key(x) {\n log(1)\n}'))
+	assert e3.code == .e_type
+	assert comp(h("if key('left') && !key('restart') {\n log(1)\n}")).errors.len == 0
+}
+
+fn test_key_compiles_to_index_const() {
+	res := comp(h("log(key('action'))"))
+	assert res.errors.len == 0
+	ch := res.chunk or { panic('no chunk') }
+	assert ch.consts.any(it == val_i32(4))
+}
+
+fn test_string_literal_elsewhere_still_syntax_error() {
+	assert first_err(h("x := 'left'")).code == .e_syntax
+	assert first_err(h("log('left')")).code == .e_syntax
 }

@@ -1,16 +1,16 @@
 module ecs
 
-// Dünyanın birebir ikili görüntüsü (D2): id'ler, nesiller, boş liste ve bileşen satırları.
-// Düzen, hepsi küçük-uçlu: başlık 36 bayt [magic, sürüm, capacity, store sayısı, fresh, free_head, alive, retired, sağlama u32];
-// her indeks < fresh için 7 bayt [nesil u16, free_next u32, canlı u8]; her store için
-// [field_n u32, alan boyutları u32 × field_n, satır sayısı u32, dense u32 × satır, kolonlar alan alan, satır satır].
-// Sağlama: başlıktan sonraki gövdenin FNV-1a 64 alt 32 biti. Sparse ve bit dizileri yazılmaz; dense ve canlılıktan türetilir.
+// Exact binary image of the world (D2): ids, generations, free list and component rows. Layout, all little-endian:
+// header 36 bytes [magic, version, capacity, store count, fresh, free_head, alive, retired, checksum u32]; for each
+// index < fresh 7 bytes [generation u16, free_next u32, alive u8]; for each store [field_n u32, field sizes u32 ×
+// field_n, row count u32, dense u32 × rows, columns field by field, row by row]. Checksum: low 32 bits of FNV-1a 64 of
+// the body after the header. Sparse and bit arrays are not written; they are derived from dense and liveness.
 const snapshot_magic = u32(0x53574356)
 const snapshot_version = u32(1)
 const snapshot_header_size = 36
 const snapshot_slot_size = 7
 
-// Tahsis yapar; tick yolunda çağrılmaz (kayıt başlangıcı).
+// Allocates; not called on the tick path (at recording start).
 pub fn (w &World) snapshot() []u8 {
 	mut n := snapshot_header_size + int(w.alloc.fresh) * snapshot_slot_size
 	for i in 0 .. w.stores.len {
@@ -66,36 +66,37 @@ pub fn (w &World) snapshot() []u8 {
 	return buf
 }
 
-// Görüntüyü dünyaya yükler. Tüm doğrulama yazımdan önce biter: hata dönerse dünya değişmemiştir.
-// Kapasite ve şema (store sayısı, alan sayısı ve boyutları) hedef dünyayla aynı olmalıdır.
+// Loads the image into the world. All validation finishes before writing: if an error is returned the world is
+// unchanged. Capacity and schema (store count, field count and sizes) must match the target world.
 pub fn (mut w World) restore(data []u8) ! {
 	if data.len < snapshot_header_size {
-		return error('world snapshot: ${data.len} bayt, başlık için yetmiyor')
+		return error('world snapshot: ${data.len} bytes, not enough for the header')
 	}
 	if get_le(data, 0, 4) != u64(snapshot_magic) || get_le(data, 4, 4) != u64(snapshot_version) {
-		return error('world snapshot: magic ya da sürüm tanınmıyor')
+		return error('world snapshot: magic or version not recognized')
 	}
 	if get_le(data, 8, 4) != u64(w.alloc.capacity) {
-		return error('world snapshot: kapasite ${get_le(data, 8, 4)} dünyanın ${w.alloc.capacity} değil')
+		return error('world snapshot: capacity ${get_le(data, 8, 4)} does not match the world capacity ${w.alloc.capacity}')
 	}
 	if get_le(data, 12, 4) != u64(w.stores.len) {
-		return error('world snapshot: bileşen sayısı ${get_le(data, 12, 4)} dünyada ${w.stores.len}')
+		return error('world snapshot: component count ${get_le(data, 12, 4)}, the world has ${w.stores.len}')
 	}
 	fresh := u32(get_le(data, 16, 4))
 	free_head := u32(get_le(data, 20, 4))
 	alive := u32(get_le(data, 24, 4))
 	retired := u32(get_le(data, 28, 4))
 	if fresh > w.alloc.capacity || (free_head != null_index && free_head >= fresh) {
-		return error('world snapshot: indeks sınırları geçersiz')
+		return error('world snapshot: invalid index bounds')
 	}
 	if !snapshot_fits(data, snapshot_header_size, u64(fresh) * snapshot_slot_size) {
-		return error('world snapshot: kesik (varlık tablosu)')
+		return error('world snapshot: truncated (entity table)')
 	}
 	if snapshot_checksum(data[snapshot_header_size..]) != u32(get_le(data, 32, 4)) {
-		return error('world snapshot: sağlama uyuşmuyor')
+		return error('world snapshot: checksum mismatch')
 	}
-	// Varlık tablosu: canlılık bayrağı, serbest liste (bitküme) ve emekliler. Ölü slot ya listededir ya emekli;
-	// emekli olan slotun nesli max'tır, ama listedeki slot da max nesile ulaşmış olabilir (0xFFFF'te yıkılıp listede kalır).
+	// Entity table: alive flag, free list (bitset) and retired. A dead slot is either in the list or retired; a retired
+	// slot has generation max, but a slot in the list may also have reached max generation (destroyed at 0xFFFF and left
+	// in the list).
 	mut on_list := []u64{len: int((fresh + 63) / 64)}
 	defer {
 		unsafe { on_list.free() }
@@ -104,20 +105,20 @@ pub fn (mut w World) restore(data []u8) ! {
 	for idx in 0 .. fresh {
 		flag := data[snapshot_header_size + int(idx) * snapshot_slot_size + 6]
 		if flag > 1 {
-			return error('world snapshot: indeks ${idx} canlılık bayrağı ${flag}')
+			return error('world snapshot: index ${idx} alive flag is ${flag}')
 		}
 		if flag == 1 {
 			live++
 		}
 	}
 	if live != alive {
-		return error('world snapshot: canlı sayısı tabloyla uyuşmuyor')
+		return error('world snapshot: alive count does not match the table')
 	}
 	mut steps := u32(0)
 	mut cur := free_head
 	for cur != null_index {
 		if cur >= fresh || steps >= fresh || snapshot_alive(data, cur) || bit_set(on_list, cur) {
-			return error('world snapshot: serbest liste bozuk (indeks ${cur})')
+			return error('world snapshot: free list is corrupt (index ${cur})')
 		}
 		bit_put(mut on_list, cur)
 		steps++
@@ -129,15 +130,15 @@ pub fn (mut w World) restore(data []u8) ! {
 			continue
 		}
 		if snapshot_gen(data, idx) != u64(max_generation) {
-			return error('world snapshot: ölü slot ${idx} ne listede ne emekli')
+			return error('world snapshot: dead slot ${idx} is neither in the list nor retired')
 		}
 		gone++
 	}
 	if gone != retired {
-		return error('world snapshot: emekli sayısı tabloyla uyuşmuyor')
+		return error('world snapshot: retired count does not match the table')
 	}
-	// Store bölümleri: şema, satır sınırları ve dense indeksleri (canlı olmalı) doğrulanır.
-	// Dense tekrarları: store başına bitküme (kapasite genişliğinde, tek ayırma). Tekrarlı satır bozuk görüntüdür.
+	// Store sections: schema, row bounds and dense indices (must be alive) are validated.
+	// Dense duplicates: a bitset per store (capacity wide, one allocation). A duplicated row means a corrupt image.
 	mut dup := []u64{len: int((w.alloc.capacity + 63) / 64)}
 	defer {
 		unsafe { dup.free() }
@@ -149,30 +150,30 @@ pub fn (mut w World) restore(data []u8) ! {
 			dup[k] = 0
 		}
 		if !snapshot_fits(data, off, 4) || get_le(data, off, 4) != u64(s.field_n) {
-			return error('world snapshot: store ${i} alan sayısı uyuşmuyor')
+			return error('world snapshot: store ${i} field count does not match')
 		}
 		off += 4
 		for f in 0 .. s.field_n {
 			if !snapshot_fits(data, off, 4) || get_le(data, off, 4) != u64(s.sizes[f]) {
-				return error('world snapshot: store ${i} alan ${f} boyutu uyuşmuyor')
+				return error('world snapshot: store ${i} field ${f} size does not match')
 			}
 			off += 4
 		}
 		if !snapshot_fits(data, off, 4) {
-			return error('world snapshot: kesik (store ${i})')
+			return error('world snapshot: truncated (store ${i})')
 		}
 		count := u32(get_le(data, off, 4))
 		off += 4
 		if count > w.alloc.capacity || !snapshot_fits(data, off, u64(count) * 4) {
-			return error('world snapshot: store ${i} satır sayısı ${count} geçersiz')
+			return error('world snapshot: store ${i} row count ${count} is invalid')
 		}
 		for row in 0 .. count {
 			idx := u32(get_le(data, off + int(row) * 4, 4))
 			if idx >= fresh || !snapshot_alive(data, idx) {
-				return error('world snapshot: store ${i} satır ${row} canlı olmayan varlık ${idx}')
+				return error('world snapshot: store ${i} row ${row} entity ${idx} is not alive')
 			}
 			if bit_set(dup, idx) {
-				return error('world snapshot: store ${i} satır ${row} tekrarlı varlık ${idx}')
+				return error('world snapshot: store ${i} row ${row} duplicate entity ${idx}')
 			}
 			bit_put(mut dup, idx)
 		}
@@ -180,15 +181,15 @@ pub fn (mut w World) restore(data []u8) ! {
 		for f in 0 .. s.field_n {
 			cols := u64(count) * u64(s.sizes[f])
 			if !snapshot_fits(data, off, cols) {
-				return error('world snapshot: kesik (store ${i} kolon ${f})')
+				return error('world snapshot: truncated (store ${i} column ${f})')
 			}
 			off += int(cols)
 		}
 	}
 	if off != data.len {
-		return error('world snapshot: ${data.len - off} fazla bayt')
+		return error('world snapshot: ${data.len - off} extra bytes')
 	}
-	// Doğrulandı: yazım başlar. Varlık tablosunun geri kalanı sıfırlanır (yeni yaratmalar nesil 0 bekler).
+	// Validated: writing starts. The rest of the entity table is reset (new spawns expect generation 0).
 	for idx in 0 .. w.alloc.capacity {
 		unsafe {
 			w.alloc.generations[idx] = 0
@@ -288,7 +289,7 @@ fn get_le(data []u8, off int, n int) u64 {
 	return v
 }
 
-// Recording'in sağlamasıyla aynı FNV-1a; ecs, cmd'ye bağımlı olamaz.
+// The same FNV-1a as the recording's checksum; ecs cannot depend on cmd.
 fn snapshot_checksum(body []u8) u32 {
 	mut h := u64(0xcbf29ce484222325)
 	for b in body {

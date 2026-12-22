@@ -2,16 +2,16 @@ module protocol
 
 import ecs
 
-// Editör için yanıt okuyucuları (protokol dışı kullanım). Yanıt istek arenasında ayrıştırılır:
-// çağıran değeri bir sonraki handle çağrısından önce kopyalamalıdır.
+// Response readers for the editor (non-protocol use). The response is parsed in the request arena:
+// the caller must copy the value before the next handle call.
 
-// Yanıt başarılı mı (error üyesi yok).
+// Whether the response is successful (no error member).
 pub fn response_ok(resp string) bool {
 	v := parse(resp) or { return false }
 	return v.get('error') == none
 }
 
-// Hata iletisi: ipucu (data.hint) varsa o, yoksa message. Başarılı yanıtta boş metin.
+// Error message: the hint (data.hint) if there is one, otherwise message. Empty text for a successful response.
 pub fn response_error_message(resp string) string {
 	v := parse(resp) or { return '' }
 	err := v.get('error') or { return '' }
@@ -26,7 +26,7 @@ pub fn response_error_message(resp string) string {
 	return msg.str()
 }
 
-// Tek varlık yanıtındaki id (entity.spawn: {"result": {"entity": id}}).
+// The id in a single-entity response (entity.spawn: {"result": {"entity": id}}).
 pub fn response_entity(resp string) ?ecs.EntityID {
 	v := parse(resp) or { return none }
 	res := v.get('result') or { return none }
@@ -37,7 +37,7 @@ pub fn response_entity(resp string) ?ecs.EntityID {
 	return ecs.EntityID(u64(ent.f64()))
 }
 
-// history.undo/redo yanıtında eski id'nin yeni karşılığı (remap: [{old,new}]); yoksa none.
+// In a history.undo/redo response, the new counterpart of the old id (remap: [{old,new}]); otherwise none.
 pub fn response_remap(resp string, old ecs.EntityID) ?ecs.EntityID {
 	v := parse(resp) or { return none }
 	res := v.get('result') or { return none }

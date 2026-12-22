@@ -4,17 +4,17 @@ import ecs
 import math
 import memory
 
-// Test ortamı: dünya ve geçmiş aynı bölgeden kurulur; çağıran bölgeyi serbest bırakır.
+// Test environment: the world and the history are set up from the same region; the caller releases the region.
 fn hist_env(cap u32, groups u32) (&u8, ecs.World, History) {
-	reg := ecs.core_registry() or { panic('registry basarisiz') }
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	reg := ecs.core_registry() or { panic('registry failed') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	w := ecs.World.new(mut a, &reg, 16) or { panic('World.new none') }
 	h := History.new(mut a, &reg, cap, groups) or { panic('History.new none') }
 	return region, w, h
 }
 
-// flush'un tek komut eşdeğeri: yakala, uygula, kaydet.
+// flush's single-command equivalent: capture, apply, record.
 fn hist_step(mut h History, mut w ecs.World, c Command) ApplyResult {
 	h.capture_before(&w, c)
 	r := apply(mut w, c)
@@ -94,7 +94,7 @@ fn test_remove_inverse_restores_fields() {
 	assert !w.has(e, ecs.sprite_id)
 	g := h.pop_undo() or { panic('pop') }
 	b := g.block(0)
-	// add + Sprite'ın 6 alanı için set.
+	// add + set for Sprite's 6 fields.
 	assert b.len == 7
 	for c in b {
 		apply(mut w, c)
@@ -121,7 +121,7 @@ fn test_spawn_inverse_is_despawn_of_new_id() {
 	assert b[0].entity == r.entity
 }
 
-// Despawn'ın ters bloğu: spawn (eski id), her bileşen için add ve her alan için eski değerli set.
+// Despawn's inverse block: spawn (old id), an add for each component and a set with the old value for each field.
 fn test_despawn_inverse_block_restores_all_components() {
 	region, mut w, mut h := hist_env(32, 8)
 	defer {
@@ -200,7 +200,7 @@ fn test_groups_and_reverse_block_order() {
 	assert h.undo_len() == 1
 	g := h.pop_undo() or { panic('pop') }
 	assert g.block_count() == 3
-	// Blok 0 son komutun ters işlemidir: x 2.0'dan 3.0'a geçti, eski değer 2.0.
+	// Block 0 is the inverse of the last command: x went from 2.0 to 3.0, the old value is 2.0.
 	assert g.block(0)[0].value == hist_bits(2.0)
 	assert g.block(1)[0].value == hist_bits(1.0)
 	assert g.block(2)[0].value == hist_bits(0.0)
@@ -227,7 +227,7 @@ fn test_new_group_clears_redo() {
 	assert h.undo_len() == 1
 }
 
-// Halka 8 komut tutar; 12 tek komutlu grupta en eski 4 grup düşer.
+// The ring holds 8 commands; in 12 single-command groups the oldest 4 groups are dropped.
 fn test_ring_drops_oldest_group() {
 	region, mut w, mut h := hist_env(8, 64)
 	defer {
@@ -241,7 +241,7 @@ fn test_ring_drops_oldest_group() {
 	assert h.undo_len() == 8
 	assert h.dropped_groups() == 4
 	g := h.pop_undo() or { panic('pop') }
-	// En yeni grup 12'ye yazdı; eski değer 11.
+	// The newest group wrote to 12; the old value is 11.
 	assert g.block(0)[0].value == hist_bits(11.0)
 }
 
@@ -259,12 +259,13 @@ fn test_group_larger_than_capacity_dropped() {
 	h.end_group()
 	assert h.undo_len() == 0
 	assert h.dropped_groups() == 1
-	// Taşmadan sonra sıradaki küçük grup normal çalışır.
+	// After the overflow, the next small group runs normally.
 	assert hist_step(mut h, mut w, set_cmd(e, 0, 99.0)).status == .ok
 	assert h.undo_len() == 1
 }
 
-// Çok komutlu bloklar halka sonunda sarmaz: pad ile bitişik yerleşir ve dilim doğru içeriği verir.
+// Multi-command blocks do not wrap at the end of the ring: they fit contiguously with padding, and the slice gives the
+// right contents.
 fn test_block_contents_after_wrap() {
 	region, mut w, mut h := hist_env(8, 8)
 	defer {
@@ -274,7 +275,7 @@ fn test_block_contents_after_wrap() {
 	assert w.add_component(e, ecs.transform_id) == .ok
 	assert w.add_component(e, ecs.sprite_id) == .ok
 	assert w.set_field(e, ecs.sprite_id, 0, hist_bits(2.0)) == .ok
-	// Transform kaldırma: 5 komut (add + 4 set), Sprite kaldırma: 7 komut (add + 6 set). İkincisi sarar.
+	// Transform removal: 5 commands (add + 4 sets), Sprite removal: 7 commands (add + 6 sets). The second one wraps.
 	assert hist_step(mut h, mut w, Command{
 		kind:   .remove_component
 		source: .agent
@@ -305,7 +306,7 @@ fn test_remap_rewrites_both_stacks() {
 	}
 	r1 := hist_step(mut h, mut w, Command{ kind: .spawn, source: .agent })
 	r2 := hist_step(mut h, mut w, Command{ kind: .spawn, source: .agent })
-	// Son spawn'ın ters işlemini geri al: redo'da r2 id'li spawn birikir.
+	// Undo the last spawn by applying its inverse block: a spawn with id r2 ends up in redo.
 	g := h.pop_undo() or { panic('pop') }
 	h.set_mode(.undoing)
 	for c in g.block(0) {
@@ -341,7 +342,7 @@ fn hist_f32(b u64) f32 {
 	return math.f32_from_bits(u32(b))
 }
 
-// Büyük açık grup, önceki tamamlanmış grubu silmemeli: G0 sağ kalır ve geri alınabilir.
+// A large open group must not delete the previous completed group: G0 survives and can be undone.
 fn test_oversized_group_keeps_older_group() {
 	region, mut w, mut h := hist_env(8, 8)
 	defer {
@@ -358,7 +359,7 @@ fn test_oversized_group_keeps_older_group() {
 	assert h.undo_len() == 1
 	assert h.dropped_groups() == 1
 	g := h.pop_undo() or { panic('pop') }
-	// G0 yalnızca tek set'ti: eski değer 0.0.
+	// G0 was a single set only: the old value is 0.0.
 	assert g.block_count() == 1
 	assert g.block(0)[0].value == hist_bits(0.0)
 }
@@ -373,19 +374,19 @@ fn test_staged_group_readable_and_abandon() {
 	h.begin_group()
 	assert hist_step(mut h, mut w, set_cmd(e, 0, 4.0)).status == .ok
 	assert hist_step(mut h, mut w, set_cmd(e, 0, 5.0)).status == .ok
-	// Açık grup okunabilir: block(0) en son blok (eski değer 4.0), block(1) ilki (eski değer 0.0).
+	// The open group is readable: block(0) is the last block (old value 4.0), block(1) is the first (old value 0.0).
 	st := h.staged()
 	assert st.block_count() == 2
 	assert st.block(0)[0].value == hist_bits(4.0)
 	assert st.block(1)[0].value == hist_bits(0.0)
 	assert !h.stage_overflowed()
-	// Atılan grup hiçbir yığına girmez ve derinlik sıfırlanır.
+	// The discarded group enters no stack and the depth is reset.
 	h.abandon_group()
 	assert h.undo_len() == 0
 	assert h.redo_len() == 0
 	assert h.staged().block_count() == 0
 	h.end_group()
-	// Yakalama kapalıyken (off) komutlar geçmişe girmez.
+	// With capture off (off), commands do not enter history.
 	h.set_mode(.off)
 	assert hist_step(mut h, mut w, set_cmd(e, 0, 6.0)).status == .ok
 	h.set_mode(.normal)
@@ -393,7 +394,7 @@ fn test_staged_group_readable_and_abandon() {
 	assert h.staged().block_count() == 0
 }
 
-// Geri yükleme bloğu (spawn + add + set) tek blok olarak yürütülünce yakalanan ters yalnız despawn'dır.
+// When a restore block (spawn + add + set) is executed as one block, the captured inverse is only the despawn.
 fn test_restore_block_inverse_is_single_despawn() {
 	region, mut w, mut h := hist_env(32, 8)
 	defer {
@@ -410,7 +411,7 @@ fn test_restore_block_inverse_is_single_despawn() {
 		entity: e
 	})
 	assert r.status == .ok
-	// Halka görünümü yazımdan önce kopyalanır: geri yükleme bloğu kopyada yürütülür.
+	// The ring view is copied before writing: the restore block runs on the copy.
 	g := h.pop_undo() or { panic('pop') }
 	mut restore := []Command{}
 	for c in g.block(0) {
@@ -440,7 +441,8 @@ fn test_restore_block_inverse_is_single_despawn() {
 	assert b[0].entity == first.entity
 }
 
-// Bloktaki her komutun tersi tek bloğa girer, uygulama sırası ters: iki set tek blok, değerler 5 sonra 1.
+// The inverse of each command in a block enters one block, applied in reverse order: two sets make one block, values 5
+// then 1.
 fn test_block_inverse_is_single_block() {
 	region, mut w, mut h := hist_env(16, 8)
 	defer {
@@ -474,7 +476,8 @@ fn field_cmd(e ecs.EntityID, field u16, v f32, src Source) Command {
 	}
 }
 
-// Ajan isteği açık editör grubunun içindeyken kendi grubunu kurar: editör kapanınca yığında üstte editör, altta ajan.
+// When an agent request is inside an open editor group, it sets up its own group: when the editor closes, the editor is
+// on top of the stack and the agent below.
 fn test_agent_group_separate_during_editor_group() {
 	region, mut w, mut h := hist_env(16, 8)
 	defer {
@@ -487,7 +490,7 @@ fn test_agent_group_separate_during_editor_group() {
 	h.begin_request(true)
 	assert hist_step(mut h, mut w, field_cmd(e, 1, 9.0, .agent)).status == .ok
 	h.end_request()
-	// Ajan grubu hemen yığında; editör grubu hâlâ hazırlama alanında.
+	// The agent group is on the stack immediately; the editor group is still in the staging area.
 	assert h.undo_len() == 1
 	assert h.staged().block_count() == 1
 	h.end_group()
@@ -498,7 +501,7 @@ fn test_agent_group_separate_during_editor_group() {
 	assert bottom.block(0)[0].field == 1
 }
 
-// İstek grubunun taşması yalnız kendi hazırlama alanını düşürür; editör grubu sağlam kalır.
+// Overflow of the request group drops only its own staging area; the editor group stays intact.
 fn test_request_overflow_does_not_touch_editor_group() {
 	region, mut w, mut h := hist_env(4, 8)
 	defer {
@@ -521,7 +524,8 @@ fn test_request_overflow_does_not_touch_editor_group() {
 	assert h.undo_len() == 1
 }
 
-// Editör grubu yokken istek grubu düz bir gruptur (eski davranış): ajan adımı yığına girer, hazırlama boşalır.
+// With no editor group, the request group is a plain group (old behavior): the agent step enters the stack and the
+// staging area is emptied.
 fn test_request_group_without_editor_is_plain_group() {
 	region, mut w, mut h := hist_env(16, 8)
 	defer {
@@ -537,7 +541,7 @@ fn test_request_group_without_editor_is_plain_group() {
 	assert h.staged().block_count() == 0
 }
 
-// Tick yolunda istek grubu tahsis yapmaz (track_heap ile koşar; yoksa atlanır).
+// On the tick path the request group does not allocate (runs with track_heap; otherwise it is skipped).
 fn test_request_group_capture_does_not_allocate() {
 	if !memory.heap_tracking_enabled() {
 		return
@@ -560,9 +564,9 @@ fn test_request_group_capture_does_not_allocate() {
 	h.end_group()
 }
 
-// Betik bileşeni 16 alana kadar çıkabilir; despawn'ın ters bloğu scratch üst sınırına sığmalı.
+// A script component can go up to 16 fields; despawn's inverse block must fit the scratch upper bound.
 fn test_despawn_undo_with_wide_script_component() {
-	mut reg := ecs.core_registry() or { panic('registry basarisiz') }
+	mut reg := ecs.core_registry() or { panic('registry failed') }
 	mut fields := []ecs.FieldSchema{}
 	for i in 0 .. ecs.max_fields {
 		typ := match i % 4 {
@@ -574,7 +578,7 @@ fn test_despawn_undo_with_wide_script_component() {
 		fields << ecs.default_field('f${i}', typ)
 	}
 	cid := reg.define('Wide', fields) or { panic(err) }
-	region := memory.reserve(4 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(4 << 20) or { panic('reserve failed') }
 	defer {
 		memory.release(region)
 	}
@@ -604,4 +608,56 @@ fn test_despawn_undo_with_wide_script_component() {
 		}
 	}
 	assert seen == ecs.max_fields
+}
+
+// Editor-originated clone: undo deletes the clone, redo brings back a new entity with the same component values.
+fn test_clone_undo_redo_roundtrip() {
+	region, mut w, mut h := hist_env(32, 8)
+	defer {
+		memory.release(region)
+	}
+	t := w.spawn() or { panic('spawn') }
+	assert w.add_component(t, ecs.transform_id) == .ok
+	assert w.add_component(t, ecs.sprite_id) == .ok
+	assert w.set_field(t, ecs.transform_id, 0, hist_bits(3.5)) == .ok
+	assert w.set_field(t, ecs.sprite_id, 0, hist_bits(2.0)) == .ok
+	r := hist_step(mut h, mut w, Command{ kind: .clone, source: .editor, entity: t })
+	assert r.status == .ok && r.entity != t
+	n := w.alive_count()
+	// Undo: the inverse block is the clone's despawn.
+	g := h.pop_undo() or { panic('pop') }
+	mut inv := []Command{}
+	for c in g.block(0) {
+		inv << c
+	}
+	assert inv.len == 1 && inv[0].kind == .despawn && inv[0].entity == r.entity
+	h.set_mode(.undoing)
+	for c in inv {
+		assert hist_step(mut h, mut w, c).status == .ok
+	}
+	h.set_mode(.normal)
+	assert !w.is_alive(r.entity) && w.alive_count() == n - 1
+	// Redo: the restore block (spawn + add + set), the inverse of despawn, is applied with the new id.
+	rg := h.pop_redo() or { panic('redo pop') }
+	mut restore := []Command{}
+	for c in rg.block(0) {
+		restore << c
+	}
+	assert restore[0].kind == .spawn
+	first := apply(mut w, restore[0])
+	assert first.status == .ok
+	for i in 1 .. restore.len {
+		mut c := restore[i]
+		if c.entity == restore[0].entity {
+			c.entity = first.entity
+		}
+		assert apply(mut w, c).status == .ok
+	}
+	assert w.alive_count() == n
+	for comp in [ecs.transform_id, ecs.sprite_id] {
+		for f in u16(0) .. w.store(comp).field_count() {
+			assert w.get_field(first.entity, comp, f)? == w.get_field(t, comp, f)?
+		}
+	}
+	assert w.get_field(first.entity, ecs.transform_id, 0)? == hist_bits(3.5)
 }

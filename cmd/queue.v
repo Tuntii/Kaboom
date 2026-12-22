@@ -3,8 +3,8 @@ module cmd
 import ecs
 import memory
 
-// Sabit kapasiteli komut kuyruğu. Komutlar kurulumda ayrılan bellekte tutulur; push ve flush tahsis yapmaz.
-// Flush her kaynak sınıfını script, editor, agent sırasıyla tarar; sınıf içinde push sırası geçerlidir.
+// Fixed-capacity command queue. Commands are held in memory allocated at setup; push and flush do not allocate.
+// Flush scans each source class in the order script, editor, agent; within a class, push order applies.
 pub struct CommandQueue {
 mut:
 	cmds     &Command
@@ -12,7 +12,7 @@ mut:
 	capacity u32
 	count    u32
 	applied  bool
-	// Bariyerde reddedilen script komutları (ör. despawn'dan sonra yazma), toplam.
+	// Total script commands rejected at the barrier (e.g. a write after despawn).
 	script_rejected u64
 }
 
@@ -39,7 +39,8 @@ pub enum PushResult as u8 {
 	bad_source
 }
 
-// Flush'tan sonraki ilk push kuyruğu ve sonuçları temizler. Geçersiz kaynak .bad_source, dolu kuyruk .full döner.
+// The first push after a flush clears the queue and its results. An invalid source returns .bad_source, a full queue
+// returns .full.
 pub fn (mut q CommandQueue) push(c Command) PushResult {
 	if q.applied {
 		q.count = 0
@@ -58,7 +59,7 @@ pub fn (mut q CommandQueue) push(c Command) PushResult {
 	return .ok
 }
 
-// Atomik handler için: o anki uzunluk. Flush'tan sonra kuyruk sıfırlanmış sayılır.
+// For atomic handlers: the current length. After a flush the queue counts as reset.
 pub fn (mut q CommandQueue) mark() u32 {
 	if q.applied {
 		q.count = 0
@@ -67,14 +68,15 @@ pub fn (mut q CommandQueue) mark() u32 {
 	return q.count
 }
 
-// Kuyruğu mark anındaki uzunluğa geri alır; mark'tan büyükse hiçbir şey yapmaz.
+// Rolls the queue back to its length at the mark; does nothing if the mark is not below the current length.
 pub fn (mut q CommandQueue) truncate(mark u32) {
 	if mark < q.count {
 		q.count = mark
 	}
 }
 
-// Tüm kuyruğu kaynak sınıfı sırasıyla uygular; ok olanları kayda yazar. Bu kuyruk için ikinci çağrı 0 döner.
+// Applies the whole queue in source-class order; records the ones that succeeded. A second call for this queue returns
+// 0.
 pub fn (mut q CommandQueue) flush(mut w ecs.World, tick u64, mut rec Recorder, mut hist History) u32 {
 	if q.applied {
 		return 0
@@ -86,7 +88,7 @@ pub fn (mut q CommandQueue) flush(mut w ecs.World, tick u64, mut rec Recorder, m
 			if c.source != src {
 				continue
 			}
-			// Geçmiş ters bloğu uygulamadan önce hazırlar; script komutları geçmişe girmez.
+			// Prepares the history inverse block before applying; script commands do not enter history.
 			if c.source != .script {
 				hist.capture_before(&w, c)
 			}
@@ -99,10 +101,13 @@ pub fn (mut q CommandQueue) flush(mut w ecs.World, tick u64, mut rec Recorder, m
 			}
 			if r.status == .ok {
 				ok++
-				// Script komutları da kaydedilir (spec §9): replay betik çalıştırmaz, bu yüzden bir kez uygulanır.
+				// Script commands are recorded too (spec §9): replay does not run scripts, so they are applied once.
 				mut rc := c
 				if c.kind == .spawn {
 					rc.entity = r.entity
+				} else if c.kind == .clone {
+					// The entity stays the template; the new id is kept in value, and replay catches divergence with it.
+					rc.value = u64(r.entity)
 				}
 				rec.append(tick, rc)
 			} else if c.source == .script {
@@ -122,7 +127,7 @@ pub fn (q &CommandQueue) len() u32 {
 	return q.count
 }
 
-// i'inci push edilen komut; aralık dışında sıfır değerli Command.
+// The i-th pushed command; a zero-valued Command outside the range.
 pub fn (q &CommandQueue) command(i u32) Command {
 	if i >= q.count {
 		return Command{}
@@ -130,7 +135,7 @@ pub fn (q &CommandQueue) command(i u32) Command {
 	return unsafe { q.cmds[i] }
 }
 
-// i'inci push edilen komutun sonucu; flush'tan önce ya da aralık dışında invalid_command döner.
+// The result of the i-th pushed command; before flush or outside the range it returns invalid_command.
 pub fn (q &CommandQueue) result(i u32) ApplyResult {
 	if !q.applied || i >= q.count {
 		return ApplyResult{

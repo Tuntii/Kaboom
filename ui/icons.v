@@ -20,11 +20,12 @@ pub enum Icon {
 	close
 	check
 	refresh
+	copy
 }
 
-const icon_n = 17
+const icon_n = 18
 
-// 24×24 ızgara; her yol açık çoklu çizgi.
+// 24×24 grid; each path is an open polyline.
 struct IconPath {
 mut:
 	pts []f32
@@ -36,7 +37,7 @@ fn poly(pts ...f32) IconPath {
 	}
 }
 
-// Yayı yoldaki uç noktadan devam ettirir.
+// Continues the arc from the endpoint on the path.
 fn with_arc(p IconPath, cx f32, cy f32, r f32, a0 f32, a1 f32) IconPath {
 	mut o := p
 	o.pts << arc(cx, cy, r, a0, a1)
@@ -45,10 +46,10 @@ fn with_arc(p IconPath, cx f32, cy f32, r f32, a0 f32, a1 f32) IconPath {
 
 pub fn all_icons() []Icon {
 	return [.play, .pause, .step, .undo, .redo, .plus, .trash, .save, .folder, .chevron_right,
-		.chevron_down, .move, .eye, .warning, .close, .check, .refresh]
+		.chevron_down, .move, .eye, .warning, .close, .check, .refresh, .copy]
 }
 
-// Yay: a0..a1 derece arası 12 parçalı çoklu çizgi.
+// Arc: a 12-part polyline from angle a0 to a1 degrees.
 fn arc(cx f32, cy f32, r f32, a0 f32, a1 f32) []f32 {
 	mut pts := []f32{}
 	for i in 0 .. 13 {
@@ -118,8 +119,11 @@ fn icon_paths(ic Icon) []IconPath {
 		.check {
 			[poly(4, 12, 9, 17, 20, 6)]
 		}
+		.copy {
+			[poly(9, 9, 20, 9, 20, 20, 9, 20, 9, 9), poly(15, 9, 15, 4, 4, 4, 4, 15, 9, 15)]
+		}
 		.refresh {
-			// Saat yönünde ~270° yay; ucunda açık ok başı.
+			// Clockwise arc of about 270°; open arrowhead at its tip.
 			[IconPath{
 				pts: arc(12, 12, 6.5, -45, 225)
 			}, poly(7.3, 11.8, 7.4, 7.4, 3, 7.5)]
@@ -127,7 +131,7 @@ fn icon_paths(ic Icon) []IconPath {
 	}
 }
 
-// Yuvarlak uçlu çizgi: piksel merkezinin en yakın segmente uzaklığından kapsama; yalnızca kutu içine yazar.
+// Round-capped line: coverage comes from the distance of the pixel center to the nearest segment; it only writes inside the box.
 fn rasterize_icon(mut px []u8, side int, x0 int, y0 int, s int, sc f32, paths []IconPath) {
 	k := f32(s) / 24.0
 	half := 1.5 * sc / 2.0
@@ -160,7 +164,7 @@ fn rasterize_icon(mut px []u8, side int, x0 int, y0 int, s int, sc f32, paths []
 	}
 }
 
-// Nokta-segment uzaklığı (ızgara birimi).
+// Point-to-segment distance (grid units).
 fn seg_dist(px f32, py f32, ax f32, ay f32, bx f32, by f32) f32 {
 	dx := bx - ax
 	dy := by - ay

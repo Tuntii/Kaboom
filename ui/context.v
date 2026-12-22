@@ -1,32 +1,33 @@
 module ui
 
-// Kimlik sözleşmesi: etiket = kimlik. Aynı ebeveyn altında aynı etiket aynı durumu (kaydırma, açık/kapalı,
-// etkileşim) paylaşır. Tekrarlanan öğeler (liste satırı, inspector'da varlık başına) push_id(n) ile
-// ayrılır, ör. inspector'da push_id(int(entity_index)); pop_id ile kapanır. Kimlik çakışması sessizdir.
+// Identity contract: label = id. Under the same parent, the same label shares the same state (scroll, open/closed,
+// interaction). Repeated items (a list row, one per entity in the inspector) are separated with push_id(n), e.g.
+// push_id(int(entity_index)) in the inspector, and closed with pop_id. An id collision is silent.
 
 import math
 
 const fnv_offset = u32(2166136261)
 const fnv_prime = u32(16777619)
 
-// Kalıcı durum alanı (data) ofsetleri: hover geçişi (f32 değer, bayrak hedef, f64 başlangıç zamanı), bölüm açık/kapalı.
+// Offsets of the persistent state field (data): hover transition (f32 value, target flag, f64 start time),
+// section open/closed.
 const off_base = 0
 const off_target = 4
 const off_collapsed = 5
 const off_start = 8
-const off_open = 5 // menü açık (menü kimliği bölümle çakışmaz)
-// Sayı alanı (hover kullanmaz): sürükleme başlangıç değeri f32, sürükleniyor ve Esc ile iptal bayrakları.
+const off_open = 5 // menu open (the menu id does not collide with the section)
+// Number field (no hover): drag start value f32, and the dragging and cancelled-with-Esc flags.
 const off_num_v0 = 0
 const off_num_drag = 4
 const off_num_cancel = 5
-// Bölüm: varsayılan durumu uygulandı mı (ilk karede default_open'dan kurulur).
+// Section: whether the default state was applied (set from default_open on the first frame).
 const off_sec_init = 6
-// Menü tetikleyicisi: vurgulu öğe dizini (255 = yok) ve son karedeki öğe sayısı (klavye gezintisi).
+// Menu trigger: highlighted item index (255 = none) and the item count in the last frame (keyboard navigation).
 const off_menu_hl = 6
 const off_menu_n = 7
 const menu_none = u8(255)
 
-// Kalıcı durum: kimlikle anahtarlı; 2 kare görülmeyen girdi end()'de silinir.
+// Persistent state: keyed by id; entries not seen for 2 frames are deleted in end().
 struct StateSlot {
 mut:
 	id         u32
@@ -34,12 +35,12 @@ mut:
 	rect_frame u32
 	rect       Rect
 	scroll     f32
-	tip_on     bool // ipucu: imleç bu kimlikteyken
-	tip_since  f64  // ipucu: üzerinde durma başlangıcı
-	data       [16]u8 // widget'a özel alan
+	tip_on     bool // tooltip: the pointer is on this id
+	tip_since  f64  // tooltip: start of hovering
+	data       [16]u8 // widget-specific field
 }
 
-// Hizalama yok: değer bayt kopyasıyla okunur/yazılır.
+// No alignment: the value is read and written as a byte copy.
 fn (s &StateSlot) f32_at(off int) f32 {
 	mut v := f32(0)
 	unsafe {
@@ -83,7 +84,7 @@ pub enum CursorHint {
 	hand
 }
 
-// Bir kimlikle etkileşim sonucu. Tıklama: basış ve bırakma aynı kimlik üzerinde.
+// Result of an interaction with an id. Click: press and release on the same id.
 pub struct Interaction {
 pub:
 	hovered  bool
@@ -95,7 +96,7 @@ pub:
 	focused  bool
 }
 
-// Kare başına tahsis yok: tüm tamponlar new'de ayrılır.
+// No allocation per frame: all buffers are allocated in new().
 pub struct Context {
 mut:
 	atl          &Atlas
@@ -107,7 +108,7 @@ mut:
 	n            int
 	stack        []int
 	depth        int
-	skip         int // kapasite aşımında düşen açık düğümlerin kapanış sayacı
+	skip         int // close counter for open nodes dropped on capacity overflow
 	overflow     u32
 	frame        u32
 	id_stack     [32]u32
@@ -116,54 +117,54 @@ mut:
 	states       []StateSlot
 	scratch      []StateSlot
 	list         DrawList
-	hit_cur      u32 // bu karede imleç altındaki en üstteki kimlik (çizim sırası)
-	hit_prev     u32 // bir önceki karenin sonucu
-	active       u32 // sol tuşla basılmış kimlik
+	hit_cur      u32 // the topmost id under the pointer in this frame (draw order)
+	hit_prev     u32 // result of the previous frame
+	active       u32 // id pressed with the left button
 	focus        u32
-	focus_cur    []u32 // bu karenin odaklanabilir kimlikleri, çizim sırasıyla (max_focus kapasiteli)
+	focus_cur    []u32 // focusable ids of this frame, in draw order (max_focus capacity)
 	focus_n      int
-	focus_prev   []u32 // önceki kare; end() ikisini takas eder (kopya ve tahsis yok)
+	focus_prev   []u32 // previous frame; end() swaps the two (no copy, no allocation)
 	focus_prev_n int
 	max_focus    int
-	state_ovf    u32 // durum tablosu ya da odak listesi dolu iken yapılan istek sayısı (sessiz düşme yok)
-	visited      u32 // bu karede çizim geçişinin ziyaret ettiği (görünür) düğüm sayısı
-	vl_bottom    f32 // sanal liste: alt boşluk yüksekliği (virtual_list_end kullanır)
-	menu_idx     int  // açık menüde işlenen öğe sayısı (bu karede)
-	kb_menu      bool // açık menü bu karede klavyeyi sahiplenir (önceki karenin durumu; menü tuşları diğer widget'lara gitmez)
-	kb_menu_next bool // bu karede bir menü açıksa bir sonraki kare için kb_menu
+	state_ovf    u32 // number of requests made while the state table or focus list was full (no silent drop)
+	visited      u32 // number of (visible) nodes the draw pass visited in this frame
+	vl_bottom    f32 // virtual list: bottom spacer height (used by virtual_list_end)
+	menu_idx     int  // number of items processed in the open menu (this frame)
+	kb_menu      bool // an open menu owns the keyboard this frame (previous frame's state; menu keys do not go to other widgets)
+	kb_menu_next bool // a menu is open in this frame, so kb_menu for the next frame
 	drag_dx      f32
 	drag_dy      f32
 	cursor       CursorHint
-	last_id      u32 // en son açılan kutunun kimliği (ipucu hedefi)
-	txt_id       u32 // odaktaki metin alanı (en fazla bir tane)
-	txt_snap     TextBuf // metin alanı: odak anındaki metin (Esc geri alır)
+	last_id      u32 // id of the last opened box (tooltip target)
+	txt_id       u32 // focused text field (at most one)
+	txt_snap     TextBuf // text field: the text at focus time (Esc restores it)
 	txt_cur      int
-	num_id       u32 // düzenlenen sayı alanı; metin alanı odağı bunu silmez
-	num_buf      TextBuf // sayı alanı düzenleme metni
+	num_id       u32 // number field being edited; text field focus does not clear it
+	num_buf      TextBuf // number field edit text
 	num_cur      int
-	num_fresh    bool // sayı alanı: ilk yazım metni değiştirir (yazım gelene kadar kalır)
-	num_moved    bool // bu basışta sürükleme oldu mu (tıklama düzenlemeye geçmez)
-	focus_visible bool // odak klavyeyle (Tab) geldi: halka çizilir, Enter/Space etkinleştirir
-	press_x      f32 // sol tuş basış konumu (sürükleme eşiği için)
+	num_fresh    bool // number field: the first input replaces the text (stays until typing)
+	num_moved    bool // whether this press became a drag (if so, the click does not start editing)
+	focus_visible bool // focus came via the keyboard (Tab): the ring is drawn, Enter/Space activates
+	press_x      f32 // left button press position (for the drag threshold)
 	press_y      f32
-	drag_on      bool // etkin basış eşiği aştı: sürükleme sürüyor
-	num_bufs     [64][32]u8 // sayı alanı görüntü metinleri; kare başına döner
+	drag_on      bool // active press passed the threshold: drag in progress
+	num_bufs     [64][32]u8 // number field display texts; rotates per frame
 	num_n        int
-	menu_cur     u32 // son menu_button kimliği (menu_item kapatır)
-	menu_alpha   f32 // açık menünün opaklığı
+	menu_cur     u32 // id of the last menu_button (menu_item closes it)
+	menu_alpha   f32 // opacity of the open menu
 	tip_shown    bool
-	in_prop      bool // özellik satırı içinde: sayı alanı panelin kalanını doldurur
+	in_prop      bool // inside a property row: the number field fills the rest of the panel
 }
 
 pub fn Context.new(atlas &Atlas, max_nodes u32, max_cmds u32) !Context {
 	if max_nodes == 0 {
-		return error('ui: max_nodes sıfır olamaz')
+		return error('ui: max_nodes cannot be zero')
 	}
 	n := int(max_nodes)
-	// Odak listesi düğüm sayısının dörtte biri kadar (en az 64); taşma state_overflow'a sayılır.
+	// Focus list size: a quarter of the node count (at least 64); overflow is counted in state_overflow.
 	max_focus := if n / 4 > 64 { n / 4 } else { 64 }
 	return Context{
-		// shortcut: atlas Context ömrü boyunca canlı kalmalı (çağıran sahibi), @[heap] yerine unsafe
+		// shortcut: the atlas must stay alive for the whole Context lifetime (the caller owns it); unsafe instead of @[heap]
 		atl:        unsafe { atlas }
 		nodes:      []Node{len: n}
 		stack:      []int{len: n + 1}
@@ -176,20 +177,20 @@ pub fn Context.new(atlas &Atlas, max_nodes u32, max_cmds u32) !Context {
 	}
 }
 
-// Durum tablosu ya da odak listesi dolu iken biriken istek sayısı (tablo büyüklüğü yetersizliğinin tanısı).
+// Number of requests accumulated while the state table or focus list was full (diagnostic for an undersized table).
 pub fn (c &Context) state_overflow() u32 {
 	return c.state_ovf
 }
 
-// Son çizim geçişinde ziyaret edilen (görünür) düğüm sayısı; kırpma ayrıntısı için tanı.
+// Number of (visible) nodes visited in the last draw pass; diagnostic for clipping detail.
 pub fn (c &Context) paint_visits() u32 {
 	return c.visited
 }
 
-// Mantıksal pencere boyutu; kök düğüm bu boyuttadır.
+// Logical window size; the root node has this size.
 pub fn (mut c Context) begin(input Input, width f32, height f32, scale f32) {
-	// Ölçek atlas ölçeğinden farklıysa glifler yanlış boyda çizilir; çağıran hatası, sessizce geçilmez.
-	assert math.abs(scale - c.atl.scale()) <= 0.001, 'ui: begin ölçeği atlas ölçeğiyle eşleşmiyor'
+	// If the scale differs from the atlas scale, glyphs are drawn at the wrong size; this is a caller error and is not silently ignored.
+	assert math.abs(scale - c.atl.scale()) <= 0.001, 'ui: begin scale does not match the atlas scale'
 	c.drag_dx = input.mouse_x - c.inp.mouse_x
 	c.drag_dy = input.mouse_y - c.inp.mouse_y
 	c.inp = input
@@ -215,7 +216,7 @@ pub fn (mut c Context) begin(input Input, width f32, height f32, scale f32) {
 	c.list.clear()
 	c.in_prop = false
 	c.tab_focus()
-	// Her basış odağı bırakır; metin ve sayı alanları kendi basışlarında yeniden alır.
+	// Every press drops focus; text and number fields take it back on their own press.
 	if input.pressed[0] {
 		c.focus = 0
 		c.focus_visible = false
@@ -269,7 +270,7 @@ pub fn (mut c Context) open(label string, b Box) u32 {
 		return id
 	}
 	c.nodes[i].slot = c.touch(id)
-	// Tekerlek: imleç kutunun son konumundaysa ofset değişir; kıskaç düzende (place) yapılır.
+	// Wheel: the offset changes when the pointer is over the box's last position; clamping is done in layout (place).
 	if b.scroll_y && c.inp.wheel_y != 0 && c.nodes[i].slot >= 0 && c.hovered_prev(id) {
 		c.states[c.nodes[i].slot].scroll -= c.inp.wheel_y * 3 * row_h
 	}
@@ -321,7 +322,7 @@ pub fn (mut c Context) spacer() {
 	})
 }
 
-// Ağaçtan bağımsız kök; ağaç çizildikten sonra çizilir. close() ile kapanır.
+// A root independent of the tree; drawn after the tree. Closed with close().
 pub fn (mut c Context) overlay(label string, x f32, y f32, b Box) u32 {
 	id := c.id(label)
 	if c.skip > 0 {
@@ -371,7 +372,7 @@ pub fn (mut c Context) pop_id() {
 	}
 }
 
-// Bir önceki karenin mantıksal dikdörtgeni; yalnızca hemen önceki kare için geçerli.
+// Logical rectangle of the previous frame; only valid for the immediately previous frame.
 pub fn (c &Context) prev_rect(id u32) ?Rect {
 	h := c.probe(id)
 	if h < 0 || c.states[h].id != id {
@@ -396,12 +397,12 @@ pub fn (c &Context) node_overflow() u32 {
 	return c.overflow
 }
 
-// Son tamamlanan düzendeki dikdörtgen; kare denetimi yok (vitrin betiği kareler arası konum bulur).
+// Rectangle from the last completed layout; no frame check (the showcase script finds positions between frames).
 pub fn (c &Context) last_rect(label string) ?Rect {
 	return c.last_rect_id(c.id(label))
 }
 
-// Kimlikle son karenin dikdörtgeni (kimlik push_id yığınına bağlıysa etikete bakılamaz); tahsissiz.
+// Last frame's rectangle for an id (if the id depends on the push_id stack, the label cannot be looked up); no allocation.
 pub fn (c &Context) last_rect_id(id u32) ?Rect {
 	h := c.probe(id)
 	if h < 0 || c.states[h].id != id || c.states[h].rect_frame == 0 {
@@ -410,19 +411,19 @@ pub fn (c &Context) last_rect_id(id u32) ?Rect {
 	return c.states[h].rect
 }
 
-// Bu karenin düğüm sayısı (ölçüm ve tanı için).
+// Node count of this frame (for measurement and diagnostics).
 pub fn (c &Context) node_count() u32 {
 	return u32(c.n)
 }
 
-// Etkileşim: hover, basış, tıklama (basış ve bırakma aynı kimlikte), sürükleme.
-// Kimlik odaklanabilirse çizim sırasına eklenir (Tab için). Fare basışı yalnızca metin ve sayı alanlarına odak verir.
+// Interaction: hover, press, click (press and release on the same id), drag.
+// A focusable id is added to the draw order (for Tab). A mouse press only gives focus to text and number fields.
 pub fn (mut c Context) interact(id u32, focusable bool) Interaction {
 	return c.interact_kb(id, focusable, true, false)
 }
 
-// key_click false: odaktaki Enter/Space tıklama üretmez (metin ve sayı alanları kendi tuşlarını işler).
-// mouse_focus: basış bu kimliğe odak verir (metin ve sayı alanları).
+// key_click false: a focused Enter/Space does not produce a click (text and number fields handle their own keys).
+// mouse_focus: a press gives focus to this id (text and number fields).
 fn (mut c Context) interact_kb(id u32, focusable bool, key_click bool, mouse_focus bool) Interaction {
 	c.touch(id)
 	if focusable {
@@ -453,7 +454,7 @@ fn (mut c Context) interact_kb(id u32, focusable bool, key_click bool, mouse_foc
 			c.active = 0
 			c.drag_on = false
 		} else if c.inp.down[0] && !c.inp.pressed[0] {
-			// Eşik: basıştan kümülatif hareket; eşiği geçen karede tam ofset, sonra kare farkı.
+			// Threshold: cumulative movement since the press; on the frame the threshold is crossed, the full offset, then the per-frame difference.
 			if !c.drag_on {
 				ox := c.inp.mouse_x - c.press_x
 				oy := c.inp.mouse_y - c.press_y
@@ -466,7 +467,7 @@ fn (mut c Context) interact_kb(id u32, focusable bool, key_click bool, mouse_foc
 			dragging = c.drag_on
 		}
 	}
-	// Odaktayken (yalnızca klavyeyle gelmişse) Enter/Space etkinleştirir (klavye erişilebilirliği).
+	// When focused (and only if it came via the keyboard), Enter/Space activates (keyboard accessibility).
 	if key_click && focusable && c.focus == id && c.focus_visible && (c.key_pressed(.enter) || c.key_pressed(.space)) {
 		clicked = true
 	}
@@ -493,7 +494,7 @@ pub fn (c &Context) cursor_hint() CursorHint {
 	return c.cursor
 }
 
-// Kimlik başına 0..1 hover değeri; hedef değişince motion_ms içinde ease-out ile yürür.
+// Hover value 0..1 per id; when the target changes it moves with ease-out within motion_ms.
 pub fn (mut c Context) hover_t(id u32, hovered bool) f32 {
 	h := c.touch(id)
 	if h < 0 {
@@ -522,7 +523,7 @@ fn motion_value(base f32, target bool, start f64, now f64) f32 {
 	return if target { base + (1 - base) * e } else { base * (1 - e) }
 }
 
-// Bölüm açık/kapalı durumu; açıksa true. Tıklama durumu çevirir. İlk karede default_open'dan kurulur.
+// Section open/closed state; true when open. A click toggles it. Set from default_open on the first frame.
 fn (mut c Context) section_open(id u32, clicked bool, default_open bool) bool {
 	h := c.touch(id)
 	if h < 0 {
@@ -600,7 +601,7 @@ fn (mut c Context) leaf(kind NodeKind, b Box) int {
 	return i
 }
 
-// Açık adresleme: id'nin yuvası ya da ilk boş yuva; tablo doluysa -1.
+// Open addressing: the id's slot or the first empty slot; -1 if the table is full.
 fn (c &Context) probe(id u32) int {
 	cap := c.states.len
 	mut h := int(id % u32(cap))
@@ -616,7 +617,7 @@ fn (c &Context) probe(id u32) int {
 fn (mut c Context) touch(id u32) int {
 	h := c.probe(id)
 	if h < 0 {
-		// Dolu tablo: çağıran durumsuz davranır (sürükleme olayları atlanır); sayaç bunu görünür kılar.
+		// Full table: the caller behaves statelessly (drag events are skipped); the counter makes this visible.
 		c.state_ovf++
 		return -1
 	}
@@ -627,7 +628,7 @@ fn (mut c Context) touch(id u32) int {
 	return h
 }
 
-// Bu karede k tuşu basıldı mı. Açık menü (kb_menu) Tab/Enter/Space/Esc/Ok tuşlarını sahiplenir: diğer widget'lar bunları görmez.
+// Whether the k key was pressed in this frame. An open menu (kb_menu) owns the Tab/Enter/Space/Esc/arrow keys: other widgets do not see them.
 fn (c &Context) key_pressed(k Key) bool {
 	if c.kb_menu && (k == .enter || k == .space || k == .escape || k == .up || k == .down || k == .tab) {
 		return false
@@ -635,7 +636,7 @@ fn (c &Context) key_pressed(k Key) bool {
 	return c.raw_key(k)
 }
 
-// Menünün kendi tuşları ve sahiplik dışı sorgular: Input.keys kenar olayları (otomatik tekrar sayılmaz).
+// For the menu's own keys and for queries that ignore ownership: Input.keys edge events (auto-repeat is not counted).
 fn (c &Context) raw_key(k Key) bool {
 	for i in 0 .. c.inp.key_count {
 		if c.inp.keys[i] == k && !c.inp.key_repeat[i] {
@@ -645,13 +646,13 @@ fn (c &Context) raw_key(k Key) bool {
 	return false
 }
 
-// Bu karede kimlik çizildi mi (touch ile işaretlenir). Çizilmeyen kimliğin odağı ve düzenlemesi atılır.
+// Whether the id was drawn in this frame (marked by touch). The focus and edit of an id that was not drawn are dropped.
 fn (c &Context) seen_now(id u32) bool {
 	h := c.probe(id)
 	return h >= 0 && c.states[h].id == id && c.states[h].seen == c.frame
 }
 
-// Çizilmeyen alanın bekleyen düzenlemesi atılır (değer uygulanmaz); eski kimlik sonraki alana karışmaz.
+// The pending edit of a field that was not drawn is dropped (the value is not applied); the old id does not leak into the next field.
 fn (mut c Context) drop_stale() {
 	if c.focus != 0 && !c.seen_now(c.focus) {
 		c.focus = 0
@@ -665,24 +666,24 @@ fn (mut c Context) drop_stale() {
 	}
 }
 
-// Metin ya da sayı alanı düzenleniyorken true: editör kısayolları bu karede atlanmalı.
-// Alanlar kendi karesinde çizilirken güncellenir; çağıran kareyi alan çizimlerinden sonra sorgulamalı.
+// True while a text or number field is being edited: editor shortcuts must be skipped in this frame.
+// Fields update this as they are drawn in the frame; the caller should query it after drawing the fields.
 pub fn (c &Context) keyboard_captured() bool {
 	return c.txt_id != 0 || c.num_id != 0
 }
 
-// Odağı etikete verir (kare içinde, alan çizilmeden önce): editör yol alanı açılınca yazı hemen girilir.
+// Gives focus to the label (within the frame, before the field is drawn): the editor path field takes typing right away.
 pub fn (mut c Context) focus_label(label string) {
 	c.focus = c.id(label)
 }
 
-// Açık menü (önceki karenin durumu) klavyeyi sahiplenir: menü açıkken kısayollar çalışmaz.
+// An open menu (state from the previous frame) owns the keyboard: shortcuts do not run while a menu is open.
 pub fn (c &Context) menu_open() bool {
 	return c.kb_menu
 }
 
-// Düzenleme ve sürükleme durumunu bırakır; değer yazılmaz. Çağıran, widget'ların eski kimliklerini yeni dünyaya
-// taşımamak için dünya değiştiğinde çağırır (sayı alanı sürüklemesi ve düzenlemesi, metin alanı, odak).
+// Drops the editing and drag state; no value is written. The caller calls this when the world changes, so that the widgets'
+// old ids are not carried into the new world (number field drag and edit, text field, focus).
 pub fn (mut c Context) abandon_edit() {
 	c.active = 0
 	c.drag_on = false
@@ -692,19 +693,19 @@ pub fn (mut c Context) abandon_edit() {
 	c.focus_visible = false
 }
 
-// Kısayol: k bu karede basıldı, klavye bir alanda değil ve açık menü klavyeyi sahiplenmiyor.
-// Çağıran kısayolu alanları çizdikten sonra sorgulamalı.
+// Shortcut: k was pressed in this frame, the keyboard is not in a field, and no open menu owns the keyboard.
+// The caller should query the shortcut after drawing the fields.
 pub fn (c &Context) shortcut(k Key) bool {
 	return !c.keyboard_captured() && !c.kb_menu && c.key_pressed(k)
 }
 
-// Önceki karenin dikdörtgeni imleci içeriyor mu.
+// Whether the previous frame's rectangle contains the pointer.
 fn (c &Context) hovered_prev(id u32) bool {
 	r := c.prev_rect(id) or { return false }
 	return r.contains(c.inp.mouse_x, c.inp.mouse_y)
 }
 
-// Tab: odaklanabilir kimlikler arasında ileri, Shift+Tab geri (önceki karenin listesi).
+// Tab: forward through the focusable ids, Shift+Tab backward (the previous frame's list).
 fn (mut c Context) tab_focus() {
 	n := c.focus_prev_n
 	if !c.key_pressed(.tab) || n == 0 {
@@ -725,7 +726,7 @@ fn (mut c Context) tab_focus() {
 	c.focus_visible = true
 }
 
-// Görülen düğümlerin dikdörtgenleri yazılır; sonra iki kare görülmeyenler atılır.
+// Writes the rectangles of the nodes seen this frame, then drops ids not seen for two frames.
 fn (mut c Context) persist() {
 	for i in 0 .. c.n {
 		nd := c.nodes[i]

@@ -1,7 +1,7 @@
 module ui
 
-// Referans (eski kaba kuvvet) PairPos okuyucusu: her sıralı çift için tüm alt tabloları tek tek tarar.
-// Üretim yolu (gpos_kern_table) bununla bit-eşit olmalıdır; bu dosya dışında kullanılmaz.
+// Reference (old brute-force) PairPos reader: for each ordered pair it scans every subtable one by one.
+// The production path (gpos_kern_table) must be bit-equal to it; it is not used outside this file.
 struct RefPairSub {
 	lk int
 	st int
@@ -118,7 +118,7 @@ fn ref_pair_value(d []u8, s RefPairSub, lg int, rg int) (int, bool) {
 	return 0, false
 }
 
-// Sol glif satırı: her lookup'ta ilk eşleşen alt tablo; lookup'lar toplanır.
+// Left glyph row: in each lookup the first matching subtable; the lookups are summed.
 fn ref_row_pair(d []u8, subs []RefPairSub, lg int, rg int) int {
 	mut sum := 0
 	mut cur := -1
@@ -188,7 +188,7 @@ fn test_gpos_truncated_font_no_panic() {
 	full := face_bytes(.sans)
 	for cut in [12, 100, 1000, full.len / 2] {
 		short := full[..cut].clone()
-		// Kesik tabloda değerler geçerli olabilir; burada yalnızca panik olmadığı doğrulanır.
+		// A truncated table may still hold valid values; here we only verify that it does not panic.
 		ll := gpos_lookup_list(short)
 		if ll >= 0 {
 			_ = ref_gpos_pair_units(short, ll, 3, 7)
@@ -197,7 +197,7 @@ fn test_gpos_truncated_font_no_panic() {
 	}
 }
 
-// Numaralandırma tablosu, referans kaba kuvvet tablosuyla çift sayısı ve her değer bakımından eşit.
+// The enumerated table matches the reference brute-force table in pair count and in every value.
 fn test_kern_table_matches_reference() {
 	a := Atlas.build(1.0) or { panic(err) }
 	for face in [FontFace.sans, .sans_medium, .mono] {
@@ -208,10 +208,10 @@ fn test_kern_table_matches_reference() {
 		if face != .mono {
 			assert want.len > 0
 		}
-		assert got.len == want.len, 'yuz ${int(face)}: ${got.len} != ${want.len}'
+		assert got.len == want.len, 'face ${int(face)}: ${got.len} != ${want.len}'
 		for p in 0 .. want.len {
-			assert got[p].key == want[p].key, "yuz ${int(face)} anahtar ${p}"
-			assert got[p].val == want[p].val, "yuz ${int(face)} deger ${p}"
+			assert got[p].key == want[p].key, "face ${int(face)} key ${p}"
+			assert got[p].val == want[p].val, "face ${int(face)} value ${p}"
 		}
 	}
 }

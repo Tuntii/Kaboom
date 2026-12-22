@@ -2,9 +2,10 @@ module image
 
 import winfile
 
-// Bağımlılıksız PNG yazıcı: RGBA8, stored (sıkıştırmasız) deflate blokları. Çıktı bayt düzeyinde deterministik.
+// Dependency-free PNG writer: RGBA8, stored (uncompressed) deflate blocks. The output is deterministic at the byte
+// level.
 
-// crc32 CRC-32 (IEEE 802.3, yansıtılmış polinom 0xEDB88320). Chunk ve IEND için kullanılır.
+// crc32 CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320). Used for chunks and IEND.
 pub fn crc32(data []u8) u32 {
 	mut table := []u32{len: 256}
 	defer {
@@ -24,7 +25,7 @@ pub fn crc32(data []u8) u32 {
 	return crc ^ 0xFFFFFFFF
 }
 
-// adler32 Adler-32, zlib akışının sonunda yer alır.
+// adler32 Adler-32, placed at the end of the zlib stream.
 pub fn adler32(data []u8) u32 {
 	mut a := u32(1)
 	mut b := u32(0)
@@ -35,24 +36,24 @@ pub fn adler32(data []u8) u32 {
 	return (b << 16) | a
 }
 
-// Stored blok başına en çok bayt (deflate LEN alanı u16).
+// Maximum bytes per stored block (the deflate LEN field is a u16).
 const max_stored_block = 65535
 
-// En büyük kenar; GL maksimum doku boyutu sınıfı.
+// Largest side, in the range of typical GL maximum texture sizes.
 const max_side = 16384
 
-// encode_rgba bir RGBA8 tamponunu PNG baytlarına çevirir. flip_y, GL alt-sol orijinli okumalar içindir:
-// satırlar alttan üste yazılır.
+// encode_rgba converts an RGBA8 buffer to PNG bytes. flip_y is for reads with a GL bottom-left origin:
+// rows are written from bottom to top.
 pub fn encode_rgba(width int, height int, rgba []u8, flip_y bool) ![]u8 {
-	// Boyut sınırı: GL üst sınırı; i64 çarpımı 32-bit int taşmasını önler.
+	// Size limit: GL's upper bound; the i64 product prevents 32-bit int overflow.
 	if width <= 0 || height <= 0 || width > max_side || height > max_side {
-		return error('png: geçersiz boyut ${width}x${height}')
+		return error('png: invalid size ${width}x${height}')
 	}
 	if i64(rgba.len) != i64(width) * i64(height) * 4 {
-		return error('png: rgba uzunluğu ${rgba.len}, beklenen ${i64(width) * i64(height) * 4}')
+		return error('png: rgba length ${rgba.len}, expected ${i64(width) * i64(height) * 4}')
 	}
 	row := width * 4
-	// Ham veri: her satır için 1 filtre baytı (0) ve satır pikselleri. Geçici tamponlar çıkışta serbest bırakılır.
+	// Raw data: one filter byte (0) per row and the row pixels. Temporary buffers are released on exit.
 	mut raw := []u8{cap: (row + 1) * height}
 	defer {
 		unsafe { raw.free() }
@@ -62,7 +63,7 @@ pub fn encode_rgba(width int, height int, rgba []u8, flip_y bool) ![]u8 {
 		raw << u8(0)
 		raw << rgba[src * row..src * row + row]
 	}
-	// zlib akışı: başlık, stored bloklar, Adler-32 (BE).
+	// zlib stream: header, stored blocks, Adler-32 (BE).
 	mut z := []u8{cap: raw.len + raw.len / max_stored_block * 5 + 16}
 	defer {
 		unsafe { z.free() }
@@ -102,7 +103,7 @@ pub fn encode_rgba(width int, height int, rgba []u8, flip_y bool) ![]u8 {
 	}
 	put_u32_be(mut ihdr, u32(width))
 	put_u32_be(mut ihdr, u32(height))
-	// bit derinliği 8, renk tipi 6 (RGBA), sıkıştırma 0, filtre 0, interlace 0
+	// bit depth 8, color type 6 (RGBA), compression 0, filter 0, interlace 0
 	ihdr << u8(8)
 	ihdr << u8(6)
 	ihdr << u8(0)
@@ -114,7 +115,7 @@ pub fn encode_rgba(width int, height int, rgba []u8, flip_y bool) ![]u8 {
 	return out
 }
 
-// write_png encode_rgba ile PNG üretip path'e yazar. Kodlanmış tampon yazımdan sonra serbest bırakılır.
+// write_png produces a PNG with encode_rgba and writes it to path. The encoded buffer is released after the write.
 pub fn write_png(path string, width int, height int, rgba []u8, flip_y bool) ! {
 	mut png := encode_rgba(width, height, rgba, flip_y)!
 	defer {
@@ -130,7 +131,7 @@ fn put_u32_be(mut out []u8, v u32) {
 	out << u8(v)
 }
 
-// Chunk: uzunluk (BE), tür, veri, CRC-32(tür + veri) (BE). Tür dört ASCII baytı olarak doğrudan eklenir.
+// Chunk: length (BE), type, data, CRC-32(type + data) (BE). The type is appended directly as four ASCII bytes.
 fn write_chunk(mut out []u8, typ string, data []u8) {
 	put_u32_be(mut out, u32(data.len))
 	start := out.len
@@ -141,12 +142,12 @@ fn write_chunk(mut out []u8, typ string, data []u8) {
 	put_u32_be(mut out, crc32(out[start..]))
 }
 
-// Bu modülün ürettiği stored deflate RGBA8 PNG'lerini çözer (test ve gallery ekran görüntüsü doğrulaması).
-// Chunk CRC'leri ve Adler-32 doğrulanır; sınır dışı okuma hata döner.
+// Decodes the stored-deflate RGBA8 PNGs produced by this module (for test and gallery screenshot verification).
+// Chunk CRCs and Adler-32 are verified; an out-of-range read returns an error.
 pub fn decode_png_stored(png []u8) !(int, int, []u8) {
 	sig := [u8(0x89), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
 	if png.len < 8 || png[..8] != sig {
-		return error('imza yok')
+		return error('no signature')
 	}
 	mut pos := 8
 	mut width := i64(0)
@@ -154,29 +155,29 @@ pub fn decode_png_stored(png []u8) !(int, int, []u8) {
 	mut idat := []u8{}
 	mut saw_iend := false
 	for pos + 12 <= png.len {
-		// Uzunluk işaretsiz okunur: 0x80000000 üstü int'te negatife döner.
+		// The length is read unsigned: values above 0x80000000 would become negative as an int.
 		clen := u64(u32(png[pos]) << 24 | u32(png[pos + 1]) << 16 | u32(png[pos + 2]) << 8 | u32(png[pos + 3]))
 		typ := png[pos + 4..pos + 8]
 		data_start := u64(pos + 8)
 		if data_start + clen + 4 > u64(png.len) {
-			return error('chunk taşıyor')
+			return error('chunk overflows')
 		}
 		data_end := int(data_start + clen)
 		data := png[int(data_start)..data_end]
 		stored_crc := u32(png[data_end]) << 24 | u32(png[data_end + 1]) << 16 | u32(png[data_end + 2]) << 8 | u32(png[data_end + 3])
 		if stored_crc != crc32(png[pos + 4..data_end]) {
-			return error('chunk CRC hatalı')
+			return error('chunk CRC mismatch')
 		}
 		match typ.bytestr() {
 			'IHDR' {
 				if data.len < 13 {
-					return error('IHDR kısa')
+					return error('IHDR too short')
 				}
 				width = i64(u32(data[0]) << 24 | u32(data[1]) << 16 | u32(data[2]) << 8 | u32(data[3]))
 				height = i64(u32(data[4]) << 24 | u32(data[5]) << 16 | u32(data[6]) << 8 | u32(data[7]))
-				// Yalnız RGBA8, sıkıştırmasız satır, filtre 0, etkileşimsiz (interlace 0) desteklenir.
+				// Only RGBA8, uncompressed rows, filter 0, non-interlaced (interlace 0) are supported.
 				if data[8] != 8 || data[9] != 6 || data[12] != 0 {
-					return error('yalnız RGBA8 ve interlace 0 desteklenir')
+					return error('only RGBA8 with interlace 0 is supported')
 				}
 			}
 			'IDAT' {
@@ -190,51 +191,51 @@ pub fn decode_png_stored(png []u8) !(int, int, []u8) {
 		pos = data_end + 4
 	}
 	if !saw_iend {
-		return error('IEND yok')
+		return error('IEND missing')
 	}
 	if width <= 0 || height <= 0 || width > max_side || height > max_side {
-		return error('boyut geçersiz')
+		return error('invalid size')
 	}
-	// zlib başlığı 2 bayt, sonda Adler-32 4 bayt.
+	// The zlib header is 2 bytes; Adler-32 is 4 bytes at the end.
 	if idat.len < 6 || idat[0] != 0x78 || idat[1] != 0x01 {
-		return error('zlib başlığı hatalı')
+		return error('bad zlib header')
 	}
 	mut raw := []u8{}
 	mut p := 2
 	for {
 		if p + 5 > idat.len {
-			return error('zlib blok başlığı kısa')
+			return error('zlib block header too short')
 		}
 		header := idat[p]
 		len := int(u32(idat[p + 1]) | u32(idat[p + 2]) << 8)
 		nlen := int(u32(idat[p + 3]) | u32(idat[p + 4]) << 8)
 		if nlen != (len ^ 0xFFFF) {
-			return error('NLEN ~LEN değil')
+			return error('NLEN is not ~LEN')
 		}
 		p += 5
 		if p + len > idat.len {
-			return error('stored blok taşıyor')
+			return error('stored block overflows')
 		}
 		raw << idat[p..p + len]
 		p += len
 		if (header >> 1) & 0x3 != 0 {
-			return error('stored olmayan blok')
+			return error('non-stored block')
 		}
 		if header & 1 == 1 {
 			break
 		}
 	}
 	if p + 4 > idat.len {
-		return error('Adler-32 eksik')
+		return error('Adler-32 missing')
 	}
 	adler := u32(idat[p]) << 24 | u32(idat[p + 1]) << 16 | u32(idat[p + 2]) << 8 | u32(idat[p + 3])
 	if adler != adler32(raw) {
-		return error('Adler-32 hatalı')
+		return error('bad Adler-32')
 	}
-	// Boyutlar üst sınırla bağlı; çarpım i64'te hesaplanır ve indekslemeden önce ham veriyle karşılaştırılır.
+	// Sizes are bounded by the upper limit; the product is computed in i64 and compared with the raw data before indexing.
 	row := width * 4
 	if i64(raw.len) < height * (row + 1) {
-		return error('ham veri kısa')
+		return error('raw data too short')
 	}
 	w := int(width)
 	h := int(height)
@@ -243,7 +244,7 @@ pub fn decode_png_stored(png []u8) !(int, int, []u8) {
 	for r in 0 .. h {
 		base := r * (row_b + 1)
 		if raw[base] != 0 {
-			return error('filtre baytı 0 değil')
+			return error('filter byte is not 0')
 		}
 		pixels << raw[base + 1..base + 1 + row_b]
 	}

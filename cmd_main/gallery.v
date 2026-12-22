@@ -7,12 +7,13 @@ import render
 import time
 import ui
 
-// Vitrin penceresi: `vcore gallery`. Sahne görünümü quad Renderer ile, arayüz UiRenderer ile çizilir.
+// Gallery window: `vcore gallery`. The scene view is drawn with the quad Renderer, and the UI with UiRenderer.
 const gallery_nodes = u32(2048)
 const gallery_cmds = u32(8192)
 const gallery_quads = u32(12)
 const gallery_view_h = f32(160)
-// Senaryoda her karede sanal saat 600 ms ilerler: ipucu gecikmesi (500 ms) ve menü geçişi (100 ms) bir karede tamamlanır.
+// In the scenario, the virtual clock advances 600 ms per frame: the tooltip delay (500 ms) and the menu transition (100
+// ms) complete within one frame.
 const gallery_tip_step_ms = f64(600)
 const gallery_script_frames = 5
 
@@ -86,12 +87,12 @@ fn parse_positive(s string) int {
 	return int(n)
 }
 
-// Sahne görünümü için sabit 12 quad (sahte veri). Renk R, G, B bayt sırasında rgba'ya yazılır.
+// Fixed 12 quads for the scene view (fake data). Color R, G, B is written to rgba in byte order.
 fn fill_scene_quads(mut out []render.InstancePayload) {
 	colors := [u32(0xE5484DFF), 0x3D6FD6FF, 0x30A46CFF, 0xF5A524FF]
 	for k in 0 .. int(gallery_quads) {
 		c := colors[k % colors.len]
-		// R G B A bellekte; rgba sayısı little-endian: R düşük bayt.
+		// R G B A in memory; the rgba integer is little-endian: R is the low byte.
 		r := (c >> 24) & 0xFF
 		g := (c >> 16) & 0xFF
 		b := (c >> 8) & 0xFF
@@ -114,7 +115,7 @@ fn cursor_for(h ui.CursorHint) platform.Cursor {
 	}
 }
 
-// Mantıksal dikdörtgeni fiziksel piksel sınırlarına yuvarlar; kenarlar ayrı yuvarlanır.
+// Rounds the logical rectangle to physical pixel boundaries; the edges are rounded separately.
 fn to_physical(r ui.Rect, scale f32) (int, int, int, int) {
 	x0 := int(math.round(r.x * scale))
 	y0 := int(math.round(r.y * scale))
@@ -123,10 +124,11 @@ fn to_physical(r ui.Rect, scale f32) (int, int, int, int) {
 	return x0, y0, x1 - x0, y1 - y0
 }
 
-// Vitrin senaryosu: --open-menu ve --hover-tooltip, önceki karenin düzeninden hedef konumu bulur.
-// Kare 0 yalnızca düzen kurar; imleç hedefe 1. karede gelir, böylece 2. karede basış/ipucu hazırdır.
+// Gallery scenario: --open-menu and --hover-tooltip find the target position from the previous frame's layout.
+// Frame 0 only builds the layout; the cursor reaches the target in frame 1, so the press and tooltip are ready in frame
+// 2.
 fn script_mouse(ctx &ui.Context, mut inp ui.Input, o GalleryOpts, frame int) {
-	target := if o.open_menu { 'add_component' } else { 'Oynat' }
+	target := if o.open_menu { 'add_component' } else { 'Play' }
 	if frame == 0 {
 		inp.mouse_x = -1
 		inp.mouse_y = -1
@@ -145,12 +147,12 @@ fn script_mouse(ctx &ui.Context, mut inp ui.Input, o GalleryOpts, frame int) {
 	}
 }
 
-// Vitrin karesinin çizim dizisi: ekran ve ekran görüntüsü aynı kodu paylaşır.
+// Drawing sequence of the gallery frame: the screen and the screenshot share the same code.
 fn draw_gallery_frame(mut rend render.Renderer, mut ur render.UiRenderer, scene ui.Rect, list &ui.DrawList, fw int, fh int, scale f32, n u32) {
 	draw_frame(mut rend, mut ur, scene, render.Camera{ view_h: gallery_view_h }, list, fw, fh, scale, n)
 }
 
-// Ortak kare: yüzey zemini, sahne alanı (kamera ile) ve arayüz. Editör de bunu kullanır.
+// Shared frame: surface background, scene area (with the camera), and the UI. The editor uses this too.
 fn draw_frame(mut rend render.Renderer, mut ur render.UiRenderer, scene ui.Rect, cam render.Camera, list &ui.DrawList, fw int, fh int, scale f32, n u32) {
 	render.viewport(0, 0, fw, fh)
 	c := u32(ui.surface_0)
@@ -169,7 +171,7 @@ fn run_gallery(args []string) {
 		platform.end_timer_period()
 	}
 	o := parse_gallery_opts(args)
-	// --scale verilirse pencere W*S x H*S fiziksel, DPI'dan bağımsız: her makinede aynı ekran görüntüsü.
+	// If --scale is given, the window is W*S x H*S physical pixels, independent of DPI: the same screenshot on every machine.
 	phys_w := if o.scale > 0 { int(math.round(f64(o.width) * f64(o.scale))) } else { o.width }
 	phys_h := if o.scale > 0 { int(math.round(f64(o.height) * f64(o.scale))) } else { o.height }
 	mut win := platform.Window.new(platform.WindowConfig{
@@ -234,7 +236,7 @@ fn run_gallery(args []string) {
 		}
 		now := f64(platform.now_ns()) / 1e6 + tip_ms
 		mut inp := to_ui_input(win.input(), scale, now)
-		// Senaryo ve gizli pencere gerçek imlece bağlı kalmaz.
+		// The scenario and the hidden window do not depend on the real cursor.
 		if scripted {
 			script_mouse(&ctx, mut inp, o, frame)
 		} else if o.hidden {
@@ -246,7 +248,7 @@ fn run_gallery(args []string) {
 		list := ctx.end()
 
 		if o.screenshot != '' && frame + 1 >= frames {
-			// Ekran görüntüsü aynı kareyi FBO'ya çizer; arka tampona çizim gerekmez (pencere hemen kapanır).
+			// The screenshot draws the same frame into the FBO; no drawing to the back buffer is needed (the window closes immediately).
 			fbo.resize(fw, fh) or {
 				eprintln('vcore: ${err}')
 				exit(1)

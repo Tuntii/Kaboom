@@ -1,11 +1,11 @@
 # VScript
 
-VScript, Kaboom'un betik dilidir. Yazdığınız `@event` blokları motorun tick'lerinde çalışır: bileşen alanlarını okur, komutlarla değiştirir, varlık siler ya da ekler. Sözdizimi V/Go'ya benzer. M6a'da yalnız `@event` blokları vardır; `@component` M6b'de gelir.
+VScript is Kaboom's scripting language. The `@event` blocks you write run on the engine's ticks: they read component fields, change them with commands, and delete or add entities. The syntax is similar to V/Go. `@component` blocks define a script's own components.
 
-## Örnek
+## Example
 
 ```v
-// hıza göre renk, durana kadar; durağan olanı sil
+// color by speed until it stops; delete the ones that stand still
 @event on_tick(e) with Body, Sprite {
     speed := sqrt(e.Body.vx * e.Body.vx + e.Body.vy * e.Body.vy)
     if speed < 0.01 {
@@ -20,211 +20,238 @@ VScript, Kaboom'un betik dilidir. Yazdığınız `@event` blokları motorun tick
 }
 ```
 
-## Okuma ve yazma
+## Reading and writing
 
-- Okuma tick başındaki durumu görür.
-- Yazma bir komuttur: `e.Sprite.g = ...` kuyruğa girer ve bir sonraki tick'in bariyerinde uygulanır.
-- Aynı handler içinde bir alanı yazıp sonra okursanız okuma **eski** değeri verir. Yeni değeri görmek için hesabı yerel bir değişkende yapın.
+- A read sees the state at the start of the tick.
+- A write is a command: `e.Sprite.g = ...` goes into the queue and is applied at the barrier of the next tick.
+- If you write a field in a handler and then read it, the read returns the **old** value. To see the new value, compute it in a local variable.
 
 ```v
 @event on_tick(e) with Sprite {
     e.Sprite.g = 1
-    log(e.Sprite.g) // eski değer, 1 değil
+    log(e.Sprite.g) // old value, not 1
 }
 ```
 
-## Filtre (`with`)
+## Filter (`with`)
 
-- `with C1, C2` handler'ı yalnız bu bileşenlerin hepsini taşıyan varlıklar için çalıştırır. Boş `with` bütün canlı varlıklar için çalışır (indeks sırasıyla).
-- `on_collision` çarpışmayı iki yönde teslim eder: `(a, b)` ve `(b, a)`. Filtre her yönde ayrı denetlenir: `with Collider` olan bir handler, `(a, b)` yönünde yalnız `a` Collider taşıdığında, `(b, a)` yönünde yalnız `b` Collider taşıdığında çalışır.
+- `with C1, C2` runs the handler only for entities that carry all of these components. An empty `with` runs for all live entities (in index order).
+- `on_collision` delivers a collision in both directions: `(a, b)` and `(b, a)`. The filter is checked separately in each direction: a handler with `with Collider` runs in the `(a, b)` direction only when `a` carries Collider, and in the `(b, a)` direction only when `b` carries Collider.
 
-## Olay sırası
+## Event order
 
-Tick içinde betikler yüklenme sırasıyla çalışır. Bir betiğin handler'ları **dosyadaki sırayla** çalışır; olay türüne göre gruplanmaz. Her handler kendi olayının varlıklarını şu sırayla dolaşır:
+During a tick, scripts run in load order. A script's handlers run **in file order**; they are not grouped by event type. Each handler walks the entities of its event in this order:
 
-- `on_spawn`: bu tick bariyerinde doğan varlıklar, kimlik sırasıyla.
-- `on_collision`: çarpışma olay tamponu sırasıyla.
-- `on_tick`: `with` listesindeki bileşenlerin hepsini taşıyan varlıklar, ilk bileşenin yoğun satır sırasıyla (boş `with`: bütün canlı varlıklar, indeks sırasıyla).
+- `on_spawn`: entities born at this tick's barrier, in id order.
+- `on_collision`: in the order of the collision event buffer.
+- `on_tick`: entities that carry all the components in the `with` list, in dense row order of the first component (empty `with`: all live entities, in index order).
 
-Bir tick'in sırası:
+The order of a tick:
 
-1. Komut kuyruğu uygulanır (flush): önce betik, sonra editör, sonra ajan komutları.
-2. `prev_*` alanları yazılır (interpolasyon için).
-3. Fizik adımı çalışır ve çarpışma olayları toplanır.
-4. Betikler çalışır: okumalar tick başı durumu görür, yazmalar kuyruğa girer.
-5. Tick sayacı artar.
+1. The command queue is applied (flush): script commands first, then editor commands, then agent commands.
+2. `prev_*` fields are written (for interpolation).
+3. The physics step runs and collision events are collected.
+4. Scripts run: reads see the tick-start state; writes go into the queue.
+5. The tick counter increases.
 
-Betik yazmaları bu yüzden bir sonraki tick'in 1. adımında uygulanır.
+That is why script writes are applied in step 1 of the next tick.
 
-## Hatalar ve atomiklik
+## Errors and atomicity
 
-- Her handler çağrısının bütçesi 10.000 buyruktur. Bütçe biterse çağrı yarıda kesilir.
-- Çalışma zamanı hatası ya da bütçe bitişinde o çağrının kuyruğa yazdığı komutlar geri alınır. Yarım uygulanmış bir kural olmaz.
-- Çalışma zamanı hataları hata tamponuna yazılır (`script.errors`); motor çökmez.
-- Derleme hataları bir seferde en çok 16 tane toplanır ve her biri dosya, satır, sütun ve bir `hint` ile gösterilir.
+- The budget of each handler call is 10,000 instructions. If the budget runs out, the call is cut short.
+- On a runtime error or budget exhaustion, the commands that the call wrote to the queue are rolled back. A rule is never left half-applied.
+- Runtime errors are written to the error buffer (`script.errors`); the engine does not crash.
+- Compile errors are collected up to 16 at a time, and each one is shown with its file, line, column and a `hint`.
 
-## Betik bileşenleri (`@component`)
+## Script components (`@component`)
 
-Betik kendi bileşenini tanımlayabilir; `script.load` bileşeni, handler yüklenmeden önce tanımlar. Dosya yalnız `@component` bloklarından da oluşabilir.
+A script can define its own component: `script.load` defines the component before the handlers are loaded. A file may consist only of `@component` blocks.
 
 ```v
-@component Health { hp f32 @[min: 0, max: 100, unit: 'hp', desc: 'can'] armor i32 }
+@component Health { hp f32 @[min: 0, max: 100, unit: 'hp', desc: 'health'] armor i32 }
 
 @event on_collision(a, b) with Health {
     a.Health.hp = a.Health.hp - 10
 }
 ```
 
-- Alan tipleri `f32 i32 bool entity symbol`; 1..16 alan, ayraç yok. Öznitelikler `@[...]` içinde virgülle ayrılır: `min`, `max` (yalnız `f32` ve `i32`; negatif olabilir), `unit`, `desc` (tek tırnaklı string), `readonly`.
-- Tek tırnaklı string yalnız öznitelik listesinde geçerlidir; başka yerde E_SYNTAX.
-- Aynı ad ve aynı düzenle yeniden tanım hiçbir şey yapmaz; farklı düzen ya da çekirdek bileşen adı E_COMPONENT_CONFLICT. Bileşenler silinmez.
-- Sıcak yeniden yüklemede (aynı betiğin reload ya da load'u) betik bileşeninin düzeni değişebilir: aynı ad ve tipteki alanlar değerini korur, yeni alanlar varsayılan değer alır, kaldırılan alanlar atılır. Statik bileşen yeniden tanımlanamaz.
-- Derleme hatasında ve çakışmada hiçbir bileşen tanımlanmaz ve betik yüklenmez. İlk yüklemede ve göçsüz bir yeniden yüklemede (yeni bileşen ekleyen, düzeni değiştirmeyen) bileşen bütçesi (1015) ya da yükleme hatası listenin ortasında olursa önceki bileşenler tanımlı kalır; aynı betiği yeniden yüklemek bunlar için no-op'tur. Düzen değiştiren sıcak yeniden yüklemede (göç) 1015 hiçbir şeyi değiştirmez: eski dünya olduğu gibi kalır.
-- `min` ve `max` yalnız protokol yazmalarında (`component.set`, `entity.spawn`, `component.add`) uygulanır; betik yazmaları sınırlanmaz. `scene.load` da bunları düzenleme kısıtı sayar: tipine uyan aralık dışı değer (sonlu olmayan `f32` dahil) yüklenir, böylece betiğin yazdığı kaydedilen sahne yeniden açılır.
-- Tek tırnaklı stringte kaçış yoktur: `'` ve satır sonu yazılamaz.
+- Field types are `f32 i32 bool entity symbol`; 1..16 fields, no separators. Attributes go in `@[...]`, separated by commas: `min` and `max` (only on `f32` and `i32`; may be negative), `unit`, `desc` (a single-quoted string), and `readonly`.
+- A single-quoted string is valid only in an attribute list and in a `key(...)` argument; anywhere else it is E_SYNTAX.
+- A redefinition with the same name and the same layout does nothing. A different layout, or a core component name, gives E_COMPONENT_CONFLICT. Components are never deleted.
+- In a hot reload (a reload or load of the same script) the layout of a script component may change: fields with the same name and type keep their value, new fields take their default value, and removed fields are dropped. A static component cannot be redefined.
+- On a compile error or a conflict, no component is defined and the script is not loaded. On the first load, and on a reload without migration (one that adds new components and does not change layouts), if the component budget (1015) or a load error is hit midway through the list, the components before it stay defined; reloading the same script is a no-op for them. In a hot reload that changes a layout (migration), 1015 changes nothing: the old world stays as it is.
+- `min` and `max` are applied only to protocol writes (`component.set`, `entity.spawn`, `component.add`); script writes are not clamped. `scene.load` treats them as editing constraints and does not apply them: a value of the right type outside the range (including a non-finite `f32`) is loaded, so a saved scene with values a script wrote can be reopened.
+- A single-quoted string has no escapes: `'` and line breaks cannot be written.
 
-## Hot-reload
+## Input (`key`)
 
-Betiği dosyada düzenleyip çalışan simülasyona yeniden yükleyebilirsiniz; sahne kapanmaz.
+`key('left')` reads the matching key field of the input entity and returns a `bool`.
 
-- `script.reload {name}` betiği kayıtlı yolundan yeniden okur. Kaynaktan (`source`) yüklenmiş bir betikte yol yoktur: onu `script.load` ile yeniden göndermeniz gerekir.
-- Yeniden yükleme atomiktir. Yüklü betiklerden biri yeni düzene göre derlenemezse hiçbir şey değişmez; hata, sorunlu betiğin dosyasını adıyla gösterir.
-- Yalnız betik bileşenlerinin düzeni yeniden yüklemede değişebilir. Çekirdek bileşenler (Transform, Body, Sprite...) hiç değişmez ve bileşenler asla silinmez.
-- Göç (düzen değişince): aynı ad ve tipteki alanlar değerini korur, yeni alanlar 0 ya da null ile başlar, kaldırılan alanların değeri atılır. Varlık kimlikleri ve tick korunur.
-- Reddedilen durumlar:
-  - 1008: kayıt sürerken düzen değişikliği ya da yeni bileşen tanımı reddedilir; yalnız kodu değiştiren yeniden yükleme kayıtta serbesttir.
-  - 1017: bir editör düzenlemesi sürerken düzen değişikliği reddedilir; yalnız kodu değiştiren yeniden yükleme kabul edilir.
-  - 1015: bileşen bütçesi yetmiyorsa reddedilir; hiçbir şey değişmez.
-- Dosya izleyici dosyayı her 250 ms'de yoklar ve değişikliği bir yoklama bekleyerek (dosya yazılırken yarım okunmasın diye) yükler. 1008 ya da 1017 gelirse yeniden dener. Derleme hatasında dosya yeniden kaydedilene kadar bekler. Dosya silinmişse durum "dosya yok" görünür ve yüklü sürüm çalışmaya devam eder. Dosya var ama okunamıyorsa birkaç yoklama denenir, sonra dosya yeniden kaydedilene dek beklenir. Reddedilen ya da bekleyen yeniden yükleme (1008, 1017, 1015, okunamayan dosya) editörde Betikler panelinde "bekliyor" olarak, nedeniyle birlikte görünür; `script.list` bu durumu taşımaz.
-- Dosya izleyici yalnız editörde ve `vcore run`da çalışır; başsız (headless) kipte `script.reload` kullanın.
-- Editörde Betikler paneli ve Protokol menüsü bunların karşılığıdır: panel betiklerin durumunu, hatalarını ve yeniden yüklemeyi gösterir; menüden aynı çağrılar yapılır.
+```v
+@event on_tick(e) with Body {
+    if key('left') {
+        e.Body.vx = -5
+    }
+}
+```
 
-Örnek: `examples/health/health.vs` ve `examples/health/health_demo.vscene` (5000 daire, her birinde `Health`). Sahneyi `v -gc none run bench/m6c_demo.v examples/health/health_demo.vscene` yazar.
+- Keys: `left right up down action restart`. The argument must be a single-quoted string literal and is resolved at compile time. An unknown name gives E_UNKNOWN_KEY (with the nearest name as `hint`); a non-literal argument (`key(x)`) gives E_TYPE. A single-quoted string is valid in this builtin's argument and in a `@component` attribute list; anywhere else it is E_SYNTAX.
+- `Input` is not a core component (core ids do not shift). Like script components it is defined dynamically, with the layout `left right up down action restart` (all `bool`, default `false`). A script that uses `key` and is loaded with `script.load` defines `Input` if it does not exist yet. `@component Input { ... }` with the same layout is a no-op; with a different layout it is E_COMPONENT_CONFLICT (also on reload). Even if the script is reloaded or unloaded, `Input` and its values remain. A script that uses `key` and has a compile error still leaves `Input` defined, because it was defined before compilation (components are not deleted). If `Input` is already defined with a different layout, a script that uses `key` is rejected with E_COMPONENT_CONFLICT.
+- The input entity is the lowest-indexed live entity that carries `Input`; if there is none, all keys are `false`. The key state is read once at the start of the script stage, from the tick-start state; an `Input` value written in a tick is visible in the next tick. Keys are written with `component.set`, so they enter the recording and are replayed.
 
-## M6a kısıtları
+## Cloning (`clone`)
 
-- String literal yoktur. Çift tırnaklı string yoktur, `"` bir sözcük hatasıdır; tek tırnaklı string yalnız `@component` öznitelik listesinde geçer.
-- Betikler varlık oluşturamaz (`spawn` yoktur). Varlık oluşturma motor tarafındadır.
-- Sayı literalleri f64'tür. Bileşen alanı okunurken tipine göre kutulanır, yazılırken alan tipine dönüştürülür. Dönüşemeyen değer (ör. `f32` alana `bool`) çalışma zamanı hatasıdır.
+- `clone(e)` is a command: at the next barrier, all components and field bits (including `prev_*`) of the template are copied to a new entity. `entity`-typed fields are copied as they are; if a field of the template points to the template itself, the copy also points to the template.
+- `on_spawn` for the new entity runs in the script stage after the barrier, under the same rules as `spawn`.
+- If the template is dead when the command is pushed, the handler is rolled back with E_DEAD_ENTITY. If the template dies before the barrier, or the world is full (E_CAPACITY), the command is rejected at the barrier: `script_rejected` increases and the error is written to the `script.errors` buffer. This error has no script attribution (`script: ''`, line 0): the command queue does not record which script a command came from. The error is visible in `script.errors` but not in the editor's Scripts panel.
+- In a recording, the command's `entity` field is the template and the produced id is in the `value` field; if the id differs on replay, replay reports a divergence.
 
-Aşağıdaki başvuru bölümü `vscript/reference.v` tablolarından üretilir. Tabloyu değiştirdikten sonra şu komutla yenileyin:
+## Hot reload
+
+You can edit the script file and reload it into the running simulation; the scene does not close.
+
+- `script.reload {name}` reads the script again from its stored path. A script loaded from `source` has no path: resend it with `script.load`.
+- A reload is atomic. If one of the loaded scripts cannot be compiled against the new layout, nothing changes; the error names the offending script's file.
+- Only the layouts of script components can change on a reload. Core components (Transform, Body, Sprite, ...) never change, and components are never deleted.
+- Migration (when a layout changes): fields with the same name and type keep their value; new fields start at 0 or null; the values of removed fields are dropped. Entity ids and the tick are preserved.
+- Rejected cases:
+  - 1008: a layout change or a new component definition is rejected while a recording is running; only a reload that changes code alone is allowed during a recording.
+  - 1017: a layout change is rejected while an editor edit is in progress; only a reload that changes code alone is accepted.
+  - 1015: rejected if the component budget is not enough; nothing changes.
+- The file watcher polls the file every 250 ms and loads a change only after waiting one poll (so a file is not read half-written). On 1008 or 1017 it retries. After a compile error it waits until the file is saved again. If the file was deleted, the state shows "file missing" and the loaded version keeps running. If the file exists but cannot be read, a few polls are tried, and then it waits until the file is saved again. A rejected or waiting reload (1008, 1017, 1015, unreadable file) appears in the editor's Scripts panel as "waiting", together with its reason; `script.list` does not carry this state.
+- The file watcher runs only in the editor and in `vcore run`; in headless mode, use `script.reload`.
+- The Scripts panel in the editor and the Protocol menu are the counterparts of these: the panel shows the scripts' state, errors and reload; the menu makes the same calls.
+
+Example: `examples/health/health.vs` and `examples/health/health_demo.vscene` (5000 circles, each with a `Health`). The command `v -gc none run bench/m6c_demo.v examples/health/health_demo.vscene` writes the scene.
+
+## Limits
+
+- There are no string literals. Double-quoted strings do not exist: `"` is a lexical error. Single-quoted strings are valid only in the `@component` attribute list and in `key(...)` arguments.
+- There is no `spawn`: a script creates entities only by copying an existing one with `clone`.
+- Number literals are f64. A component field is boxed according to its type when read, and converted to the field type when written. A value that cannot be converted (e.g. `bool` into an `f32` field) is a runtime error.
+
+The reference section below is generated from the tables in `vscript/reference.v`. After changing a table, regenerate it with this command:
 
 ```
 v -gc none -subsystem console -d regen_vscript_doc test vscript
 ```
 
 <!-- vscript-reference:begin -->
-## Başvuru
+## Reference
 
-Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
+This section is generated from the `vscript/reference.v` tables; do not edit it by hand.
 
-### Olaylar
+### Events
 
-| Olay | Açıklama |
+| Event | Description |
 |---|---|
-| `on_tick(e)` | `with` listesindeki bileşenlerin hepsini taşıyan varlıklar için, ilk bileşenin yoğun satır sırasıyla. Boş `with` bütün canlı varlıklar için çalışır (indeks sırasıyla). |
-| `on_spawn(e)` | Bu tick bariyerinde doğan varlıklar için, kimlik sırasıyla. |
-| `on_collision(a, b)` | Temas listesinden gelen çarpışma; her iki yönde (a, b) ve (b, a) teslim edilir. `with` filtresi ilk parametreye uygulanır ve her yönde ayrı denetlenir. Olay tamponu (`event_capacity`) dolarsa temas listesi sırasıyla ilk N temas tutulur; `dropped_events` (sim.physics_stats) tekilleştirmeden önce düşen temasları sayar. |
+| `on_tick(e)` | For entities that have all the components in the `with` list, in dense row order of the first component. An empty `with` runs for all live entities (in index order). |
+| `on_spawn(e)` | For entities spawned at this tick's barrier, in id order. |
+| `on_collision(a, b)` | Collision from the contact list; delivered in both directions (a, b) and (b, a). The `with` filter applies to the first parameter and is checked separately in each direction. If the event buffer (`event_capacity`) fills up, the first N contacts in contact list order are kept; `dropped_events` (sim.physics_stats) counts the contacts dropped before deduplication. |
 
-### Deyimler
+### Statements
 
-| Sözdizimi | Açıklama |
+| Syntax | Description |
 |---|---|
-| `x := ifade` | Yeni yerel tanımlar. |
-| `x = ifade` | Yerele atar. |
-| `e.Bileşen.alan = ifade` | Alana yazma komutu; değer alan tipine dönüştürülür. |
-| `if koşul { } else if koşul { } else { }` | Koşullu dal. |
-| `for koşul { }` | Koşul doğru olduğu sürece tekrarlar. |
-| `for i in a .. b { }` | a dahil, b hariç aralık döngüsü. |
-| `break / continue` | En içteki döngüden çıkar / sonraki turu başlatır. |
-| `return` | Handler'dan döner. |
-| `@component Ad { alan tip @[min: 0, max: 100, unit: 'hp', desc: 'açıklama', readonly] ... }` | Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT; sıcak yeniden yüklemede betik bileşeninin düzeni değişebilir (çekirdek bileşen değişmez), bunun için `@component` bloğu bileşenin kullanımlarından önce gelmelidir (E_REDEFINE_AFTER_USE). Dosya yalnız `@component` içerebilir. Tek tırnaklı stringte kaçış yoktur: `'` ve satır sonu yazılamaz, `desc` ve `unit` bunları içeremez. |
-| `yerleşik(...)` | Yerleşik çağrısı deyim olarak yazılabilir; deyim olarak yalnız yerleşik çağrı ve alan ataması geçerlidir, başka ifade E_SYNTAX verir. |
+| `x := expression` | Declares a new local. |
+| `x = expression` | Assigns to a local. |
+| `e.Component.field = expression` | Field write command; the value is converted to the field type. |
+| `if condition { } else if condition { } else { }` | Conditional branch. |
+| `for condition { }` | Repeats as long as the condition is true. |
+| `for i in a .. b { }` | Range loop from a (included) to b (excluded). |
+| `break / continue` | Leaves the innermost loop / starts the next iteration. |
+| `return` | Returns from the handler. |
+| `@component Name { field type @[min: 0, max: 100, unit: 'hp', desc: 'description', readonly] ... }` | Defines a script component; at top level, like `@event` blocks. Types are `f32 i32 bool entity symbol`, 1..16 fields, fields without separators. Attributes are optional; `min`/`max` only on `f32` and `i32` fields (they may be negative). The component is defined on load and is visible from later `with` and `e.Name.field` uses in the same file. A redefinition with the same layout is a no-op; a redefinition with a different layout, or with a core name, is E_COMPONENT_CONFLICT. On a hot reload the layout of a script component may change (a core component never changes); for that, the `@component` block must come before the component is used (E_REDEFINE_AFTER_USE). A file may contain only `@component` blocks. Single-quoted strings have no escapes: `'` and line breaks cannot be written, and `desc` and `unit` cannot contain them. |
+| `builtin(...)` | A builtin call can be written as a statement; as a statement only builtin calls and field assignments are valid, and any other expression gives E_SYNTAX. |
 
-### İfadeler ve öncelik
+### Expressions and precedence
 
-| Öncelik | Sözdizimi | Açıklama |
+| Precedence | Syntax | Description |
 |---|---|---|
-| 1 | `a \|\| b` | Mantıksal veya; kısa devre. Yalnız sol işlenen bool olmalıdır (değilse E_TYPE); sağ işlenen denetlenmez ve sonuç, sol yanlışsa sağ işlenenin değeridir. |
-| 2 | `a && b` | Mantıksal ve; kısa devre. Yalnız sol işlenen bool olmalıdır (değilse E_TYPE); sağ işlenen denetlenmez ve sonuç, sol doğruysa sağ işlenenin değeridir. |
-| 3 | `a == b, a != b` | Eşitlik. f64 ile i32 sayısal karşılaştırılır; farklı tipli diğer değerler eşit değildir (hata yok). |
-| 4 | `a < b, a <= b, a > b, a >= b` | Karşılaştırma; sonuç bool. Yalnız sayılar (f64 ile i32 sayısal karşılaştırılır). |
-| 5 | `a + b, a - b` | Toplama, çıkarma. |
-| 6 | `a * b, a / b, a % b` | Çarpma, bölme, kalan. İki i32 i32 kalır (32 bit sarar; sıfıra bölme hatadır); herhangi bir f64 işlenen sonucu f64 yapar. |
-| 7 | `-a, !a` | Tekli eksi ve değil; işleneni `*`, `/` ve `%`den sıkı bağlanır. |
-| 8 | `e.Bileşen.alan` | Alan erişimi; en sıkı bağlanır. |
-| - | `sayı` | Sayı literali (f64). |
-| - | `true, false` | Bool literali. |
-| - | `nil` | Nil literali. |
-| - | `(a + b)` | Parantez; öncelik sınırı değiştirir. |
-| - | `x` | Yerel değişken ya da olay parametresi; tanımlı değilse E_UNDECLARED. |
-| - | `yerleşik(...)` | Yerleşik çağrısı; değer döner. |
-| - | `satır sonu` | Satır kuralı: ikili işleç (ve `.`) ifadeyi sürdürmek için önceki ifadeyle aynı satırda olmalıdır; satırın başındaki işleç ifadeyi bitirir ve yeni deyim olarak okunur (`+ b` E_SYNTAX, `- b` ifade deyim olamayacağı için E_SYNTAX verir). |
+| 1 | `a \|\| b` | Logical or; short-circuit. Only the left operand must be a bool (otherwise E_TYPE); the right operand is not checked, and the result is the value of the right operand if the left one is false. |
+| 2 | `a && b` | Logical and; short-circuit. Only the left operand must be a bool (otherwise E_TYPE); the right operand is not checked, and the result is the value of the right operand if the left one is true. |
+| 3 | `a == b, a != b` | Equality. An f64 and an i32 are compared numerically; other values of different types are not equal (no error). |
+| 4 | `a < b, a <= b, a > b, a >= b` | Comparison; the result is a bool. Numbers only (an f64 and an i32 are compared numerically). |
+| 5 | `a + b, a - b` | Addition, subtraction. |
+| 6 | `a * b, a / b, a % b` | Multiplication, division, remainder. Two i32 operands stay i32 (they wrap at 32 bits; division by zero is an error); any f64 operand makes the result f64. |
+| 7 | `-a, !a` | Unary minus and not; their operand binds more tightly than `*`, `/` and `%`. |
+| 8 | `e.Component.field` | Field access; binds the most tightly. |
+| - | `number` | Number literal (f64). |
+| - | `true, false` | Bool literals. |
+| - | `nil` | Nil literal. |
+| - | `(a + b)` | Parentheses; override precedence. |
+| - | `x` | Local variable or event parameter; E_UNDECLARED if it is not declared. |
+| - | `builtin(...)` | Builtin call; returns a value. |
+| - | `end of line` | Line rule: a binary operator (and `.`) must be on the same line as the preceding expression to continue it; an operator at the start of a line ends the expression and is read as a new statement (`+ b` gives E_SYNTAX, and `- b` gives E_SYNTAX because an expression cannot be a statement). |
 
-### Tipler
+### Types
 
-| Tip | Açıklama |
+| Type | Description |
 |---|---|
-| sayı (f64) | Sayı literallerinin ve aritmetik sonuçların tipi. Her f64 sonucu NaN kanonikleştirilir. |
-| bool | Karşılaştırma ve mantık sonuçları; `true` ve `false` literalleri. |
-| i32 | Tam sayı tipi; bileşen alanı tipi olarak kullanılır. |
-| entity | Varlık değeri: `e`, `a`, `b` parametreleri ve `despawn`, `add`, `remove`, `has` argümanları. |
-| symbol | Çalışma zamanı etiketi. M6a betik sözdizimi sembol literali içermez. |
-| nil | Değer yok; `nil` literali ve komut yerleşiklerinin dönüşü. |
-| bileşen alanı | Okurken alanın tipine göre kutulanır. Yazarken değer alan tipine dönüştürülür; dönüşemeyen değer (ör. `f32` alana `bool`) çalışma zamanı hatasıdır ve handler atomik olarak geri alınır. |
+| number (f64) | Type of number literals and arithmetic results. NaN is canonicalized in every f64 result. |
+| bool | Results of comparisons and logic; the `true` and `false` literals. |
+| i32 | Integer type; used as the type of a component field. |
+| entity | Entity value: the `e`, `a` and `b` parameters, and the arguments of `despawn`, `add`, `remove` and `has`. |
+| symbol | Runtime label. The M6a script syntax has no symbol literal. |
+| nil | No value; the `nil` literal and the return value of command builtins. |
+| component field | When read, the value is boxed according to the field type. When written, the value is converted to the field type; a value that cannot be converted (e.g. `bool` into an `f32` field) is a runtime error, and the handler is rolled back atomically. |
 
-### Yerleşikler
+### Builtins
 
-| Id | Ad | Argümanlar | Dönüş | Açıklama |
+| Id | Name | Arguments | Returns | Description |
 |---|---|---|---|---|
-| 0 | `abs` | sayı | sayı | Mutlak değer; sonuç f64. (min, max, clamp, floor, sqrt de f64 döner; i32 argüman f64'e çevrilir.) |
-| 1 | `min` | sayı, sayı | sayı | Küçük olan. |
-| 2 | `max` | sayı, sayı | sayı | Büyük olan. |
-| 3 | `clamp` | sayı, sayı, sayı | sayı | clamp(x, alt, üst): x değeri alt ile üst arasına sıkıştırılır. |
-| 4 | `floor` | sayı | sayı | Aşağı yuvarlama; sonuç f64. |
-| 5 | `sqrt` | sayı | sayı | Karekök (IEEE kesin işlem). |
-| 6 | `dt` | - | sayı | Tick süresi (saniye). |
-| 7 | `tick` | - | sayı | Geçerli tick numarası. |
-| 8 | `despawn` | varlık | nil | Varlığı siler (komut; bir sonraki bariyerde uygulanır). |
-| 9 | `add` | varlık, bileşen | nil | Varlığa bileşen ekler (komut). |
-| 10 | `remove` | varlık, bileşen | nil | Varlıktan bileşeni çıkarır (komut). |
-| 11 | `has` | varlık, bileşen | bool | Varlığın bileşeni var mı; tick başındaki duruma göre. |
-| 12 | `log` | değer | nil | Değeri (ve satırı) VM log tamponuna yazar; ajan için. Tampon doluysa kayıt atılır ve sayılır, hata değildir. Handler çalışma zamanı hatasıyla biterse alan yazmaları geri alınır ama o ana kadar yazılan log kayıtları kalır (tanı için en çok gerektiği an budur). |
+| 0 | `abs` | number | number | Absolute value; the result is f64. (min, max, clamp, floor and sqrt also return f64; i32 arguments are converted to f64.) |
+| 1 | `min` | number, number | number | The smaller one. |
+| 2 | `max` | number, number | number | The larger one. |
+| 3 | `clamp` | number, number, number | number | clamp(x, low, high): the value x is clamped to the range between low and high. |
+| 4 | `floor` | number | number | Round down; the result is f64. |
+| 5 | `sqrt` | number | number | Square root (correctly rounded, IEEE 754). |
+| 6 | `dt` | - | number | Tick duration (seconds). |
+| 7 | `tick` | - | number | Current tick number. |
+| 8 | `despawn` | entity | nil | Deletes the entity (command; applied at the next barrier). |
+| 9 | `add` | entity, component | nil | Adds a component to the entity (command). |
+| 10 | `remove` | entity, component | nil | Removes a component from the entity (command). |
+| 11 | `has` | entity, component | bool | Whether the entity has the component; based on the state at the start of the tick. |
+| 12 | `log` | value | nil | Writes the value (and its line) to the VM log buffer; for the agent. If the buffer is full, the record is dropped and counted; this is not an error. If a handler ends with a runtime error, its field writes are rolled back, but the log records written up to that point remain (this is when they are most needed for diagnosis). |
+| 13 | `key` | key name | bool | The relevant field of the input entity (the lowest-indexed live entity that carries `Input`); read from the tick-start state, from the mask built at the start of the script stage. If there is no input entity, `false`. The argument must be a single-quoted key name literal: `'left' 'right' 'up' 'down' 'action' 'restart'`; it is resolved at compile time (an unknown name is E_UNKNOWN_KEY, a non-literal is E_TYPE). The `Input` component is defined when a script that uses `key` is loaded and it does not exist yet. |
+| 14 | `clone` | entity | nil | Clones the entity (command; applied at the next barrier). All components and field values of the template (including `prev_*`) are copied to the new entity as they are; `entity`-typed fields are copied as they are too, so if a field of the template points to the template itself, that field in the copy still points to the template, not to the copy. For the new entity, `on_spawn` runs in the script stage that follows the same barrier. If the template is dead, E_DEAD_ENTITY is written to the error buffer; if the world is full, E_CAPACITY is. |
 
-### Hata kodları
+### Error codes
 
-| Kod | Mesaj şablonu | Açıklama |
+| Code | Message template | Description |
 |---|---|---|
-| `E_SYNTAX` | `{ne} bekleniyor, {bulunan} bulundu`<br>`ifade bekleniyor, {bulunan} bulundu`<br>`deyim sonu bekleniyor, {bulunan} bulundu`<br>`geçersiz sayı {bulunan}`<br>`bilinmeyen blok {ad}; yalnız @event ve @component var`<br>`üst düzeyde yalnız @event ve @component bloğu olabilir`<br>`betik boş: en az bir @event ya da @component bekleniyor`<br>`ifade deyim olarak kullanılamaz; atama ya da yerleşik çağrı bekleniyor` | Dilbilgisine uymayan yapı. Derleyici deyim sonuna kadar atlar; o aralıktaki ek hatalar bastırılır. |
-| `E_BAD_TOKEN` | `beklenmeyen karakter '{karakter}'`<br>`string desteklenmiyor`<br>`kapanmamış blok yorumu`<br>`ASCII olmayan karakter`<br>`geçersiz token`<br>`kapanmamış string` | Sözcük hatası. Çift tırnaklı string yok, `"` reddedilir; tek tırnaklı string yalnız `@component` öznitelik listesinde geçerlidir ve satır sonuna kadar kapanmazsa bu hata verilir. |
-| `E_UNKNOWN_COMPONENT` | `bilinmeyen bileşen '{ad}'` | Kayıtlı olmayan bileşen adı (`with` listesi ya da `e.Bileşen`). `hint` en yakın adı önerir. |
-| `E_UNKNOWN_FIELD` | `'{bileşen}' bileşeninde '{alan}' alanı yok` | Bileşen şemasında olmayan alan. `hint` en yakın adı önerir. |
-| `E_READONLY` | `'{bileşen}.{alan}' salt okunur` | Şemada salt okunur işaretli alana atama. |
-| `E_UNKNOWN_BUILTIN` | `bilinmeyen yerleşik '{ad}'` | Yerleşik listesinde olmayan çağrı. `hint` en yakın adı önerir. |
-| `E_ARITY` | `{ad} {beklenen} argüman alır, {verilen} verildi` | Yerleşik çağrısının argüman sayısı yanlış. |
-| `E_UNDECLARED` | `'{ad}' tanımlı değil`<br>`'{ad}' tanımlı değil; ilk atama için ':=' kullanın` | Tanımlanmamış yerel. İlk atama `:=` ile yapılır; yazım hatası da olabilir. |
-| `E_SHADOW` | `'{ad}' zaten tanımlı; başka ad seçin ya da '=' kullanın` | Görünür bir yerel ya da parametreyle aynı adda `:=` tanımı (iç bloklarda da gölgeleme yasak). `=` ile atayın ya da başka ad seçin. |
-| `E_BAD_EVENT` | `bilinmeyen olay '{ad}'`<br>`{olay} {beklenen} parametre alır, {verilen} verildi`<br>`'{ad}' bileşeni 'with' listesinde zaten var` | Olay adı yanlış, parametre sayısı olaya uymuyor ya da aynı bileşen `with` listesinde iki kez geçiyor (hata ikinci yazımda görünür). |
-| `E_OUTSIDE_LOOP` | `{anahtar} döngü dışında` | `break` ve `continue` yalnız `for` içinde geçerlidir. |
-| `E_TOO_MANY_LOCALS` | `kayıtçı sınırı aşıldı (256); yerelleri ya da iç içe ifadeleri azaltın` | Bir handler içinde yerel ve geçici sayısı 256'yı aştı. Yerelleri ya da iç içe ifadeleri azaltın. |
-| `E_TOO_MANY_CONSTS` | `sabit tablosu sınırı aşıldı (65536)` | Bir chunk 65536 sabitten fazla sabit kullanamaz. |
-| `E_TOO_MANY_FIELDS` | `alan tablosu sınırı aşıldı (256 farklı alan)` | Bir chunk 256 farklı (bileşen, alan) çiftinden fazla kullanamaz. |
-| `E_JUMP_TOO_FAR` | `atlama çok uzun (en çok 32768 buyruk); bloğu küçültün`<br>`döngü gövdesi çok uzun (en çok 32767 buyruk)` | Atlama ofseti 16 bit sBx'e sığmadı (ileri en çok 32768, geri en çok 32767 buyruk). |
-| `E_TOO_DEEP` | `blok iç içeliği sınırı aşıldı ({sinir})`<br>`ifade iç içeliği sınırı aşıldı ({sinir})` | İfade iç içeliği ve blok iç içeliği ayrı sayaçlarla sınırlıdır; her biri 256'yı aşamaz. |
-| `E_BAD_COMPONENT` | `bilinmeyen alan tipi '{ad}'; geçerli tipler: f32, i32, bool, entity, symbol`<br>`'{bileşen}.{alan}' alanı zaten tanımlı`<br>`'{bileşen}' bileşeni en çok 16 alan taşıyabilir`<br>`'{bileşen}' bileşeni en az bir alan içermeli`<br>`bilinmeyen öznitelik '{ad}'; geçerliler: min, max, unit, desc, readonly`<br>`aralık yalnız f32 ve i32 alanda olabilir: '{alan}'`<br>`'{alan}' alanında min, max değerinden büyük`<br>`geçersiz bileşen tanımı: {neden}` | `@component` tanımı geçersiz: bilinmeyen alan tipi, tekrarlı alan, 16'dan fazla ya da hiç alan yok, bilinmeyen öznitelik, `f32` ve `i32` dışında alanda `min`/`max`, `min > max` ya da tipin aralığı dışında sınır. Derleme hatasında hiçbir bileşen tanımlanmaz. |
-| `E_COMPONENT_CONFLICT` | `'{ad}' bileşeni zaten tanımlı ve düzeni farklı; çekirdek bileşen değişmez, betik bileşeninin düzeni yalnız betik yeniden yüklenirken değişir; düzeni eşleyin ya da yeni ad seçin` | `@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı, bileşen çekirdek bileşenlerden biri ya da aynı dosyada ad iki farklı düzenle tanımlanmış. Çekirdek bileşen hiç değişmez. Betik bileşeninin düzeni yalnız sıcak yeniden yüklemede (`script.reload`, aynı betiğin `script.load`u) değişir; başka bir betik eski düzeni bildiriyorsa yeniden yükleme bu hatayla reddedilir. Bileşenler silinmez. Düzeni eşleyin ya da yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz. |
-| `E_REDEFINE_AFTER_USE` | `bileşen yeniden tanımlanmadan önce kullanıldı; @component bloğunu kullanımlardan önceye taşı` | Yeniden yükleme sırasında bir betik bileşeni yeniden tanımlanıyor ama aynı dosyada `@component` bloğundan önce `e.Ad.alan` ya da `with Ad` ile kullanıldı. Kullanımlar eski düzene göre çözülürdü; bloğu kullanımlardan önceye taşıyın. |
-| `E_TYPE` | `işlenen tipi uygun değil` | Çalışma zamanı. Sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı). |
-| `E_DIV_ZERO` | `sıfıra bölme` | Çalışma zamanı. Yalnız iki i32 işlenenle `/` ve `%`; f64 bölme IEEE kurallarıyla çalışır. |
-| `E_MISSING_COMPONENT` | `varlıkta bileşen yok` | Çalışma zamanı. Okunan ya da yazılan alanın bileşeni varlıkta yok. |
-| `E_DEAD_ENTITY` | `varlık canlı değil` | Çalışma zamanı. Alan erişimi ya da `despawn`, `add`, `remove` canlı olmayan varlığa yapıldı. |
-| `E_FUEL` | `buyruk bütçesi bitti` | Çalışma zamanı. Handler çağrısı bütçesindeki buyruk sayısını aştı (her buyruk 1). Sonsuz döngü bu hatayı verir. |
-| `E_QUEUE_FULL` | `komut kuyruğu dolu` | Çalışma zamanı. Komut kuyruğu kapasitesi doldu; handler geri alınır. |
-| `E_BAD_PC` | `buyruk sayacı kodun dışında (bozuk chunk)` | Çalışma zamanı. Buyruk sayacı kodun dışına çıktı (`ret` olmadan biten ya da dışarı atlayan elle yapılmış chunk); derleyici çıktısında görülmez. Handler geri alınır. |
+| `E_SYNTAX` | `{what} expected, found {found}`<br>`expression expected, found {found}`<br>`end of statement expected, found {found}`<br>`invalid number {found}`<br>`unknown block {name}; only @event and @component exist`<br>`only @event and @component blocks are allowed at top level`<br>`empty script: at least one @event or @component expected`<br>`expression cannot be used as a statement; assignment or builtin call expected` | Structure that does not fit the grammar. The compiler skips to the end of the statement; extra errors in that range are suppressed. |
+| `E_BAD_TOKEN` | `unexpected character '{char}'`<br>`strings are not supported`<br>`unclosed block comment`<br>`non-ASCII character`<br>`invalid token`<br>`unclosed string` | Lexical error. Double-quoted strings do not exist: `"` is rejected; single-quoted strings are valid only in the `@component` attribute list and in the `key(...)` argument; if one is not closed before the end of the line, this error is reported. |
+| `E_UNKNOWN_COMPONENT` | `unknown component '{name}'` | Unregistered component name (in a `with` list or `e.Component`). `hint` suggests the nearest name. |
+| `E_UNKNOWN_FIELD` | `component '{component}' has no field '{field}'` | Field that is not in the component schema. `hint` suggests the nearest name. |
+| `E_READONLY` | `'{component}.{field}' is read-only` | Assignment to a field marked read-only in the schema. |
+| `E_UNKNOWN_BUILTIN` | `unknown builtin '{name}'` | Call to a name that is not in the builtin list. `hint` suggests the nearest name. |
+| `E_ARITY` | `{name} takes {expected} arguments, {given} given` | Wrong number of arguments in a builtin call. |
+| `E_UNDECLARED` | `'{name}' is not defined`<br>`'{name}' is not defined; use ':=' for the first assignment` | Undeclared local. The first assignment is made with `:=`; it can also be a typo. |
+| `E_SHADOW` | `'{name}' is already defined; pick another name or use '='` | A `:=` definition with the same name as a visible local or parameter (shadowing is forbidden in inner blocks too). Assign with `=` or pick another name. |
+| `E_BAD_EVENT` | `unknown event '{name}'`<br>`{event} takes {expected} parameters, {given} given`<br>`component '{name}' is already in the 'with' list` | Wrong event name, a parameter count that does not match the event, or the same component appearing twice in the `with` list (the error shows at the second occurrence). |
+| `E_OUTSIDE_LOOP` | `{keyword} outside a loop` | `break` and `continue` are valid only inside `for`. |
+| `E_TOO_MANY_LOCALS` | `register limit exceeded (256); use fewer locals or less nesting in expressions` | Within a handler, the number of locals and temporaries exceeded 256. Reduce the locals or the nested expressions. |
+| `E_TOO_MANY_CONSTS` | `constant table limit exceeded (65536)` | A chunk cannot use more than 65536 constants. |
+| `E_TOO_MANY_FIELDS` | `field table limit exceeded (256 distinct fields)` | A chunk cannot use more than 256 distinct (component, field) pairs. |
+| `E_JUMP_TOO_FAR` | `jump too long (at most 32768 instructions); shrink the block`<br>`loop body too long (at most 32767 instructions)` | The jump offset did not fit in the 16-bit sBx (forward at most 32768, backward at most 32767 instructions). |
+| `E_TOO_DEEP` | `block nesting limit exceeded ({limit})`<br>`expression nesting limit exceeded ({limit})` | Expression nesting and block nesting are limited by separate counters; neither can exceed 256. |
+| `E_BAD_COMPONENT` | `unknown field type '{name}'; valid types: f32, i32, bool, entity, symbol`<br>`field '{component}.{field}' is already defined`<br>`component '{component}' can have at most 16 fields`<br>`component '{component}' must have at least one field`<br>`unknown attribute '{name}'; valid: min, max, unit, desc, readonly`<br>`a range is only allowed on f32 and i32 fields: '{field}'`<br>`min is greater than max on field '{field}'`<br>`invalid component definition: {reason}` | `@component` definition is invalid: unknown field type, duplicate field, more than 16 fields or no fields at all, unknown attribute, `min`/`max` on a field other than `f32` or `i32`, `min > max`, or a bound outside the type range. If compilation fails, no component is defined. |
+| `E_COMPONENT_CONFLICT` | `component '{name}' is already defined with a different layout; core components never change, and a script component's layout only changes when its script is reloaded; match the layout or pick a new name` | `@component` name already exists in the registry with a different layout (field name, type, order, range, unit, description or read-only flag); or the component is one of the core components; or within the same file the name is defined with two different layouts. Core components and `Input` never change. The layout of a script component changes only on a hot reload (`script.reload`, or `script.load` of an already loaded script); if another script declares the old layout, the reload is rejected with this error. Components are never deleted. Match the layout or pick a new name. A redefinition with the same layout does nothing. |
+| `E_REDEFINE_AFTER_USE` | `component used before it is redefined; move the @component block above its uses` | During a reload a script component is being redefined, but it was already used with `e.Name.field` or `with Name` before its `@component` block in the same file. Those uses would be resolved against the old layout; move the block above them. |
+| `E_UNKNOWN_KEY` | `unknown key '{name}'; valid: left, right, up, down, action, restart` | The `key()` argument is not one of `left right up down action restart`; the nearest name is suggested as `hint`. |
+| `E_TYPE` | `the key() argument must be a single-quoted key name, for example key('left')`<br>`operand type mismatch` | At compile time: the `key()` argument is not a single-quoted string literal. At run time: arithmetic or comparison with a non-number operand; a non-bool condition (`if`, `for`, `!`; for `&&` and `||` only the left operand); field access on a value that is not an entity; or writing a value that cannot be converted to the field type (e.g. `bool` into an `f32` field, a fractional number into an `i32` field). |
+| `E_DIV_ZERO` | `division by zero` | Run time. Raised only by `/` and `%` with two i32 operands; f64 division follows the IEEE rules. |
+| `E_MISSING_COMPONENT` | `entity lacks the component` | Run time. The component of the field being read or written is not on the entity. |
+| `E_DEAD_ENTITY` | `entity is not alive` | Run time. A field access, or `despawn`, `add` or `remove`, targeted an entity that is not alive. For `clone`, if the template is not alive when the command is pushed, the handler is rolled back; if it dies before the barrier (for example after a `despawn` in the same tick), the command is rejected and written to the error buffer. |
+| `E_FUEL` | `instruction budget exhausted` | Run time. The handler call exceeded its instruction budget (each instruction counts as 1). An infinite loop produces this error. |
+| `E_QUEUE_FULL` | `command queue is full` | Run time. The command queue is full; the handler is rolled back. |
+| `E_BAD_PC` | `program counter outside the code (corrupt chunk)` | Run time. The program counter left the code (a hand-built chunk that ends without `ret` or jumps out); it never appears in compiler output. The handler is rolled back. |
+| `E_CAPACITY` | `world capacity is full` | Run time. The world was at capacity when `clone` was applied at the barrier; no clone is created and the `script_rejected` counter increases. The handler is not rolled back (the command was valid when it was pushed). |
 
-### Bayt kodu
+### Bytecode
 
-| Ad | Hex | Biçim | Anlam |
+| Name | Hex | Format | Meaning |
 |---|---|---|---|
 | `MOVE` | `0x01` | iABC | R[A] = R[B] |
 | `LOADK` | `0x02` | iABx | R[A] = K[Bx] |
@@ -241,9 +268,9 @@ Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.
 | `LT` | `0x0D` | iABC | R[A] = (R[B] < R[C]) |
 | `LE` | `0x0E` | iABC | R[A] = (R[B] <= R[C]) |
 | `JMP` | `0x0F` | iAsBx | pc += sBx |
-| `TEST` | `0x10` | iAsBx | R[A] yanlışsa pc += sBx (A bool olmalı) |
+| `TEST` | `0x10` | iAsBx | if R[A] is false, pc += sBx (A must be a bool) |
 | `GET_FIELD` | `0x11` | iABC | R[A] = fields[C](R[B]) |
-| `SET_FIELD` | `0x12` | iABC | varlık R[A], fields[B], değer R[C]; komut kuyruğuna yazar |
+| `SET_FIELD` | `0x12` | iABC | entity R[A], fields[B], value R[C]; writes to the command queue |
 | `CALL_BUILTIN` | `0x13` | iABC | R[A] = builtin[B](R[A+1 ..= A+C]) |
-| `RET` | `0xFF` | iABC | handler sonu |
+| `RET` | `0xFF` | iABC | end of handler |
 <!-- vscript-reference:end -->

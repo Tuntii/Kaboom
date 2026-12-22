@@ -2,7 +2,7 @@ module ui
 
 import math
 
-// Renk: 0xRRGGBBAA.
+// Color: 0xRRGGBBAA.
 pub type Color = u32
 
 pub fn rgba(r u8, g u8, b u8, a u8) Color {
@@ -13,7 +13,7 @@ pub fn (c Color) with_alpha(a u8) Color {
 	return Color((u32(c) & 0xFFFFFF00) | u32(a))
 }
 
-// Dört kanal doğrusal karışım; t 0..1 aralığına kıskaçlı.
+// Four-channel linear mix; t is clamped to the range 0..1.
 pub fn mix(a Color, b Color, t f32) Color {
 	k := if t < 0 {
 		f32(0)
@@ -33,7 +33,7 @@ fn mix_channel(a u32, b u32, k f32) u32 {
 	return u32(math.round(f64(f32(a) + (f32(b) - f32(a)) * k)))
 }
 
-// WCAG 2.x göreli parlaklık; alfa yok sayılır.
+// WCAG 2.x relative luminance; alpha is ignored.
 fn luminance(c Color) f64 {
 	lin := fn (v f64) f64 {
 		x := v / 255.0
@@ -53,20 +53,20 @@ pub fn contrast_ratio(a Color, b Color) f32 {
 	return f32((hi + 0.05) / (lo + 0.05))
 }
 
-// Yüzeyler.
-pub const surface_0 = Color(0x111214FF) // pencere/sahne zemini
+// Surfaces.
+pub const surface_0 = Color(0x111214FF) // window / scene background
 pub const surface_1 = Color(0x17181BFF) // panel
-pub const surface_2 = Color(0x1F2024FF) // yükseltilmiş: menü, girdi
+pub const surface_2 = Color(0x1F2024FF) // elevated: menu, input
 pub const surface_hover = Color(0x26272CFF)
 pub const border = Color(0x2A2B30FF)
 pub const border_strong = Color(0x34363CFF)
 
-// Metin.
+// Text.
 pub const text_primary = Color(0xE6E7EAFF)
 pub const text_secondary = Color(0xA1A3AAFF)
 pub const text_muted = Color(0x6E7079FF)
 
-// Vurgu ve durum.
+// Accent and status.
 pub const accent = Color(0x3D6FD6FF)
 pub const accent_hover = Color(0x4A7BE0FF)
 pub const accent_text = Color(0xFFFFFFFF)
@@ -75,14 +75,14 @@ pub const danger = Color(0xE5484DFF)
 pub const warning = Color(0xF5A524FF)
 pub const success = Color(0x4CB782FF)
 
-// Gizmo eksen renkleri: düşük doygunluk, taşıma tutamaçlarını seçim vurgusundan ayırır.
+// Gizmo axis colors: low saturation, so the move handles are told apart from the selection accent.
 pub const axis_x = Color(0xC9736EFF)
 pub const axis_y = Color(0x7FB069FF)
-// Tutamaç hover rengi: eksen renginin açık tonu.
+// Handle hover color: a lighter shade of the axis color.
 pub const axis_x_hover = Color(0xE38C86FF)
 pub const axis_y_hover = Color(0x95C283FF)
 
-// Aralık.
+// Spacing.
 pub const space_1 = f32(4)
 pub const space_2 = f32(8)
 pub const space_3 = f32(12)
@@ -90,24 +90,24 @@ pub const space_4 = f32(16)
 pub const space_6 = f32(24)
 pub const space_8 = f32(32)
 
-// Köşe yarıçapları.
+// Corner radii.
 pub const radius_control = f32(4)
 pub const radius_panel = f32(6)
 pub const radius_menu = f32(8)
 
-// Ölçüler.
+// Sizes.
 pub const control_h = f32(28)
 pub const row_h = f32(26)
 pub const toolbar_h = f32(40)
 pub const statusbar_h = f32(24)
 pub const icon_size = f32(16)
 pub const splitter_w = f32(4)
-pub const notice_edge_w = f32(3) // uyarı şeridinin sol kenarı (ince)
-pub const drag_threshold = f32(3) // sürükleme eşiği (mantıksal px): küçük titremeyi tıklamadan ayırır
+pub const notice_edge_w = f32(3) // left edge of the notice strip (thin)
+pub const drag_threshold = f32(3) // drag threshold (logical px): separates a small jitter from a click
 pub const num_field_w = f32(96)
-pub const label_col_w = f32(56) // özellik satırı etiket sütunu
-pub const menu_min_w = f32(160) // açılır menünün asgari genişliği
-pub const file_name_max_w = f32(280) // araç çubuğunda dosya adının en geniş hali (uzunsa …)
+pub const label_col_w = f32(56) // label column of a property row
+pub const menu_min_w = f32(160) // minimum width of a dropdown menu
+pub const file_name_max_w = f32(280) // widest form of the file name in the toolbar (… when it is longer)
 
 pub enum FontFace {
 	sans
@@ -137,6 +137,6 @@ pub fn (r TextRole) spec() (FontFace, f32) {
 	}
 }
 
-// Hareket: yalnızca hover/basılı geçişi ve menü açılışı.
+// Motion: only the hover/pressed transition and the menu opening.
 pub const motion_ms = f32(100)
 pub const tooltip_delay_ms = f64(500)

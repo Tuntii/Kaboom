@@ -2,16 +2,18 @@ module cmd
 
 import ecs
 
-// Dünyayı değiştiren tek birim. Sabit 24 bayt ikili kayıt; sıra ve boyut kayıt formatının parçasıdır.
+// The only unit that changes the world. A fixed 24-byte binary record; its order and size are part of the recording
+// format.
 pub enum CommandKind as u8 {
 	spawn
 	despawn
 	add_component
 	remove_component
 	set_field
+	clone
 }
 
-// Kaynak sınıfı; uygulama sırası budur (script < editor < agent).
+// Source class; this is the application order (script < editor < agent).
 pub enum Source as u8 {
 	script
 	editor
@@ -35,8 +37,27 @@ pub:
 	entity ecs.EntityID
 }
 
-// Tick yolunda çağrılır, tahsis yapmaz. spawn'da entity yeni id'dir; diğer komutlarda c.entity.
+// Called on the tick path; does not allocate. For spawn and clone, entity is the new id (for clone, c.entity is the
+// template); for other commands, c.entity.
 pub fn apply(mut w ecs.World, c Command) ApplyResult {
+	if c.kind == .clone {
+		if !w.is_alive(c.entity) {
+			return ApplyResult{
+				status: .dead_entity
+				entity: ecs.null_entity
+			}
+		}
+		e := w.clone_entity(c.entity) or {
+			return ApplyResult{
+				status: .capacity_full
+				entity: ecs.null_entity
+			}
+		}
+		return ApplyResult{
+			status: .ok
+			entity: e
+		}
+	}
 	if c.kind == .spawn {
 		e := w.spawn() or {
 			return ApplyResult{
@@ -62,7 +83,7 @@ pub fn apply(mut w ecs.World, c Command) ApplyResult {
 		.set_field {
 			w.set_field(c.entity, c.comp, c.field, c.value)
 		}
-		// Diskten okunan kayıtta bilinmeyen tür: hiçbir şey değişmez.
+		// Unknown type in a record read from disk: nothing changes.
 		else {
 			ecs.Status.invalid_command
 		}

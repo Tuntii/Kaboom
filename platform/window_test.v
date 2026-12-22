@@ -2,7 +2,7 @@ module platform
 
 fn test_hidden_window_gets_core_33() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -12,25 +12,25 @@ fn test_hidden_window_gets_core_33() {
 	assert w.poll()
 }
 
-// width/height istemci alanıdır; dış boyut AdjustWindowRect ile hesaplanır.
-// 64 px genişlik sistem minimumunun (SM_CXMIN, dış ~136 px) altında kalır ve pencere genişletilir,
-// bu yüzden exact boyut testi minimumun üstünde yapılır.
+// width/height are client-area sizes; the outer size is computed with AdjustWindowRect.
+// A 64 px width is below the system minimum (SM_CXMIN, about 136 px outer), so the window is enlarged;
+// that is why the exact size test is done above the minimum.
 fn test_size_is_client_area() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 200, height: 150 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
-	// Mantıksal boyut DPI ile ölçeklenir (tamsayı formülü: boyut*dpi/96); size() fiziksel piksel döner.
+	// The logical size is scaled by DPI (integer formula: size*dpi/96); size() returns physical pixels.
 	d := int(w.dpi_scale() * 96 + 0.5)
 	cw, ch := w.size()
 	assert cw == 200 * d / 96 && ch == 150 * d / 96
 }
 
-// dpi_aware false: width/height doğrudan fiziksel piksel, DPI'dan bağımsız.
+// dpi_aware false: width/height are physical pixels directly, independent of DPI.
 fn test_size_is_physical_when_not_dpi_aware() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 200, height: 150, dpi_aware: false }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -47,7 +47,7 @@ fn mouse_lp(x int, y int) isize {
 
 fn test_mouse_move_and_click() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -63,7 +63,7 @@ fn test_mouse_move_and_click() {
 
 fn test_wheel_notches() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -73,7 +73,7 @@ fn test_wheel_notches() {
 
 fn test_char_utf16_pair() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -86,7 +86,7 @@ fn test_char_utf16_pair() {
 
 fn test_kill_focus_releases_buttons() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -101,7 +101,7 @@ fn test_kill_focus_releases_buttons() {
 
 fn test_dpi_scale_positive() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -110,17 +110,17 @@ fn test_dpi_scale_positive() {
 
 fn test_close_twice_is_safe() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	w.close()
 	w.close()
 }
 
-// WM_CLOSE pencereyi yok etmez, yalnız bayrağı kaldırır; poll false döner.
+// WM_CLOSE does not destroy the window; it only sets the close flag, and poll returns false.
 fn test_wm_close_stops_poll() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -130,17 +130,17 @@ fn test_wm_close_stops_poll() {
 
 fn test_gl_proc_null_for_unknown_name() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
-	assert gl_proc(c'vcore_yok_boyle_bir_fonksiyon') == unsafe { nil }
+	assert gl_proc(c'vcore_no_such_function') == unsafe { nil }
 }
 
-// Tekrar (bit 30) düşmez: kare listesine repeat bayrağıyla girer.
+// Repeat (bit 30) is not dropped: it enters the frame list with the repeat flag.
 fn test_key_repeat_delivered_with_flag() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -152,10 +152,10 @@ fn test_key_repeat_delivered_with_flag() {
 	assert f.vkeys[1] == 0x08 && f.vkey_repeat[1]
 }
 
-// Tutulan Boşluk bayrağı bırakma mesajında yenilenir (test ortamında Boşluk basılı değil: GetKeyState 0).
+// A held Space flag is refreshed on the key-release message (Space is not held in the test environment: GetKeyState returns 0).
 fn test_keyup_refreshes_held_space() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -165,10 +165,10 @@ fn test_keyup_refreshes_held_space() {
 	assert !w.input().space
 }
 
-// Odak kaybında tutulan tuş bayrakları temizlenir: bırakma olayı gelmeyebilir.
+// On focus loss the held key flags are cleared, since a release event may never arrive.
 fn test_kill_focus_clears_held_keys() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -180,10 +180,10 @@ fn test_kill_focus_clears_held_keys() {
 	assert !f.space && !f.ctrl
 }
 
-// F10 sistem tuşu olarak kaydedilir ve DefWindowProc'a gitmez; çağrı 0 döner.
+// F10 is recorded as a system key and does not go to DefWindowProc; the call returns 0.
 fn test_f10_sys_key_consumed_and_recorded() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -193,10 +193,10 @@ fn test_f10_sys_key_consumed_and_recorded() {
 	assert f.vkey_count == 1 && f.vkeys[0] == 0x79
 }
 
-// Tek Alt'ın bırakılması menü modal döngüsünü açmaz.
+// Releasing a lone Alt does not open the menu modal loop.
 fn test_bare_alt_sys_keys_consumed() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -204,20 +204,20 @@ fn test_bare_alt_sys_keys_consumed() {
 	assert C.SendMessageW(w.hwnd, 0x0105, 0x12, 0) == 0
 }
 
-// SC_KEYMENU (0xF100) kendi başına 0 döner; DefWindowProc menü döngüsünü açamaz.
+// SC_KEYMENU (0xF100) by itself returns 0; DefWindowProc cannot open the menu loop.
 fn test_sc_keymenu_consumed() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
 	assert C.SendMessageW(w.hwnd, 0x0112, 0xF100, 0) == 0
 }
 
-// Küçültülmüş pencere restore ile geri gelir (gizli pencerede de).
+// A minimized window comes back with restore (also for a hidden window).
 fn test_restore_leaves_minimized() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -227,10 +227,10 @@ fn test_restore_leaves_minimized() {
 	assert !w.minimized()
 }
 
-// WM_QUIT kapanış bayrağından ayrıdır: poll false döner, quit_requested görür, clear_close onu silmez.
+// WM_QUIT is separate from the close flag: poll returns false, quit_requested sees it, and clear_close does not clear it.
 fn test_wm_quit_is_not_close() {
 	mut w := Window.new(WindowConfig{ visible: false, width: 64, height: 64 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }

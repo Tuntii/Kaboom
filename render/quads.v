@@ -3,7 +3,7 @@ module render
 import ecs
 import ui
 
-// GPU'ya giden instance kaydı: 24 bayt. Konum ve boyut metre, rgba bellekte R, G, B, A sırasında; flags bit0 = daire.
+// Instance record sent to the GPU: 24 bytes. Position and size in meters, rgba in memory in R, G, B, A order; flags bit0 = circle.
 pub struct InstancePayload {
 pub:
 	x     f32
@@ -14,7 +14,7 @@ pub:
 	flags u32
 }
 
-// Kayıttan çözülmüş alan indisleri. Çağıran ecs.core_registry üzerinden resolve_quad_fields ile bir kez alır.
+// Field indices resolved from the registry. The caller gets them once through resolve_quad_fields on ecs.core_registry.
 pub struct QuadFields {
 pub:
 	x      u16
@@ -29,33 +29,33 @@ pub:
 	shape  u16
 }
 
-// Transform ve Sprite alan indislerini kayıttan çözer. Tick dışında, kurulumda çağrılır.
+// Resolves the Transform and Sprite field indices from the registry. Called during setup, outside the tick.
 pub fn resolve_quad_fields(reg &ecs.Registry) !QuadFields {
-	t := reg.component(ecs.transform_id) or { return error('Transform bileseni kayitli degil') }
-	s := reg.component(ecs.sprite_id) or { return error('Sprite bileseni kayitli degil') }
+	t := reg.component(ecs.transform_id) or { return error('Transform component is not registered') }
+	s := reg.component(ecs.sprite_id) or { return error('Sprite component is not registered') }
 	return QuadFields{
-		x:      t.field_index('x') or { return error('Transform.x yok') }
-		y:      t.field_index('y') or { return error('Transform.y yok') }
-		prev_x: t.field_index('prev_x') or { return error('Transform.prev_x yok') }
-		prev_y: t.field_index('prev_y') or { return error('Transform.prev_y yok') }
-		size:   s.field_index('size') or { return error('Sprite.size yok') }
-		r:      s.field_index('r') or { return error('Sprite.r yok') }
-		g:      s.field_index('g') or { return error('Sprite.g yok') }
-		b:      s.field_index('b') or { return error('Sprite.b yok') }
-		h:      s.field_index('h') or { return error('Sprite.h yok') }
-		shape:  s.field_index('shape') or { return error('Sprite.shape yok') }
+		x:      t.field_index('x') or { return error('Transform.x missing') }
+		y:      t.field_index('y') or { return error('Transform.y missing') }
+		prev_x: t.field_index('prev_x') or { return error('Transform.prev_x missing') }
+		prev_y: t.field_index('prev_y') or { return error('Transform.prev_y missing') }
+		size:   s.field_index('size') or { return error('Sprite.size missing') }
+		r:      s.field_index('r') or { return error('Sprite.r missing') }
+		g:      s.field_index('g') or { return error('Sprite.g missing') }
+		b:      s.field_index('b') or { return error('Sprite.b missing') }
+		h:      s.field_index('h') or { return error('Sprite.h missing') }
+		shape:  s.field_index('shape') or { return error('Sprite.shape missing') }
 	}
 }
 
-// Renk bileşeni: [0, 1] dışı kırpılır, 0..255 bayta yuvarlanır.
+// Color component: clamped to [0, 1] and rounded to bytes 0..255.
 fn channel_byte(c f32) u32 {
 	v := if c < 0 { f32(0) } else if c > 1 { f32(1) } else { c }
 	return u32(v * 255 + 0.5)
 }
 
-// Sprite satırlarını gezer; her biri için Transform satırını bulup konumu prev + (x - prev) * alpha ile interpolasyon.
-// out sabit uzunluklu ve önceden ayrılmıştır; büyütülmez. Dönüş: (yazılan, kapasite yüzünden atlanan).
-// Önkoşul: f, w'nin kayıtından çözülmüş olmalı (nil kolon denetlenmez).
+// Walks the Sprite rows; for each one it finds the Transform row and interpolates the position as prev + (x - prev) * alpha.
+// out is fixed-length and preallocated; it is not grown. Returns (written, skipped because of capacity).
+// Precondition: f must be resolved from w's registry (nil columns are not checked).
 pub fn prepare(w &ecs.World, f QuadFields, alpha f32, mut out []InstancePayload) (u32, u32) {
 	tf := w.store(ecs.transform_id)
 	sp := w.store(ecs.sprite_id)
@@ -96,7 +96,8 @@ pub fn prepare(w &ecs.World, f QuadFields, alpha f32, mut out []InstancePayload)
 	return drawn, skipped
 }
 
-// Birim quad köşeleri vertex ID'den üretilir; köşe tamponu yok. Instance: konum, genişlik/yükseklik, renk, bayrak.
+// Unit quad corners are produced from the vertex ID; there is no vertex buffer.
+// Instance: position, width/height, color, flag.
 const quad_vs = '#version 330 core
 layout(location = 0) in vec2 pos;
 layout(location = 1) in vec2 wh;
@@ -104,8 +105,8 @@ layout(location = 2) in vec4 color;
 layout(location = 3) in uint flags;
 uniform vec4 u_view; // (cx, cy, sx, sy)
 out vec4 v_color;
-out vec2 v_local; // metre, quad merkezine göre
-flat out vec3 v_shape; // (yarıçap, daire mi, 0)
+out vec2 v_local; // meters, relative to the quad center
+flat out vec3 v_shape; // (radius, is circle, 0)
 const vec2 corners[6] = vec2[6](vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(0.5, 0.5),
                                 vec2(-0.5, -0.5), vec2(0.5, 0.5), vec2(-0.5, 0.5));
 void main() {
@@ -118,7 +119,7 @@ void main() {
 }
 '
 
-// Daire: merkeze uzaklık - yarıçap (metre); fwidth ile 1 piksellik yumuşatma. Dikdörtgen: düz renk.
+// Circle: distance to the center minus the radius (meters), softened by 1 px with fwidth. Rectangle: flat color.
 const quad_fs = '#version 330 core
 in vec4 v_color;
 in vec2 v_local;
@@ -135,7 +136,7 @@ void main() {
 }
 '
 
-// Instance tamponu ve VAO: tek çizim çağrısıyla tüm görünür varlıklar.
+// Instance buffer and VAO: all visible entities in a single draw call.
 pub struct Renderer {
 mut:
 	program  u32
@@ -147,19 +148,19 @@ mut:
 	draws    u64
 }
 
-// Ofset için voidptr; GL'nin pointer parametresi bayt ofsetidir.
+// Offset as voidptr; the GL pointer parameter is a byte offset.
 fn offset_ptr(off int) voidptr {
 	return unsafe { voidptr(usize(off)) }
 }
 
-// GL kurulumu. Tick dışıdır: program derler, tamponu ayırır ve payload dizisini bir kez oluşturur.
-// load_gl başarılı olmadan (gl_ready false) hata döner.
+// GL setup. Outside the tick: compiles the program, allocates the buffer and builds the payload array once.
+// If load_gl did not succeed (gl_ready is false), returns an error.
 pub fn Renderer.new(capacity u32) !Renderer {
 	if !gl_ready() {
-		return error('GL hazir degil: load_gl basarisiz ya da cagrilmadi')
+		return error('GL not ready: load_gl failed or was not called')
 	}
 	if capacity == 0 {
-		return error('kapasite 0 olamaz')
+		return error('capacity cannot be 0')
 	}
 	program := compile_program(quad_vs, quad_fs)!
 	vao := gen_vertex_array()
@@ -194,12 +195,12 @@ pub fn Renderer.new(capacity u32) !Renderer {
 	}
 }
 
-// Renderer'ın sahip olduğu sabit dizi; prepare buraya yazar.
+// The renderer's own fixed array; prepare writes into it.
 pub fn (mut r Renderer) payload() []InstancePayload {
 	return r.data
 }
 
-// Tek glBufferSubData ve tek glDrawArraysInstanced. Ölçek üretilemezse yalnız temizleme yapılır.
+// A single glBufferSubData and a single glDrawArraysInstanced. If no scale can be produced, only the clear happens.
 pub fn (mut r Renderer) draw(cam Camera, width int, height int, n u32) {
 	viewport(0, 0, width, height)
 	clear(gl_color_buffer_bit)
@@ -207,14 +208,14 @@ pub fn (mut r Renderer) draw(cam Camera, width int, height int, n u32) {
 	r.draw_instances(cam, sx, sy, n)
 }
 
-// Koyu gri zemin: her karede temizleme bu rengi kullanır; GL varsayılanı siyahtır.
+// Dark gray background: each frame's clear uses this color; the GL default is black.
 fn set_default_clear() {
 	clear_color(0.08, 0.08, 0.10, 1.0)
 }
 
-// Yalnız (x, y, w, h) bölgesini surface_0 ile temizleyip çizer; bölge dışına dokunmaz.
-// x, y sol üst köken; fb_h framebuffer yüksekliği (y aşağı → GL'de fb_h - y - h). Viewport bölgede
-// kalır: sonraki çizim kendi viewport'unu ayarlamalı (Renderer.draw ve UiRenderer.draw ayarlar).
+// Clears only the (x, y, w, h) region with surface_0 and draws; it does not touch anything outside the region.
+// x, y have a top-left origin; fb_h is the framebuffer height (y down → fb_h - y - h in GL). The viewport stays on the
+// region: the next draw must set its own viewport (Renderer.draw and UiRenderer.draw do).
 pub fn (mut r Renderer) draw_viewport(cam Camera, x int, y int, w int, h int, fb_h int, n u32) {
 	sx, sy := cam.scale(w, h) or { return }
 	gl_y := fb_h - y - h
@@ -229,7 +230,7 @@ pub fn (mut r Renderer) draw_viewport(cam Camera, x int, y int, w int, h int, fb
 	r.draw_instances(cam, sx, sy, n)
 }
 
-// Instance tamponunu yükler ve tek instanced çizim yapar. Viewport ve temizleme çağırana aittir.
+// Uploads the instance buffer and makes a single instanced draw. The viewport and the clear belong to the caller.
 fn (mut r Renderer) draw_instances(cam Camera, sx f32, sy f32, n u32) {
 	count := if n > r.capacity { r.capacity } else { n }
 	use_program(r.program)
@@ -244,12 +245,12 @@ fn (mut r Renderer) draw_instances(cam Camera, sx f32, sy f32, n u32) {
 	r.draws++
 }
 
-// Kümülatif instanced çizim çağrısı sayısı.
+// Cumulative count of instanced draw calls.
 pub fn (r &Renderer) draw_calls() u64 {
 	return r.draws
 }
 
-// Kaynakları serbest bırakır; tekrar çağrılabilir. Context canlıyken çağrılmalı.
+// Frees the resources; can be called again. Must be called while the context is alive.
 pub fn (mut r Renderer) close() {
 	if r.vbo != 0 {
 		delete_buffer(r.vbo)

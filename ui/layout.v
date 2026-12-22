@@ -21,7 +21,7 @@ pub enum SizeKind {
 	percent
 }
 
-// max == 0 sınırsız.
+// max == 0 means unlimited.
 pub struct Size {
 pub:
 	kind  SizeKind
@@ -97,7 +97,7 @@ pub:
 	radius      f32
 	clip        bool
 	scroll_y    bool
-	scroll_x    bool // yatay kaydırma (satır): ofset kalıcı durumda, ana eksende
+	scroll_x    bool // horizontal scroll (row): the offset is kept in persistent state, on the main axis
 }
 
 enum NodeKind {
@@ -106,7 +106,7 @@ enum NodeKind {
 	icon
 }
 
-// Düğümler oluşturulma sırasında (ebeveyn önce) dizilir; sıra düzen geçişlerini belirler.
+// Nodes are kept in creation order (parent first); the order decides the layout passes.
 struct Node {
 mut:
 	id      u32
@@ -118,21 +118,21 @@ mut:
 	next    int
 	slot    int
 	is_root bool
-	frozen  bool // grow dağıtımında min/max ile sabitlendi
+	frozen  bool // fixed by min/max during grow distribution
 	text    string
 	role    TextRole
 	icon    Icon
 	color   Color
-	content [2]f32 // çocuksuz yaprakların doğal boyutu; kapsayıcılarda çocuklardan hesaplanır
-	intr    [2]f32 // ebeveynin hesaba katacağı boyut (min/max kıskaçlı)
+	content [2]f32 // natural size of childless leaves; computed from the children in containers
+	intr    [2]f32 // size the parent will account for (clamped by min/max)
 	sz      [2]f32
 	pos     [2]f32
-	ext     [4]f32 // alt ağacın birleşik dikdörtgeni (x0, y0, x1, y1); çizim geçişi görünmeyen dalları atlar
-	ell     bool   // metin kısaltıldı: ell_at bayt sınırına kadar glifler, sonra …
+	ext     [4]f32 // combined rectangle of the subtree (x0, y0, x1, y1); the draw pass skips invisible branches
+	ell     bool   // text truncated: glyphs up to the ell_at byte limit, then …
 	ell_at  int
 }
 
-// Eksen 0 = x (genişlik), 1 = y (yükseklik).
+// Axis 0 = x (width), 1 = y (height).
 fn axis_size(b Box, a int) Size {
 	return if a == 0 { b.width } else { b.height }
 }
@@ -159,7 +159,7 @@ fn clamp_size(s Size, v f32) f32 {
 	return r
 }
 
-// Sabit ve içerik boyutu yerinde kalır; grow ebeveyn, percent oranı kadar alır.
+// Fixed and fit sizes stay as they are; grow takes the parent's space, percent takes its fraction of it.
 fn resolve_size(s Size, intr f32, avail f32) f32 {
 	return match s.kind {
 		.fixed, .fit { intr }
@@ -169,7 +169,7 @@ fn resolve_size(s Size, intr f32, avail f32) f32 {
 }
 
 fn intr_of(s Size, content f32, pad f32) f32 {
-	// grow çocuğun en küçük boyutu içeriği+pad'dir: fit ebeveyn onu hesaba katar.
+	// A grow child's smallest size is content+pad: fit parents take it into account.
 	v := match s.kind {
 		.fixed { s.value }
 		.fit, .grow { content + pad }
@@ -191,7 +191,7 @@ fn snap(v f32) f32 {
 	return f32(math.round(f64(v)))
 }
 
-// Ölçü, ebeveynden aşağı: önce doğal boyutlar yukarı, sonra kalan alan aşağı.
+// Sizing from the parent down: natural sizes first, bottom-up, then the remaining space top-down.
 fn (mut c Context) layout() {
 	for a in 0 .. 2 {
 		c.measure_axis(a)
@@ -201,7 +201,7 @@ fn (mut c Context) layout() {
 	c.extents()
 }
 
-// Çocuklar önce (indeksleri büyük): her düğümün alt ağaç dikdörtgeni; çizim geçişi kırpma dışı dalı tek adımda atlar.
+// Children first (higher indices): each node's subtree rectangle; the draw pass skips a clipped-out branch in one step.
 fn (mut c Context) extents() {
 	for i := c.n - 1; i >= 0; i-- {
 		mut nd := &c.nodes[i]
@@ -233,7 +233,7 @@ fn (mut c Context) extents() {
 	}
 }
 
-// Alttan yukarı (ters oluşturma sırası): doğal boyutları hesaplar.
+// Bottom-up (reverse creation order): computes the natural sizes.
 fn (mut c Context) measure_axis(a int) {
 	for i := c.n - 1; i >= 0; i-- {
 		mut nd := &c.nodes[i]
@@ -262,7 +262,7 @@ fn (mut c Context) measure_axis(a int) {
 	}
 }
 
-// Yukarıdan aşağı: kökleri ve çocukları ebeveyn alanına göre boyutlandırır.
+// Top-down: sizes the roots and children against the parent's space.
 fn (mut c Context) fit_axis(a int) {
 	for i in 0 .. c.n {
 		mut nd := &c.nodes[i]
@@ -303,7 +303,7 @@ fn (mut c Context) fit_axis(a int) {
 	}
 }
 
-// Ana eksende grow payları: min/max ile sabitlenen çocuklar düşülür, kalan alan yeniden paylaşılır; yeni sabitleme kalmayınca biter.
+// Grow shares on the main axis: children fixed by min/max are subtracted and the remaining space is shared again; ends when no new fixes appear.
 fn (mut c Context) distribute_grow(first int, rem f32, a int) {
 	mut ch := first
 	for ch >= 0 {
@@ -355,8 +355,10 @@ fn (mut c Context) distribute_grow(first int, rem f32, a int) {
 	}
 }
 
-// Konumlar: padding, gap, hizalama ve kaydırma ofseti (kalıcı durumda, [0, içerik-kutu] aralığına kıskaçlı).
-// Kök dışı kökler (menü, ipucu) pencere içine kıskaçlanır; boyut düzenin fit_axis geçişinden bilinir.
+// Positions: padding, gap, alignment and scroll offset (kept in persistent state, clamped to the range
+// [0, content - box]).
+// Roots other than the main one (menus, tooltips) are clamped into the window; their size is known from the layout's
+// fit_axis pass.
 fn clamp_root(p f32, size f32, limit f32) f32 {
 	if p + size > limit {
 		return limit - size
@@ -454,11 +456,11 @@ fn (mut c Context) paint(i int, clip Rect) {
 		w: c.nodes[i].sz[0]
 		h: c.nodes[i].sz[1]
 	}
-	// Boş kırpma: alt ağaç çizilmez, boş kırpmalı komut üretilmez.
+	// Empty clip: the subtree is not drawn, and no command with an empty clip is produced.
 	if clip.w <= 0 || clip.h <= 0 {
 		return
 	}
-	// Alt ağacın tamamı kırpmanın dışındaysa hiçbir komut ya da imleç isabeti üretilmez: dal atlanır.
+	// If the whole subtree is outside the clip, no command or pointer hit is produced: the branch is skipped.
 	e := c.nodes[i].ext
 	reach := clip.intersect(Rect{
 		x: e[0]
@@ -471,12 +473,12 @@ fn (mut c Context) paint(i int, clip Rect) {
 	}
 	c.visited++
 	b := c.nodes[i].box
-	// Kaydırma kutusu çocuklarını her zaman kırpar.
+	// A scroll box always clips its children.
 	child_clip := if b.clip || b.scroll_y { clip.intersect(r) } else { clip }
 	vis := clip.intersect(r)
 	if vis.w > 0 && vis.h > 0 {
 		id := c.nodes[i].id
-		// Çizim sırası: sonra çizilen üstte; imleç altındaki son kimlik etkileşim için.
+		// Draw order: the one drawn later is on top; the last id under the pointer is used for interaction.
 		if id != 0 && vis.contains(c.inp.mouse_x, c.inp.mouse_y) {
 			c.hit_cur = id
 		}
@@ -509,7 +511,7 @@ fn (mut c Context) paint(i int, clip Rect) {
 	}
 }
 
-// Kenar ve çizgi kalınlığı: en az 1, tamsayı fiziksel piksel (0 ise yok); konumdan bağımsız.
+// Edge and line thickness: at least 1, whole physical pixels (0 means none); independent of position.
 fn phys_thick(t f32, sc f32) f32 {
 	if t <= 0 {
 		return 0
@@ -517,8 +519,8 @@ fn phys_thick(t f32, sc f32) f32 {
 	return f32(math.max(f64(1), math.floor(f64(t * sc) + 0.5)))
 }
 
-// Kenarlar fiziksel piksele yuvarlanır; komut sırası çizim sırası.
-// Tek mantıksal piksellik çizgi (ayırıcı, tutamak, imleç): kalınlığı konumdan bağımsız phys_thick.
+// Edges are rounded to physical pixels; command order is draw order.
+// A single logical-pixel line (divider, handle, caret): its thickness is phys_thick, independent of position.
 fn (mut c Context) emit_rect(r Rect, clip Rect, b Box) {
 	sc := c.scale
 	x0 := snap(r.x * sc)
@@ -567,7 +569,7 @@ fn (mut c Context) emit_glyph(g Glyph, ox f32, oy f32, color u32, clip Rect) {
 	})
 }
 
-// Pen konumu fiziksel pikselde birikir; glif başlangıçları tam piksele yuvarlanır.
+// Pen position accumulates in physical pixels; glyph starts are rounded to whole pixels.
 fn (mut c Context) emit_text(i int, clip Rect) {
 	sc := c.scale
 	role := c.nodes[i].role
@@ -575,7 +577,7 @@ fn (mut c Context) emit_text(i int, clip Rect) {
 	base_y := snap(c.nodes[i].pos[1] * sc + c.atl.ascent(role) * sc)
 	color := u32(c.nodes[i].color)
 	s := c.nodes[i].text
-	// Kısaltılmış metin: kesim bayt sınırına kadar glifler, ardından … (text_trunc ölçümüyle aynı kerning).
+	// Truncated text: glyphs up to the cut byte limit, then … (same kerning as the text_trunc measurement).
 	lim := if c.nodes[i].ell { c.nodes[i].ell_at } else { s.len }
 	mut pen := f32(0)
 	mut prev := u32(0)

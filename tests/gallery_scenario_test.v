@@ -3,9 +3,9 @@ module main
 import os
 import image
 
-// vcore gallery: pencereli vitrin derlenir, tek kare ekran görüntüsü alınır ve pikseller denetlenir.
-// GL yoksa süreç çıkış kodu 3 ile biter; bu durumda test atlanır.
-// PNG çözücü image.decode_png_stored (tek kopya); her _test.v dosyası ayrı derlendiği için yardımcılar dosya başına.
+// vcore gallery: a windowed showcase is built, a single-frame screenshot is taken and its pixels are checked.
+// Without GL the process exits with code 3; in that case the test is skipped.
+// The PNG decoder is image.decode_png_stored (single copy); since each _test.v file is compiled separately, the helpers are per file.
 
 fn gal_pixel(pixels []u8, w int, x int, y int) []u8 {
 	o := (y * w + x) * 4
@@ -15,7 +15,7 @@ fn gal_pixel(pixels []u8, w int, x int, y int) []u8 {
 fn gal_assert_rgb_near(got []u8, want []u8, what string) {
 	for c in 0 .. 3 {
 		d := int(got[c]) - int(want[c])
-		assert d >= -2 && d <= 2, '${what}: kanal ${c} ${got} beklenen ${want}'
+		assert d >= -2 && d <= 2, '${what}: channel ${c} ${got} expected ${want}'
 	}
 }
 
@@ -37,27 +37,27 @@ fn test_gallery_screenshot() {
 	}
 
 	run := os.execute('"${exe}" gallery --hidden --width 1280 --height 800 --scale 1 --screenshot "${shot_path}"')
-	if run.exit_code == 3 && run.output.contains('GL yok') {
-		eprintln('atlandi: GL yok: ${run.output.trim_space()}')
+	if run.exit_code == 3 && run.output.contains('no GL') {
+		eprintln('skipped: no GL: ${run.output.trim_space()}')
 		return
 	}
 	assert run.exit_code == 0, run.output
 
-	png := os.read_bytes(shot_path) or { panic('gallery.png okunamadi: ${err}') }
-	w, h, px := image.decode_png_stored(png) or { panic('PNG cozulemedi: ${err}') }
-	assert w == 1280 && h == 800, 'PNG boyutu ${w}x${h}'
+	png := os.read_bytes(shot_path) or { panic('could not read gallery.png: ${err}') }
+	w, h, px := image.decode_png_stored(png) or { panic('could not decode PNG: ${err}') }
+	assert w == 1280 && h == 800, 'PNG size ${w}x${h}'
 
 	surface_0 := [u8(0x11), 0x12, 0x14]
 	surface_1 := [u8(0x17), 0x18, 0x1B]
-	// Araç çubuğu zemini (sol üst köşe, düğmelerin dışı).
-	gal_assert_rgb_near(gal_pixel(px, w, 4, 4), surface_1, 'arac cubugu zemini')
-	// Durum çubuğu (en alt satır) yüzey renklerinden birinde.
+	// Toolbar background (top-left corner, outside the buttons).
+	gal_assert_rgb_near(gal_pixel(px, w, 4, 4), surface_1, 'toolbar background')
+	// Status bar (bottom row) matches one of the surface colors.
 	status := gal_pixel(px, w, 4, h - 4)
 	near_1 := status[0] >= surface_1[0] - 2 && status[0] <= surface_1[0] + 2
 	near_0 := status[0] >= surface_0[0] - 2 && status[0] <= surface_0[0] + 2
-	assert near_1 || near_0, 'durum cubugu piksel ${status}'
+	assert near_1 || near_0, 'status bar pixel ${status}'
 
-	// Sahne ortasında quad'lar: yüzey dışı en az bir piksel.
+	// Quads in the middle of the scene: at least one pixel that is not the surface color.
 	mut quad_seen := false
 	for y in h / 2 - 50 .. h / 2 + 50 {
 		for x in w / 2 - 50 .. w / 2 + 50 {
@@ -67,10 +67,10 @@ fn test_gallery_screenshot() {
 			}
 		}
 	}
-	assert quad_seen, 'sahne ortasinda quad piksel yok'
+	assert quad_seen, 'no quad pixel in the middle of the scene'
 }
 
-// --scale S: pencere W*S x H*S fiziksel (DPI'dan bağımsız); 320x200 mantıksal, 1.5 ölçek → 480x300 PNG.
+// --scale S: the window is W*S x H*S physical pixels (independent of DPI); 320x200 logical, 1.5 scale → 480x300 PNG.
 fn test_gallery_scale_sets_physical_size() {
 	tmp := os.join_path(os.temp_dir(), 'vcore_m4a_s_${os.getpid()}')
 	os.mkdir_all(tmp) or { panic(err) }
@@ -89,13 +89,13 @@ fn test_gallery_scale_sets_physical_size() {
 	}
 
 	run := os.execute('"${exe}" gallery --hidden --width 320 --height 200 --scale 1.5 --screenshot "${shot_path}"')
-	if run.exit_code == 3 && run.output.contains('GL yok') {
-		eprintln('atlandi: GL yok: ${run.output.trim_space()}')
+	if run.exit_code == 3 && run.output.contains('no GL') {
+		eprintln('skipped: no GL: ${run.output.trim_space()}')
 		return
 	}
 	assert run.exit_code == 0, run.output
 
-	png := os.read_bytes(shot_path) or { panic('scaled.png okunamadi: ${err}') }
-	w, h, _ := image.decode_png_stored(png) or { panic('PNG cozulemedi: ${err}') }
-	assert w == 480 && h == 300, 'PNG boyutu ${w}x${h}'
+	png := os.read_bytes(shot_path) or { panic('could not read scaled.png: ${err}') }
+	w, h, _ := image.decode_png_stored(png) or { panic('could not decode PNG: ${err}') }
+	assert w == 480 && h == 300, 'PNG size ${w}x${h}'
 }

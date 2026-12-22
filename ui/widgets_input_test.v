@@ -3,7 +3,7 @@ module ui
 import math
 import memory
 
-// v test her dosyayı ayrı derler: çerçeve yardımcıları widgets_test.v ile aynıdır.
+// v test compiles each file separately: the frame helpers are the same as in widgets_test.v.
 fn wgt_atlas() Atlas {
 	return Atlas.build(1.0) or { panic(err) }
 }
@@ -34,7 +34,7 @@ fn timed(inp Input, t f64) Input {
 	return out
 }
 
-// Etkileşim önceki karenin düzenini kullanır: her girdi iki kare işlenir; kenar olayları yalnızca ikinci geçişte.
+// Interaction uses the previous frame's layout: each input is processed over two frames; edge events only in the second pass.
 fn wgt_frame(mut c Context, inp Input, body fn (mut c Context)) {
 	mut warm := inp
 	warm.pressed = [3]bool{}
@@ -50,7 +50,7 @@ fn wgt_frame(mut c Context, inp Input, body fn (mut c Context)) {
 	c.end()
 }
 
-// Girdi widget'ları testleri; kareler wgt_frame ile iki geçişli işlenir.
+// Input widget tests; frames are processed in two passes with wgt_frame.
 struct InTally {
 mut:
 	buf     TextBuf
@@ -80,7 +80,7 @@ fn in_no_parse(s string) bool {
 	return false
 }
 
-// Metnin her kod noktası ayrı karakter olarak gider; tahsissiz (literal dilimlenmez).
+// Every code point of the text goes in as a separate character; allocation-free (the literal is not sliced).
 fn in_text(s string) Input {
 	mut inp := Input{}
 	mut k := 0
@@ -125,12 +125,12 @@ fn test_text_field_typing_and_backspace() {
 	mut t := InTally{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		if c.text_field('alan', mut tp.buf, 120) {
+		if c.text_field('field', mut tp.buf, 120) {
 			tp.enter++
 		}
 	}
 	wgt_frame(mut c, in_key(.tab), body)
-	assert c.focused_id() == c.id('alan')
+	assert c.focused_id() == c.id('field')
 	wgt_frame(mut c, in_text('çay'), body)
 	assert t.buf.str() == 'çay'
 	assert t.buf.len == 4
@@ -146,7 +146,7 @@ fn test_text_field_escape_restores() {
 	t.buf.set('ab')
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		if c.text_field('alan', mut tp.buf, 120) {
+		if c.text_field('field', mut tp.buf, 120) {
 			tp.enter++
 		}
 	}
@@ -155,7 +155,7 @@ fn test_text_field_escape_restores() {
 	assert t.buf.str() == 'abc'
 	wgt_frame(mut c, in_key(.escape), body)
 	assert t.buf.str() == 'ab'
-	assert c.focused_id() != c.id('alan')
+	assert c.focused_id() != c.id('field')
 }
 
 fn test_text_field_capacity() {
@@ -164,12 +164,12 @@ fn test_text_field_capacity() {
 	mut t := InTally{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		if c.text_field('alan', mut tp.buf, 120) {
+		if c.text_field('field', mut tp.buf, 120) {
 			tp.enter++
 		}
 	}
 	wgt_frame(mut c, in_key(.tab), body)
-	// 300 'é' (her biri 2 bayt): 256 bayta sığan son kod noktası tam kalmalı.
+	// 300 'é' (2 bytes each): the last code point that fits in 256 bytes must stay whole.
 	for _ in 0 .. 60 {
 		wgt_frame(mut c, in_text('ééééé'), body)
 	}
@@ -188,14 +188,14 @@ fn test_text_field_capacity() {
 	assert ok && k == 256
 }
 
-// Boşluk tuşu metin alanında bir boşluk ekler (Space tuşu tıklama üretmez); Enter bir kez onaylar.
+// A space key in a text field inserts a space (Space produces no click); Enter confirms once.
 fn test_text_field_space_and_enter_once() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
 	mut t := InTally{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		if c.text_field('alan', mut tp.buf, 120) {
+		if c.text_field('field', mut tp.buf, 120) {
 			tp.enter++
 		}
 	}
@@ -233,7 +233,7 @@ fn in_drag_value(atl &Atlas, min f32, max f32, shift bool) f32 {
 	return t.value
 }
 
-// 40 px sürükleme, adım 1: 40 / 4 = 10; Shift ×10; max 50 kıskaçlar.
+// 40 px drag, step 1: 40 / 4 = 10; Shift ×10; max clamps at 50.
 fn test_number_field_drag_changes_value() {
 	mut atl := wgt_atlas()
 	assert in_drag_value(&atl, 0, 0, false) == 10
@@ -274,12 +274,12 @@ fn test_menu_opens_selects_closes() {
 	mut t := InTally{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		tp.open = c.menu_button('m', 'Menü')
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
-			if c.menu_item('bir') {
+			if c.menu_item('one') {
 				tp.sel = 1
 			}
-			if c.menu_item('iki') {
+			if c.menu_item('two') {
 				tp.sel = 2
 			}
 			c.menu_end()
@@ -289,7 +289,7 @@ fn test_menu_opens_selects_closes() {
 	wgt_frame(mut c, timed(press_at(5, 5), 1000), body)
 	wgt_frame(mut c, timed(release_at(5, 5), 1000), body)
 	assert t.open
-	// Açılış animasyonu bitince ilk öğe (y 36..62) tıklanır.
+	// When the open animation finishes, the first item (y 36..62) is clicked.
 	wgt_frame(mut c, timed(mouse_at(10, 45), 1200), body)
 	wgt_frame(mut c, timed(press_at(10, 45), 1200), body)
 	wgt_frame(mut c, timed(release_at(10, 45), 1200), body)
@@ -297,7 +297,7 @@ fn test_menu_opens_selects_closes() {
 	wgt_frame(mut c, timed(mouse_at(300, 200), 1300), body)
 	assert !t.open
 
-	// Dışarı tıklama menüyü kapatır.
+	// An outside click closes the menu.
 	wgt_frame(mut c, timed(mouse_at(5, 5), 1400), body)
 	wgt_frame(mut c, timed(press_at(5, 5), 1400), body)
 	wgt_frame(mut c, timed(release_at(5, 5), 1400), body)
@@ -312,7 +312,7 @@ fn test_menu_open_animates() {
 	mut t := InTally{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		tp.open = c.menu_button('m', 'Menü')
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
 			c.menu_end()
 		}
@@ -333,7 +333,7 @@ fn test_tooltip_after_delay() {
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
 		c.button('x', .secondary)
-		c.tooltip('ipucu')
+		c.tooltip('hint')
 		tp.tip = c.tip_shown
 	}
 	wgt_frame(mut c, timed(mouse_at(5, 5), 1000), body)
@@ -343,7 +343,7 @@ fn test_tooltip_after_delay() {
 	assert t.tip
 }
 
-// Sahne: iki sekme (x, alan), yazı, Backspace, sayı sürükleme, menü açma, ipucu.
+// Scene: two tabs (x, field), typing, Backspace, number drag, menu opening, hint.
 fn in_scenario(mut c Context, body fn (mut c Context), t0 f64) bool {
 	wgt_frame(mut c, timed(in_key(.tab), t0), body)
 	wgt_frame(mut c, timed(in_key(.tab), t0 + 50), body)
@@ -364,10 +364,10 @@ fn in_scenario(mut c Context, body fn (mut c Context), t0 f64) bool {
 	return c.tip_shown
 }
 
-// -d track_heap ile: yazı, sürükleme, açık menü ve ipucu kareleri V heap tahsisi yapmaz.
+// With -d track_heap: typing, dragging, the open menu and hint frames make no V heap allocations.
 fn test_input_widgets_zero_heap_allocs() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap ile calistir')
+		eprintln('skipped: run with -d track_heap')
 		return
 	}
 	mut atl := wgt_atlas()
@@ -376,16 +376,16 @@ fn test_input_widgets_zero_heap_allocs() {
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
 		c.button('x', .secondary)
-		c.tooltip('ipucu')
-		if c.text_field('alan', mut tp.buf, 120) {
+		c.tooltip('hint')
+		if c.text_field('field', mut tp.buf, 120) {
 			tp.enter++
 		}
 		if c.number_field('n', mut &tp.value, 'px', 0, 1, 0, 0) {
 			tp.changed++
 		}
-		tp.open = c.menu_button('m', 'Menü')
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
-			if c.menu_item('bir') {
+			if c.menu_item('one') {
 				tp.sel++
 			}
 			c.menu_end()
@@ -398,14 +398,14 @@ fn test_input_widgets_zero_heap_allocs() {
 	assert shown
 }
 
-// Tıklama: hover, basış, bırakma (üç kare).
+// Click: hover, press, release (three frames).
 fn in_tap(mut c Context, body fn (mut c Context), x f32, y f32) {
 	wgt_frame(mut c, mouse_at(x, y), body)
 	wgt_frame(mut c, press_at(x, y), body)
 	wgt_frame(mut c, release_at(x, y), body)
 }
 
-// Alanın düğüm dikdörtgeni ve içindeki imleç (1 px kutu) dikdörtgeni.
+// The field's node rectangle and the cursor (1 px box) rectangle inside it.
 fn in_field_caret(c &Context, fid u32) (Rect, Rect) {
 	mut fi := -1
 	for i in 0 .. c.n {
@@ -437,7 +437,7 @@ fn in_field_caret(c &Context, fid u32) (Rect, Rect) {
 	return field, caret
 }
 
-// Düzenlenen sayı alanı odağı kaybedince (metin alanına tıklama) değer uygulanır.
+// A number field being edited is committed when it loses focus (clicking the text field).
 fn test_number_commits_when_text_field_takes_focus() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -447,7 +447,7 @@ fn test_number_commits_when_text_field_takes_focus() {
 		if c.number_field('n', mut &tp.value, 'px', 0, 1, 0, 0) {
 			tp.changed++
 		}
-		if c.text_field('alan', mut tp.buf, 120) {
+		if c.text_field('field', mut tp.buf, 120) {
 			tp.enter++
 		}
 	}
@@ -459,7 +459,7 @@ fn test_number_commits_when_text_field_takes_focus() {
 	assert t.changed == 1
 }
 
-// Boş bir kare, ilk tuşu değiştirmez: ilk yazım metni siler, sonrası ekler.
+// An empty frame does not change the first key: the first typed text replaces the text, later ones are appended.
 fn test_number_first_keystroke_replaces_after_idle() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -480,22 +480,22 @@ fn test_number_first_keystroke_replaces_after_idle() {
 	assert t.changed == 1
 }
 
-// Metin alanı genişliğinden uzun yazı: imleç alanın içinde kalır; Home ofseti sıfırlar.
+// Text longer than the text field's width: the cursor stays inside the field; Home resets the offset.
 fn test_text_field_scrolls_caret_in_view() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
 	mut t := InTally{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		if c.text_field('alan', mut tp.buf, 80) {
+		if c.text_field('field', mut tp.buf, 80) {
 			tp.enter++
 		}
 	}
 	wgt_frame(mut c, in_key(.tab), body)
-	// Bir karede en fazla 32 karakter gelir (platform sınırı).
+	// At most 32 characters arrive in one frame (platform limit).
 	wgt_frame(mut c, in_text('abcdefghijklmnopqrstuvwxyz'), body)
 	wgt_frame(mut c, in_text('0123456789'), body)
-	fid := c.id('alan')
+	fid := c.id('field')
 	assert c.states[c.probe(fid)].scroll > 0
 	field, caret := in_field_caret(&c, fid)
 	assert caret.x >= field.x && caret.x + caret.w <= field.x + field.w
@@ -506,7 +506,7 @@ fn test_text_field_scrolls_caret_in_view() {
 	assert caret2.x >= field2.x && caret2.x + caret2.w <= field2.x + field2.w
 }
 
-// Tab, sayı alanından çıkar ve düzenlemeyi uygular; metin alanından Tab sayı alanına döner.
+// Tab leaves a number field and applies the edit; Tab from a text field goes back to the number field.
 fn test_tab_leaves_number_field_and_commits() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -516,7 +516,7 @@ fn test_tab_leaves_number_field_and_commits() {
 		if c.number_field('n', mut &tp.value, 'px', 0, 1, 0, 0) {
 			tp.changed++
 		}
-		if c.text_field('alan', mut tp.buf, 120) {
+		if c.text_field('field', mut tp.buf, 120) {
 			tp.enter++
 		}
 	}
@@ -525,14 +525,14 @@ fn test_tab_leaves_number_field_and_commits() {
 	wgt_frame(mut c, in_key(.enter), body)
 	wgt_frame(mut c, in_text('7'), body)
 	wgt_frame(mut c, in_key(.tab), body)
-	assert c.focused_id() == c.id('alan')
+	assert c.focused_id() == c.id('field')
 	assert t.value == 7
 	assert t.changed == 1
 	wgt_frame(mut c, in_key(.tab), body)
 	assert c.focused_id() == c.id('n')
 }
 
-// Sayı alanında Space düzenlemeyi başlatır (tek tetikleme); Enter bir kez uygular.
+// Space in a number field starts editing (one trigger); Enter applies the value once.
 fn test_number_space_starts_enter_commits_once() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -555,14 +555,14 @@ fn test_number_space_starts_enter_commits_once() {
 	assert t.changed == 1
 }
 
-// Esc açık menüyü kapatır.
+// Esc closes the open menu.
 fn test_menu_closes_on_escape() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
 	mut t := InTally{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		tp.open = c.menu_button('m', 'Menü')
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
 			c.menu_end()
 		}
@@ -573,7 +573,7 @@ fn test_menu_closes_on_escape() {
 	assert !t.open
 }
 
-// Sayı alanı ayarlı ondalık sayısını her zaman gösterir: -4 → "-4.00".
+// The number field always shows its set number of decimals: -4 → "-4.00".
 fn test_number_field_fixed_decimals() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -595,7 +595,7 @@ fn test_number_field_fixed_decimals() {
 	assert s == '-4.00'
 }
 
-// Menü genişliği tetikleyiciden ve menu_min_w'den dar değil; öğe menü iç genişliğini tam kaplar.
+// The menu width is not narrower than the trigger or menu_min_w; the item fills the menu's inner width.
 fn test_menu_min_width() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -603,18 +603,18 @@ fn test_menu_min_width() {
 	mut tp := &t
 	mut rw := MenuRects{}
 	mut rp := &rw
-	// Ölçüler bir önceki kareden okunur (prev_rect); menü açık kalan karelerde dolar.
+	// Sizes are read from the previous frame (prev_rect); they fill in on the frames where the menu stays open.
 	body := fn [mut tp, mut rp] (mut c Context) {
-		tp.open = c.menu_button('m', 'Menü')
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
-			c.menu_item('Birinci')
+			c.menu_item('First')
 			c.menu_end()
 		}
 		c.push_id(1)
 		mid := c.id('m')
 		c.pop_id()
 		c.push_id(2)
-		iid := c.id('Birinci')
+		iid := c.id('First')
 		c.pop_id()
 		if r := c.prev_rect(c.id('m')) {
 			rp.trig_w = r.w
@@ -649,7 +649,7 @@ fn in_key_rep(k Key) Input {
 	return inp
 }
 
-// Sayı alanı gizlenince bekleyen düzenleme atılır; ajan değeri değiştirir, yeniden gösterilen alan eski metni yazmaz.
+// When the number field is hidden, its pending edit is dropped; if the agent changes the value, the field shown again does not write the old text.
 fn test_hidden_number_edit_is_discarded() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -682,7 +682,7 @@ fn test_hidden_number_edit_is_discarded() {
 	assert t.changed == 0
 }
 
-// Odaklanamaz kimlikli panele basış odağı bırakır; bekleyen sayı düzenlemesi bu blurda uygulanır.
+// A press on a panel with an unfocusable id drops focus; the pending number edit is applied on this blur.
 fn test_click_on_panel_blurs_number_field() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -708,7 +708,7 @@ fn test_click_on_panel_blurs_number_field() {
 	assert t.changed == 1
 }
 
-// 2 px titreme tıklamayı sürükleme yapmaz: değer aynı kalır, düzenleme açılır.
+// A 2 px jitter is not a drag: the value stays the same and editing opens.
 fn test_number_jitter_click_enters_edit_without_change() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -732,7 +732,7 @@ fn test_number_jitter_click_enters_edit_without_change() {
 	assert t.changed == 0
 }
 
-// Eşiği (3 px) aşan sürükleme: ilk delta basıştan ölçülür; 10 px, adım 1 → 2.5.
+// A drag past the threshold (3 px): the first delta is measured from the press; 10 px, step 1 → 2.5.
 fn test_number_drag_past_threshold_changes_value() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -754,13 +754,13 @@ fn test_number_drag_past_threshold_changes_value() {
 	assert c.num_id == 0
 }
 
-// Ondalık virgül (Türkçe klavye numpad): 2,5 → 2.5; birden fazla virgül geçersiz.
+// Decimal comma (Turkish keyboard numpad): 2,5 → 2.5; more than one comma is invalid.
 fn test_parse_f32_accepts_decimal_comma() {
 	assert in_parse('2,5') == 2.5
 	assert in_no_parse('1,2,3')
 }
 
-// Bitmemiş özellik satırı (property_row_end yok) sonraki karede sayı alanını yaymaz.
+// An unfinished property row (no property_row_end) does not stretch the number field in the next frame.
 fn test_in_prop_reset_each_frame() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -768,7 +768,7 @@ fn test_in_prop_reset_each_frame() {
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
 		if tp.open {
-			c.property_row_begin('satir')
+			c.property_row_begin('row')
 		} else {
 			if c.number_field('n', mut &tp.value, '', 0, 1, 0, 0) {
 				tp.changed++
@@ -795,7 +795,7 @@ fn test_backspace_repeat_deletes_again() {
 	mut t := InTally{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		if c.text_field('alan', mut tp.buf, 120) {
+		if c.text_field('field', mut tp.buf, 120) {
 			tp.enter++
 		}
 	}
@@ -807,7 +807,7 @@ fn test_backspace_repeat_deletes_again() {
 	assert t.buf.str() == 'a'
 }
 
-// Tek geçiş: olaylar yalnızca bu karede işlenir (sürükleme olaylarının hangi karede geldiği ölçülebilsin).
+// Single pass: events are only processed in this frame (so it can be measured which frame the drag events arrive in).
 fn nf_once(mut c Context, inp Input, body fn (mut c Context)) {
 	c.begin(inp, 400, 300, 1.0)
 	body(mut c)
@@ -852,7 +852,7 @@ fn nf_rects_with_border(l &DrawList, col u32) int {
 	return n
 }
 
-// Sürükleme: eşik karesi drag_started (ve değer değişir), tutulan kare olay üretmez, bırakma drag_ended.
+// Drag: the threshold frame is drag_started (and the value changes); a held frame produces no event; the release is drag_ended.
 fn test_number_field_drag_events() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -882,7 +882,7 @@ fn test_number_field_drag_events() {
 	assert !t.last.drag_cancelled
 }
 
-// Sürükleme sırasında Esc: değer başlangıca döner, drag_cancelled bildirilir; bırakma drag_ended üretmez.
+// Esc during a drag: the value returns to the start, drag_cancelled is reported; the release does not produce drag_ended.
 fn test_number_field_drag_cancel_reports() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -913,7 +913,7 @@ fn test_number_field_drag_cancel_reports() {
 	assert t.value == 5
 }
 
-// Tıkla-bırak sonrası "3" + Enter: committed ve changed birlikte bildirilir.
+// After click and release, "3" + Enter: committed and changed are reported together.
 fn test_number_field_typed_commit_reports() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -938,7 +938,7 @@ fn test_number_field_typed_commit_reports() {
 	assert !t.last.changed
 }
 
-// Salt okunur: tıklama, sürükleme ve yazma değeri değiştirmez, odak almaz, metin text_muted çizilir.
+// Read-only: click, drag and typing do not change the value and do not take focus; the text is drawn in text_muted.
 fn test_number_field_readonly_ignores_input() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -971,7 +971,7 @@ fn test_number_field_readonly_ignores_input() {
 	assert nf_glyphs_with(c.list, u32(text_primary)) == 0
 }
 
-// Hata: kenarlık danger, altında danger renkli hata metni (glifleri) bir satır olarak çizilir.
+// Error: the border is danger, and the danger-colored error text (glyphs) is drawn as one row.
 fn test_number_field_error_draws_hint() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -991,7 +991,7 @@ fn test_number_field_error_draws_hint() {
 	assert nf_glyphs_with(c.list, u32(danger)) > 0
 }
 
-// Odaktaki alan dışarıdan değişirse düzenleme bitene kadar kullanıcının metni görünür; Esc sonrası yeni değer.
+// If the focused field changes from outside, the user's text stays visible until editing ends; after Esc, the new value.
 fn test_number_field_external_change_while_editing() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1023,7 +1023,7 @@ fn test_number_field_external_change_while_editing() {
 	assert nf_text_nodes(&c, '3') == 0
 }
 
-// Düzenleme modunda klavye yakalanır (sayı ve metin alanı); düzenleme bitince serbest.
+// In edit mode the keyboard is captured (number and text field); it is released when editing ends.
 fn test_keyboard_captured_while_editing() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1032,7 +1032,7 @@ fn test_keyboard_captured_while_editing() {
 
 	body := fn [mut tp] (mut c Context) {
 		tp.last = c.number_field_ex('n', mut &tp.value, NumberFieldOpts{})
-		c.text_field('alan', mut tp.buf, 120)
+		c.text_field('field', mut tp.buf, 120)
 	}
 	nf_once(mut c, Input{}, body)
 	assert !c.keyboard_captured()
@@ -1045,12 +1045,12 @@ fn test_keyboard_captured_while_editing() {
 	nf_once(mut c, in_key(.tab), body)
 	assert c.focused_id() == c.id('n')
 	nf_once(mut c, in_key(.tab), body)
-	assert c.focused_id() == c.id('alan')
+	assert c.focused_id() == c.id('field')
 	nf_once(mut c, Input{}, body)
 	assert c.keyboard_captured()
 }
 
-// Odak başka bir öğeye (panel) tıklamayla geçince bekleyen düzenleme tam bir kez commit edilir; sonraki karelerde yeniden yok.
+// When focus moves to another element (a panel) by a click, the pending edit is committed once; it does not repeat in later frames.
 fn test_number_field_blur_commits_once() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1088,7 +1088,7 @@ fn test_number_field_blur_commits_once() {
 	assert t.changed == 1
 }
 
-// Ayrıştırılamayan metin (abc) + Enter: commit yok, değer değişmez.
+// Unparseable text (abc) + Enter: no commit, the value does not change.
 fn test_number_field_unparseable_not_committed() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1111,7 +1111,7 @@ fn test_number_field_unparseable_not_committed() {
 	assert c.num_id == 0
 }
 
-// Düzenlenirken dış değer 7 olur, kullanıcı "3" + Enter yazar: değer 3, commit ve changed.
+// While editing, the external value becomes 7; the user types "3" + Enter: value 3, commit and changed.
 fn test_number_field_external_change_then_enter_commits() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1153,22 +1153,22 @@ fn menu_key_at(k Key, t f64) Input {
 	return inp
 }
 
-// Fareyle açılan menüde Aşağı ×2 ikinci öğeyi vurgular, Enter seçer; Esc kapatır.
+// In a menu opened with the mouse, Down ×2 highlights the second item, Enter selects it; Esc closes the menu.
 fn test_menu_keyboard_navigation() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
 	mut t := MenuKbProbe{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		tp.open = c.menu_button('m', 'Menü')
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
-			if c.menu_item('bir') {
+			if c.menu_item('one') {
 				tp.sel = 1
 			}
-			if c.menu_item('iki') {
+			if c.menu_item('two') {
 				tp.sel = 2
 			}
-			if c.menu_item('üç') {
+			if c.menu_item('three') {
 				tp.sel = 3
 			}
 			c.menu_end()
@@ -1185,7 +1185,7 @@ fn test_menu_keyboard_navigation() {
 	wgt_frame(mut c, timed(mouse_at(300, 200), 1300), body)
 	assert !t.open
 
-	// Yeniden aç; Aşağı ile vurgu taşınır, Esc menüyü kapatır (seçim olmaz).
+	// Reopen; Down moves the highlight, Esc closes the menu (no selection).
 	wgt_frame(mut c, timed(mouse_at(5, 5), 1400), body)
 	wgt_frame(mut c, timed(press_at(5, 5), 1400), body)
 	wgt_frame(mut c, timed(release_at(5, 5), 1400), body)
@@ -1196,19 +1196,19 @@ fn test_menu_keyboard_navigation() {
 	assert t.sel == 2
 }
 
-// Klavyeyle açılan menü: Tab ile tetikleyici, Enter açar (ilk öğe vurgulu), Aşağı, Enter ikinci öğeyi seçer.
+// Menu opened with the keyboard: Tab to the trigger, Enter opens it (first item highlighted), Down, Enter selects the second item.
 fn test_keyboard_opened_menu_selects_second_item() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
 	mut t := MenuKbProbe{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		tp.open = c.menu_button('m', 'Menü')
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
-			if c.menu_item('bir') {
+			if c.menu_item('one') {
 				tp.sel = 1
 			}
-			if c.menu_item('iki') {
+			if c.menu_item('two') {
 				tp.sel = 2
 			}
 			c.menu_end()
@@ -1226,7 +1226,7 @@ fn test_keyboard_opened_menu_selects_second_item() {
 	assert !t.open
 }
 
-// Menü açıkken odaktaki düğme (menünün arkasında) Enter ile tetiklenmez; menü klavyeyi sahiplenir.
+// While the menu is open, a focused button (behind the menu) is not fired by Enter; the menu owns the keyboard.
 fn test_open_menu_blocks_focused_button_enter() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1235,14 +1235,14 @@ fn test_open_menu_blocks_focused_button_enter() {
 	mut clicks := 0
 	mut cp := &clicks
 	body := fn [mut tp, mut cp] (mut c Context) {
-		if c.button('arka', .secondary) {
+		if c.button('behind', .secondary) {
 			unsafe {
 				*cp = *cp + 1
 			}
 		}
-		tp.open = c.menu_button('m', 'Menü')
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
-			if c.menu_item('bir') {
+			if c.menu_item('one') {
 				tp.sel = 1
 			}
 			c.menu_end()
@@ -1252,25 +1252,25 @@ fn test_open_menu_blocks_focused_button_enter() {
 	wgt_frame(mut c, timed(press_at(10, 42), 1000), body)
 	wgt_frame(mut c, timed(release_at(10, 42), 1000), body)
 	assert t.open
-	// Odak düğmede (kare dışı odak ataması); menü açıkken Enter düğmeyi tetiklemez.
-	c.focus = c.id('arka')
+	// Focus on the button (focus assigned outside the frame); while the menu is open, Enter does not fire the button.
+	c.focus = c.id('behind')
 	c.focus_visible = true
 	wgt_frame(mut c, timed(menu_key_at(.enter, 1300), 1300), body)
 	assert clicks == 0
 	assert t.open
 }
 
-// Menü açıkken Tab odağı menünün arkasına taşımaz: menü sekmeyi sahiplenir.
+// While the menu is open, Tab does not move focus behind the menu: the menu owns Tab.
 fn test_open_menu_tab_does_not_leave_menu() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
 	mut t := MenuKbProbe{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		c.button('arka', .secondary)
-		tp.open = c.menu_button('m', 'Menü')
+		c.button('behind', .secondary)
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
-			c.menu_item('bir')
+			c.menu_item('one')
 			c.menu_end()
 		}
 	}
@@ -1290,14 +1290,15 @@ mut:
 	open bool
 }
 
-// Düzenleme durumundaki sayı alanı (odak atanır: fare basışı odağı ve düzenlemeyi bırakır) ve açık menü.
-// Aşağı ile ilk öğe vurgulanır; sonraki tuşlar menü ya da alana gider.
+// A number field being edited (focus is assigned directly: a mouse press would drop both the focus and the edit) and an
+// open menu.
+// Down highlights the first item; later keys go to the menu or the field.
 fn kb_field_body(mut tp &KbFieldProbe) fn (mut c Context) {
 	return fn [mut tp] (mut c Context) {
 		c.number_field('n', mut &tp.v, '', 2, 0.1, 0, 0)
-		tp.open = c.menu_button('m', 'Menü')
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
-			if c.menu_item('bir') {
+			if c.menu_item('one') {
 				tp.sel = 1
 			}
 			c.menu_end()
@@ -1314,7 +1315,7 @@ fn kb_field_setup(mut c Context, body fn (mut c Context)) {
 	c.begin_num(c.id('n'), 5, 2)
 }
 
-// Düzenlenen alanın üzerinde menü açıkken Enter: menü öğesi seçilir, alan onaylanmaz ve düzenleme sürer.
+// Menu open over the edited field: Enter selects a menu item; the field is not committed and editing continues.
 fn test_open_menu_enter_does_not_commit_field() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1332,7 +1333,7 @@ fn test_open_menu_enter_does_not_commit_field() {
 	assert c.num_id == c.id('n')
 }
 
-// Düzenlenen alanın üzerinde menü açıkken Esc: menü kapanır, alan metni ve düzenleme değişmez.
+// Menu open over the edited field: Esc closes the menu; the field text and the edit do not change.
 fn test_open_menu_esc_keeps_field_editing() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1348,8 +1349,8 @@ fn test_open_menu_esc_keeps_field_editing() {
 	assert c.num_buf.str() == '5.00'
 }
 
-// Menü bir karede açık çizilip sonraki karede hiç çizilmezse, ondan sonraki kare klavyeyi geri alır.
-// Kareler elle sürülür (wgt_frame ara kare ekler ve durumu temizlerdi).
+// If the menu is drawn open in one frame and not drawn in the next, the frame after that takes the keyboard back.
+// Frames are driven by hand (wgt_frame inserts intermediate frames and clears the state).
 fn test_menu_gone_releases_keyboard_next_frame() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1358,18 +1359,18 @@ fn test_menu_gone_releases_keyboard_next_frame() {
 	mut clicks := 0
 	mut cp := &clicks
 	with_menu := fn [mut tp, mut cp] (mut c Context) {
-		if c.button('arka', .secondary) {
+		if c.button('behind', .secondary) {
 			unsafe {
 				*cp = *cp + 1
 			}
 		}
-		tp.open = c.menu_button('m', 'Menü')
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
 			c.menu_end()
 		}
 	}
 	without_menu := fn [mut cp] (mut c Context) {
-		if c.button('arka', .secondary) {
+		if c.button('behind', .secondary) {
 			unsafe {
 				*cp = *cp + 1
 			}
@@ -1385,20 +1386,21 @@ fn test_menu_gone_releases_keyboard_next_frame() {
 	with_menu(mut c)
 	c.end()
 	assert t.open
-	c.focus = c.id('arka')
+	c.focus = c.id('behind')
 	c.focus_visible = true
-	// Menü çizilmeyen kare (F+1): kare tuşları bu karede menüye ait sayılır (bir kare gecikme), düğme ateşlenmez.
+	// First frame where the menu is not drawn (F+1): the frame's keys still count as the menu's (one frame of delay);
+	// the button does not fire.
 	c.begin(Input{}, 400, 300, 1.0)
 	without_menu(mut c)
 	c.end()
-	// F+2: menü yok, Enter düğmeye gider.
+	// F+2: no menu; Enter goes to the button.
 	c.begin(menu_key_at(.enter, 1200), 400, 300, 1.0)
 	without_menu(mut c)
 	c.end()
 	assert clicks == 1
 }
 
-// drag_clamp: sürükleme her karede [drag_min, drag_max] içinde kalır (gösterilen değer dahil); eşik ve sınır karesinde de.
+// drag_clamp: the drag stays within [drag_min, drag_max] in every frame (including the shown value); also on the threshold and limit frames.
 fn test_drag_clamp_holds_range_every_frame() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1419,14 +1421,14 @@ fn test_drag_clamp_holds_range_every_frame() {
 	nf_once(mut c, press_at(10, 10), body)
 	for k in 1 .. 6 {
 		nf_once(mut c, nf_held(10 + f32(k) * 10, 10), body)
-		assert t.value == 1, 'kare ${k}: ${t.value}'
+		assert t.value == 1, 'frame ${k}: ${t.value}'
 		assert in_fmt(t.value, 2) == '1.00'
 	}
 	nf_once(mut c, release_at(60, 10), body)
 	assert t.value == 1
 }
 
-// drag_clamp yazılı değeri kıstırmaz: aralık dışı yazı olduğu gibi döner (çağıran bildirir).
+// drag_clamp does not clamp a typed value: out-of-range text is returned as is (the caller reports it).
 fn test_typed_value_unclamped_with_drag_clamp() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1451,7 +1453,8 @@ fn test_typed_value_unclamped_with_drag_clamp() {
 	assert t.value == 5
 }
 
-// Reddedilen yazılı değer (reject): alan düzenleme modunda kalır, metin korunur, değer ve bildirim değişmez.
+// A rejected typed value (reject): the field stays in edit mode, the text is kept, the value does not change, and no
+// change is reported.
 fn test_number_field_reject_keeps_editing() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1479,22 +1482,22 @@ fn test_number_field_reject_keeps_editing() {
 	assert !t.last.committed
 	assert !t.last.changed
 	assert t.value == 0
-	assert c.num_id == id, 'reddedilen degerde duzenleme surmeli'
+	assert c.num_id == id, 'editing must continue on a rejected value'
 	assert c.num_buf.str() == '2'
-	// Hata metni çağıran tarafından verildiğinde kenar danger ve metin düzenlemede kalır.
+	// When the error text is given by the caller, the border is danger and the text stays in edit mode.
 	tp.err = 'Sprite.r must be in [0, 1]'
 	nf_once(mut c, Input{}, body)
 	assert c.num_id == id
 	assert nf_rects_with_border(c.list, u32(danger)) > 0
 	assert nf_glyphs_with(c.list, u32(text_primary)) > 0
-	// Esc düzenlemeyi bırakır, değer korunur, bildirim geri döner.
+	// Esc ends the edit, the value is kept, and the result reports escaped.
 	nf_once(mut c, in_key(.escape), body)
 	assert c.num_id == 0
 	assert t.last.escaped
 	assert t.value == 0
 }
 
-// Aralık dışı değerle odak kaybı: değer geri alınır, düzenleme biter, commit olmaz.
+// Focus loss with an out-of-range value: the value is reverted, the edit ends, and there is no commit.
 fn test_number_field_reject_blur_reverts() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
@@ -1523,14 +1526,14 @@ fn test_number_field_reject_blur_reverts() {
 	assert t.value == 0.5
 }
 
-// Açılır menü yerleşince öğe metni text_primary ve tam opaklıkta (açılış soluklaşması bitmiş).
+// Once the dropdown has settled, the item text is text_primary at full opacity (the opening fade is done).
 fn test_menu_item_text_primary() {
 	mut atl := wgt_atlas()
 	mut c := Context.new(&atl, 1024, 4096) or { panic(err) }
 	mut t := InTally{}
 	mut tp := &t
 	body := fn [mut tp] (mut c Context) {
-		tp.open = c.menu_button('m', 'Menü')
+		tp.open = c.menu_button('m', 'Menu')
 		if tp.open {
 			c.menu_item('Body')
 			c.menu_end()

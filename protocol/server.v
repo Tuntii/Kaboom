@@ -5,8 +5,8 @@ import ecs
 import cmd
 import memory
 
-// İstek arenasının boyutu: her istek bu bölgede ayrıştırılır ve yanıtlanır. Taban 4 MiB; büyük kapasitede
-// kapasite başına 256 bayt (100k varlıkta tüm varlıkları listeleyen sorgu yanıtı sığar, bkz. test).
+// The size of the request arena: each request is parsed and answered in this region. Base 4 MiB; at large capacity,
+// 256 bytes per unit of capacity (a query response that lists all entities fits at 100k entities, see the test).
 const request_arena_floor = u64(4 << 20)
 const request_arena_per_entity = u64(256)
 
@@ -15,11 +15,11 @@ fn request_arena_bytes(cfg sim.Config) u64 {
 	return if scaled > request_arena_floor { scaled } else { request_arena_floor }
 }
 
-// Yanıt kurulamadığında da hata yanıtında gerçek id yazılabilsin diye istek id'sinin arena dışı kopyası.
-// Metin id'si 64 bayta kırpılır (yalnız arena dolduğunda kullanılan yolda); NUL sonlu tutulur.
+// A copy outside the arena of the request id, so the real id can be written in the error response even when the response cannot be built.
+// The text id is truncated to 64 bytes (only on the path used when the arena is full); it is kept NUL-terminated.
 struct SavedId {
 mut:
-	kind int // 0: null, 1: sayı, 2: metin
+	kind int // 0: null, 1: number, 2: text
 	num  f64
 	text [65]u8
 	tlen int
@@ -49,9 +49,9 @@ fn (s SavedId) val() Val {
 	}
 }
 
-// JSON-RPC sunucusu: bir sim.Sim, onun bellek bölgesini ve istek arenasını sahiplenir. İstekler tek tek
-// işlenir; her istekten sonra kuyruk boşalmış olur. cJSON kancaları süreç geneldir: aynı anda yalnız bir
-// Server canlı olmalıdır (yeni bir Server kancaları kendi arenasına yönlendirir).
+// JSON-RPC server: it owns a sim.Sim, its memory region and the request arena. Requests are processed one at a time;
+// the queue is empty after each request. The cJSON hooks are process-wide: only one Server may be alive at a time
+// (a new Server redirects the hooks to its own arena).
 pub struct Server {
 mut:
 	cfg        sim.Config
@@ -59,54 +59,55 @@ mut:
 	req_region &u8
 	engine     sim.Sim
 	is_paused  bool
-	// İsteğin kaynağı (agent: stdin, editor: süreç içi); handle_from istek boyunca ayarlar.
+	// Source of the request (agent: stdin, editor: in-process); handle_from sets it for the duration of the request.
 	source cmd.Source
-	// Açık editör grubu derinliği (history_begin_group ile); >0 iken geri al/yinele reddedilir.
-	// Motor geçmişi yeniden kurulduğunda (sim.reset) sıfırlanır: iki kaynak tek sayaç olarak kalır.
+	// Open editor group depth (with history_begin_group); when > 0, undo/redo is rejected.
+	// It is reset when the engine history is rebuilt (sim.reset): the two sources stay a single counter.
 	editor_depth u32
-	// Ekran görüntüsü kancası: yalnız pencere varken (vcore run) kurulur.
+	// Screenshot hook: installed only while a window exists (vcore run).
 	capture ?fn (path string) !(int, int)
-	// Dünya değişiklik sayacı: başarıyla uygulanan her komutta, geri al/yinelede ve sim.reset'te artar.
+	// World change counter: incremented on every successfully applied command, on undo/redo and on sim.reset.
 	changes u64
-	// Başarılı scene.load sayacı: editör bunu izleyip yüklemeden sonra kadrajlar (ajan yüklemeleri dahil).
+	// Successful scene.load counter: the editor watches it and frames the view after loading (including agent loads).
 	loads u64
-	// Dünya kuruluş sayacı: her sim_reset'te (scene.load dahil) artar. Kimlik anahtarlı durumu olan istemci bunu izler.
+	// World build counter: incremented on every sim_reset (including scene.load). A client with state keyed by entity
+	// id watches this.
 	world_gen u64
-	// Son başarılı scene.load yolu (editör ajan yüklemesini benimser). Sabit tampon: yükleme yolu en fazla last_path_cap bayt.
+	// Path of the last successful scene.load (the editor adopts an agent load). Fixed buffer: the load path is at most last_path_cap bytes.
 	last_path     [last_path_cap]u8
 	last_path_len int
-	// script.load ile yüklenen betiklerin kaynak hash'i, handler adları, yolu ve kaynağı (ada göre).
+	// Source hash, handler names, path and source of the scripts loaded through script.load (by name).
 	script_meta map[string]&ScriptMeta
-	// Son betik dosyası yoklamasının zamanı (poll_scripts, ns).
+	// Time of the last script file poll (poll_scripts, ns).
 	watch_last i64
-	// Bileşen düzeni göç sayacı: her script.reload/script.load göçünde artar (world_gen artmaz; varlık kimlikleri korunur).
-	// Düzen-anahtarlı istemci durumu (alan indeksleri) bunu izler.
+	// Component layout migration counter: incremented on every script.reload/script.load migration (world_gen does not change; entity ids are kept).
+	// A layout-keyed client state (field indexes) watches this.
 	layout_gen u64
-	// Yol kökü (set_root): boş değilse scene.load, scene.save, script.load {path}, record.stop, replay.run ve capture.screenshot bu dizinin içinde kalmalıdır.
+	// Path root (set_root): if it is not empty, scene.load, scene.save, script.load {path}, record.stop, replay.run and capture.screenshot must stay inside this directory.
 	root string
 }
 
-// Yol tamponu (MAX_PATH'in üzerinde): daha uzun scene.load yolu reddedilir, böylece son yol hiç kırpılmaz.
+// Path buffer (above MAX_PATH): a longer scene.load path is rejected, so the last path is never truncated.
 const last_path_cap = 1024
 
-// Bölgeyi cfg.bytes_needed kadar rezerve eder, istek arenasını ayırır ve Sim'i kurar.
+// Reserves the region for cfg.bytes_needed, allocates the request arena and builds the Sim.
 pub fn Server.new(cfg sim.Config) !Server {
 	mut reg := ecs.core_registry()!
-	// Sim kaydı klonlar; yerel kopya her yolda bırakılır, tek sahip engine.reg olur.
+	// Sim clones the registry; the local copy is released on every path, so engine.reg is the only owner.
 	defer {
 		reg.free()
 	}
 	need := cfg.bytes_needed(&reg)
-	region := memory.reserve(need) or { return error('protocol: bölge ayrilamadi (${need} bayt)') }
+	region := memory.reserve(need) or { return error('protocol: region could not be allocated (${need} bytes)') }
 	req_region := memory.reserve(request_arena_bytes(cfg)) or {
 		_ = memory.release(region)
-		return error('protocol: istek arenasi ayrilamadi')
+		return error('protocol: request arena could not be allocated')
 	}
 	mut a := memory.LinearArena.new(region, need)
 	engine := sim.Sim.new(mut a, &reg, cfg) or {
 		_ = memory.release(region)
 		_ = memory.release(req_region)
-		return error('protocol: Sim kurulamadi')
+		return error('protocol: Sim could not be built')
 	}
 	arena_set(req_region, request_arena_bytes(cfg))
 	return Server{
@@ -118,7 +119,7 @@ pub fn Server.new(cfg sim.Config) !Server {
 	}
 }
 
-// Bölgeleri serbest birakir. Sonrasindaki istekler yapilandirilmis hata döner.
+// Frees the regions. Subsequent requests return a structured error.
 pub fn (mut s Server) close() {
 	if s.region != unsafe { nil } {
 		s.engine.free()
@@ -132,7 +133,7 @@ pub fn (mut s Server) close() {
 	}
 }
 
-// Simülasyonu steps adım ilerletir; duraklatılmışken no-op. sim.step bu yoldan geçmez, duraklatılmışken de çalışır.
+// Advances the simulation by the given number of steps; a no-op while paused. sim.step does not go through this path and runs even while paused.
 pub fn (mut s Server) advance(steps u32) {
 	if s.is_paused {
 		return
@@ -140,7 +141,7 @@ pub fn (mut s Server) advance(steps u32) {
 	for _ in 0 .. steps {
 		s.engine.step()
 	}
-	// R6: her ilerleyen adım dünya değişikliğidir (duraklatılmışken artmaz).
+	// R6: every step that advances is a world change (it does not increment while paused).
 	s.changes += u64(steps)
 }
 
@@ -148,7 +149,8 @@ pub fn (s &Server) world() &ecs.World {
 	return &s.engine.world
 }
 
-// Kayıt tek sahiplidir: motorun kendi kopyası (script bileşenleri dahil). Sim.reset sonrası işaretçi değişir.
+// The registry has a single owner: the engine's own copy (script components included). The pointer changes after
+// Sim.reset.
 fn (s &Server) reg() &ecs.Registry {
 	return s.engine.registry()
 }
@@ -161,56 +163,56 @@ pub fn (s &Server) paused() bool {
 	return s.is_paused
 }
 
-// Simülasyon tick'i (sim.step ve akış ilerlemesiyle artar).
+// Simulation tick (incremented by sim.step and by advance).
 pub fn (s &Server) tick() u64 {
 	return s.engine.tick()
 }
 
-// Kaydedilmemiş değişiklik tespiti için: değişmediyse dünya aynıdır.
+// For detecting unsaved changes: if unchanged, the world is the same.
 pub fn (s &Server) change_count() u64 {
 	return s.changes
 }
 
-// Başarılı scene.load sayısı (editör yüklemeyi kare başında algılar).
+// Number of successful scene.load calls (the editor detects a load at the start of a frame).
 pub fn (s &Server) load_count() u64 {
 	return s.loads
 }
 
-// Dünya kuruluş sayısı: değiştiyse önceki dünyadaki kimlikler (ve geçmiş grupları) geçersizdir.
+// Number of world builds: if it changed, the IDs from the previous world (and history groups) are invalid.
 pub fn (s &Server) world_generation() u64 {
 	return s.world_gen
 }
 
-// Bileşen düzeni göçü sayısı: değiştiyse (comp, alan) indeksli istemci durumu geçersizdir; varlık kimlikleri geçerli kalır.
+// Number of component layout migrations: if it changed, the (comp, field)-indexed client state is invalid; entity ids stay valid.
 pub fn (s &Server) layout_generation() int {
 	return int(s.layout_gen)
 }
 
-// Son başarılı scene.load yolu; hiç yüklenmediyse boş. Dönen metin sunucu belleğine bakar: hemen kopyalanmalı.
+// Path of the last successful scene.load; empty if nothing has been loaded. The returned text points into server memory: copy it immediately.
 pub fn (s &Server) last_load_path() string {
 	return unsafe { tos(&s.last_path[0], s.last_path_len) }
 }
 
-// Geri al ve yineleme yığınlarının grup sayıları (buton etkinliği için).
+// Group counts of the undo and redo stacks (for button enablement).
 pub fn (s &Server) history_lens() (int, int) {
 	return s.engine.history.undo_len(), s.engine.history.redo_len()
 }
 
-// Ekran görüntüsü kancasını kurar; run komutu pencere kurulduktan sonra çağırır.
+// Installs the screenshot hook; the run command calls it after the window is built.
 pub fn (mut s Server) set_capture(f fn (path string) !(int, int)) {
 	s.capture = f
 }
 
-// Tek satır istek alir; yanıt satırını ya da none döner (bildirim ve bos satır).
-// Hiçbir girdi panik yaratmaz: ayrıştırma ve yürütme hatalari yapilandirilmis yanıta dönüşür.
-// Sözleşme: döndürülen yanıt istek arenasında yaşar. Her çağrı arenayı baştan sıfırlar, yani
-// yanıt bir sonraki handle çağrısına kadar geçerlidir; kalıcı tutulacaksa çağıran kopyalamalıdır.
-// Arena dolarsa yanıt, arenaya ihtiyaç duymayan sabit bir -32600 satırıdır.
+// Takes one request line; returns the response line or none (for a notification and an empty line).
+// No input causes a panic: parse and execution errors become a structured response.
+// Contract: the returned response lives in the request arena. Each call resets the arena from the start, so the response is valid
+// until the next handle call; the caller must copy it if it is to be kept.
+// If the arena fills up, the response is a fixed -32600 line that needs no arena.
 pub fn (mut s Server) handle(line string) ?string {
 	return s.handle_from(line, .agent)
 }
 
-// handle ile aynı, ama istek ürettiği komutları verilen kaynakla etiketler (editör süreç içinden .editor gönderir).
+// Same as handle, but labels the commands the request produces with the given source (the editor sends .editor from in-process).
 pub fn (mut s Server) handle_from(line string, source cmd.Source) ?string {
 	prev := s.source
 	s.source = source
@@ -221,20 +223,20 @@ pub fn (mut s Server) handle_from(line string, source cmd.Source) ?string {
 	if text == '' {
 		return none
 	}
-	// Kapalı sunucunun arenası yok (kancalar boş bölgeye bağlı): ayrıştırılamaz, sabit hata döner.
-	// Bildirimler de bu satırı alır; kapalı sunucuda id okunamadığı için bilinçli bir sapmadır.
+	// A closed server has no arena (the hooks are bound to the empty region): it cannot parse, so a fixed error is returned.
+	// Notifications receive this line too; since the id cannot be read on a closed server, this is a deliberate deviation.
 	if s.region == unsafe { nil } {
 		return closed_line
 	}
-	// Her istek bir geçmiş grubudur. Açık editör grubu varken ajan isteği (editör dışı kaynak) kendi grubunu
-	// kurar (D1): editör grubunun geri alınmasına girmez; editör istekleri editör grubunun içinde kalır.
+	// Every request is a history group. When an open editor group exists, an agent request (a non-editor source) builds its own group (D1):
+	// it is not part of the editor group's undo; editor requests stay inside the editor group.
 	s.engine.history.begin_request(source != .editor && s.editor_depth > 0)
 	defer {
 		s.engine.history.end_request()
 	}
 	arena_reset()
-	// Ayrıştırıcı özyinelemelidir ve NUL ile kesilen metinleri (strlen görünümü) kabul etmez:
-	// derinlik ve NUL denetimi decode'a girmeden yapılır.
+	// The parser is recursive and does not accept texts cut by NUL (the strlen view):
+	// depth and NUL checks are done before decode is entered.
 	too_deep, has_nul := scan_json(text)
 	if too_deep {
 		return error_line(null_val(), SavedId{}, rpc_error(code_parse, 'parse error', hint_data('JSON nesting deeper than 64')))
@@ -252,16 +254,16 @@ pub fn (mut s Server) handle_from(line string, source cmd.Source) ?string {
 		return error_line(null_val(), SavedId{},
 			invalid_request('request must be a single JSON object; batches are not supported'))
 	}
-	// id alani yoksa istek bildirimdir: yürütülür ama yanıt yazilmaz.
+	// If there is no id field, the request is a notification: it is executed but no response is written.
 	id_v := req.get('id')
 	has_id := id_v != none
 	id := id_v or { null_val() }
 	if has_id && !is_valid_id(id) {
 		return error_line(null_val(), SavedId{}, invalid_request('id must be a number, a string or null'))
 	}
-	// Kimlik arena dolmadan önce kopyalanır: yanıt kurulamazsa gerçek id hata yanıtında kullanılır.
+	// The id is copied before the arena fills: if the response cannot be built, the real id is used in the error response.
 	saved := save_id(id)
-	// Surum uyesi yoksa ya da "2.0" degilse istek yurutulmez; bildirimse yanit da yazilmaz.
+	// If the version member is absent or is not "2.0", the request is not executed; if it is a notification, no response is written either.
 	if !is_jsonrpc_20(req) {
 		if !has_id {
 			return none
@@ -280,7 +282,7 @@ pub fn (mut s Server) handle_from(line string, source cmd.Source) ?string {
 	return success_line(id, saved, result)
 }
 
-// Yöntemi ve parametreleri doğrular, ilgili işleyiciye yönlendirir.
+// Validates the method and params and routes them to the matching handler.
 fn (mut s Server) invoke(m Val) !Val {
 	if s.region == unsafe { nil } {
 		return internal_error('server is closed; create a new server')
@@ -289,7 +291,7 @@ fn (mut s Server) invoke(m Val) !Val {
 	if !method_v.is_string() {
 		return invalid_request('method must be a string')
 	}
-	// Params yoksa p nil'dir: işleyiciler nil'i boş nesne gibi okur.
+	// If there are no params, p is nil: handlers read nil as an empty object.
 	mut p := Val{}
 	if pv := m.get('params') {
 		if !pv.is_object() {
@@ -303,6 +305,7 @@ fn (mut s Server) invoke(m Val) !Val {
 fn (mut s Server) dispatch(method string, p Val) !Val {
 	match method {
 		'entity.spawn' { return s.entity_spawn(p) }
+		'entity.clone' { return s.entity_clone(p) }
 		'entity.despawn' { return s.entity_despawn(p) }
 		'component.add' { return s.component_add(p) }
 		'component.remove' { return s.component_remove(p) }
@@ -338,7 +341,7 @@ fn (mut s Server) dispatch(method string, p Val) !Val {
 	return rpc_error(code_method_not_found, 'method not found', hint_data('unknown method "${method}"; see schema.commands'))
 }
 
-// string.trim_space ile aynı küme (boşluk, \t, \n, \v, \f, \r), ama kopyasız: görünüm girdinin kendisidir.
+// The same set as string.trim_space (space, \t, \n, \v, \f, \r), but without copying: the view is the input itself.
 fn trim_view(s string) string {
 	mut a := 0
 	mut b := s.len
@@ -355,8 +358,8 @@ fn is_trim_space(c u8) bool {
 	return c == ` ` || c == `\n` || c == `\t` || c == `\v` || c == `\f` || c == `\r`
 }
 
-// Tek kaçışlı tarama: [ ve { derinliği (tırnak içi hariç) 64'ü aşarsa too_deep; ham NUL baytı ya da
-// tırnak içinde \u0000 kaçışı varsa has_nul. "\\u0000" (kaçışlı ters eğik çizgi) NUL değildir.
+// Single-pass, escape-aware scan: if the depth of [ and { (outside quotes) exceeds 64, too_deep; if there is a raw NUL byte or a
+// \u0000 escape inside quotes, has_nul. "\\u0000" (an escaped backslash) is not a NUL.
 fn scan_json(text string) (bool, bool) {
 	mut depth := 0
 	mut in_str := false
@@ -403,13 +406,13 @@ fn is_valid_id(id Val) bool {
 	return id.is_number() || id.is_string() || id.is_null()
 }
 
-// Arena dolmuşken kurulamayan yanıt için sabit satır (arenaya dokunmaz).
-// Kapalı sunucu yanıtı (id null): arenaya dokunmaz.
+// Fixed line for a response that cannot be built when the arena is full (does not touch the arena).
+// Closed-server response (id null): does not touch the arena.
 const closed_line = '{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error","data":{"hint":"server is closed; create a new server"}}}'
 
 const too_large_line ='{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request","data":{"hint":"request or response too large"}}}'
 
-// Yanıt kodlanır; arena dolduysa yanıt yeniden kurulur: arena sıfırlanır, gerçek id ile -32600 hatası yazılır.
+// The response is encoded; if the arena filled up, the response is rebuilt: the arena is reset and a -32600 error with the real id is written.
 fn finish_line(m Val, saved SavedId) string {
 	line := print(m)
 	if !exhausted() {
@@ -418,7 +421,7 @@ fn finish_line(m Val, saved SavedId) string {
 	return too_large_response(saved)
 }
 
-// Yalnız kısa bir hata nesnesi kurar; yeni arenada sığar. Bu da sığmazsa id'siz sabit satır döner.
+// Builds only a short error object, which fits in the new arena. If that does not fit either, a fixed line without an id is returned.
 fn too_large_response(saved SavedId) string {
 	arena_reset()
 	e := obj()
@@ -439,14 +442,14 @@ fn too_large_response(saved SavedId) string {
 fn success_line(id Val, saved SavedId, result Val) string {
 	mut m := obj()
 	m.set('jsonrpc', str_val('2.0'))
-	// id istek ağacına aittir; yanıta kopyası konur ki kardeş bağlantıları bozulmasın.
+	// The id belongs to the request tree; a copy is placed in the response so that its sibling links are not broken.
 	m.set('id', dup(id))
 	m.set('result', result)
 	return finish_line(m, saved)
 }
 
-// Hata yanıtı; IError RpcError degilse sunucu içi hata olarak raporlanır.
-// Alanlar smartcast ile okunur.
+// Error response; if IError is not RpcError, it is reported as an internal server error.
+// The fields are read with smartcast.
 fn error_line(id Val, saved SavedId, err IError) string {
 	mut code := code_internal
 	mut message := 'internal error'

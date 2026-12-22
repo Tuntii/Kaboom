@@ -2,7 +2,7 @@ module memory
 
 import math.bits
 
-// Sabit boyutlu slot havuzu. Bitmap'te 1 = bos. Son kelimede slot_count'u asan bitler 0.
+// Fixed-size slot pool. In the bitmap 1 = free. In the last word, bits beyond slot_count are 0.
 pub struct PoolAllocator {
 mut:
 	slots      &u8
@@ -11,14 +11,15 @@ mut:
 	free_bits  &u64
 	word_count u32
 	live       u32
-	// Bundan dusuk kelimeler tamamen dolu; acquire oradan baslar.
+	// Words below this are completely full; acquire starts from there.
 	first_free u32
 }
 
-// Slot blogu ve bitmap parent'tan 64 hizali alinir. Tasmada ya da gecersiz boyutta none; parent geri sarilir.
+// The slot block and bitmap are taken 64-aligned from parent. On overflow or an invalid size returns none; parent is
+// rolled back.
 pub fn PoolAllocator.new(mut parent LinearArena, slot_size u64, slot_count u32) ?PoolAllocator {
 	max := u64(-1)
-	// align_forward(slot_size, 16) sarmasin diye ust sinir; slot_size 0 ise gecersiz.
+	// An upper bound so align_forward(slot_size, 16) does not wrap; slot_size 0 is invalid.
 	if slot_count == 0 || slot_size == 0 || slot_size > max - 15 {
 		return none
 	}
@@ -26,7 +27,7 @@ pub fn PoolAllocator.new(mut parent LinearArena, slot_size u64, slot_count u32) 
 	if stride > max / u64(slot_count) {
 		return none
 	}
-	// u64'te hesaplanir: u32 toplami slot_count > 0xFFFFFFC0 icin sarardi.
+	// Computed in u64: a u32 sum would wrap for slot_count > 0xFFFFFFC0.
 	word_count := u32((u64(slot_count) + 63) / 64)
 	m := parent.mark()
 	slots := parent.alloc_aligned(stride * u64(slot_count), 64) or {
@@ -43,7 +44,7 @@ pub fn PoolAllocator.new(mut parent LinearArena, slot_size u64, slot_count u32) 
 			free_bits[w] = max
 		}
 	}
-	// Son kelimede slot_count'u asan bitler hic verilmesin diye 0'la.
+	// Zero the bits beyond slot_count in the last word so they are never handed out.
 	rem := slot_count % 64
 	if rem != 0 {
 		unsafe {
@@ -59,7 +60,7 @@ pub fn PoolAllocator.new(mut parent LinearArena, slot_size u64, slot_count u32) 
 	}
 }
 
-// En dusuk bos slotu verir. Dolu ise none.
+// Returns the lowest free slot. If full, none.
 pub fn (mut p PoolAllocator) acquire() ?u32 {
 	for w in int(p.first_free) .. int(p.word_count) {
 		word := unsafe { p.free_bits[w] }
@@ -78,7 +79,7 @@ pub fn (mut p PoolAllocator) acquire() ?u32 {
 	return none
 }
 
-// Slotu geri verir. Aralik disi ya da zaten bos ise false.
+// Gives the slot back. Returns false if it is out of range or already free.
 pub fn (mut p PoolAllocator) release(idx u32) bool {
 	if idx >= p.slot_count {
 		return false

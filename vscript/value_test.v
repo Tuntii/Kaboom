@@ -23,7 +23,7 @@ fn test_nan_canonicalized() {
 	zero := 0.0
 	inf := math.inf(1)
 	neg_nan := math.f64_from_bits(u64(0xFFF8000000000000))
-	// payload'ı etiket gibi görünen NaN'lar da kanonikleşmeli
+	// NaNs whose payload looks like a tag must be canonicalized too
 	fake_nil := math.f64_from_bits(u64(0xFFF9000000000000))
 	fake_ent := math.f64_from_bits(u64(0xFFFC000000000123))
 	for x in [zero / zero, neg_nan, inf - inf, fake_nil, fake_ent] {

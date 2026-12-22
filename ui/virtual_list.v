@@ -2,24 +2,24 @@ module ui
 
 import math
 
-// Sanal liste: yalnız görünen satırlar (üst ve alt vl_buffer satır tamponuyla) düğüm üretir; öncesi ve
-// sonrası sabit yükseklikli iki boşluk düğümü toplam içerik yüksekliğini korur (total * row_h).
-// Çağıran her satırı fixed(row_h) yükseklikte açmalı ve dolgusuz kutu kullanmalıdır.
-// Kaydırma ofseti kutunun etiketinin kalıcı durumundadır; scroll_to ile dışarıdan verilebilir
-// (kare dışında ya da begin öncesi çağrılmalı; ofset begin'de içerik sınırına kıskaçlanır).
+// Virtual list: only the visible rows (plus vl_buffer extra rows above and below) produce nodes; two fixed-height
+// spacer nodes, before and after them, preserve the total content height (total * row_h).
+// The caller must open each row at fixed(row_h) height and use a box without padding.
+// The scroll offset is part of the box label's persistent state; it can be set from outside with scroll_to
+// (call it outside the frame or before begin; begin clamps the offset to the content limit).
 
 const vl_buffer = 2
 
 pub struct VirtualList {
 pub:
-	first int // ilk çizilecek satır dizini
-	count int // çizilecek satır sayısı (first .. first+count)
+	first int // index of the first row to draw
+	count int // number of rows to draw (first .. first+count)
 }
 
-// Kaydırma kutusunu açar (kutu scroll_y olarak açılır), görünür aralığı hesaplar ve öncesi boşluğu ekler.
-// Görünüm yüksekliği sabit boyutlu kutuda b.height'tan, değilse önceki karenin kutusundan alınır.
+// Opens the scroll box (the box is opened as scroll_y), computes the visible range and adds the space before it.
+// The view height comes from b.height in a fixed-size box, otherwise from the previous frame's box.
 pub fn (mut c Context) virtual_list_begin(label string, total int, row_h f32, b Box) VirtualList {
-	assert row_h > 0, 'ui: sanal liste satır yüksekliği pozitif olmalı'
+	assert row_h > 0, 'ui: virtual list row height must be positive'
 	id := c.id(label)
 	view := if b.height.kind == .fixed { b.height.value } else { (c.prev_rect(id) or { Rect{ h: c.vh } }).h }
 	c.open(label, Box{
@@ -71,7 +71,7 @@ pub fn (mut c Context) virtual_list_begin(label string, total int, row_h f32, b 
 	}
 }
 
-// Alt boşluğu ekler ve kaydırma kutusunu kapatır.
+// Adds the bottom spacer and closes the scroll box.
 pub fn (mut c Context) virtual_list_end() {
 	c.leaf(.plain, Box{
 		width:  grow()
@@ -80,7 +80,7 @@ pub fn (mut c Context) virtual_list_end() {
 	c.close()
 }
 
-// Kaydırma ofseti (piksel). Etiket begin'deki gibi çözülür; liste yoksa 0.
+// Scroll offset (pixels). The label is resolved as in begin; 0 if there is no list.
 pub fn (c &Context) scroll_offset(label string) f32 {
 	id := c.id(label)
 	h := c.probe(id)
@@ -90,7 +90,7 @@ pub fn (c &Context) scroll_offset(label string) f32 {
 	return c.states[h].scroll
 }
 
-// Kaydırma ofsetini verir; sonraki karede begin içerik sınırına kıskaçlar.
+// Sets the scroll offset; begin clamps it to the content limit in the next frame.
 pub fn (mut c Context) scroll_to(label string, offset f32) {
 	id := c.id(label)
 	h := c.touch(id)
@@ -109,9 +109,9 @@ fn clamp_int(v int, lo int, hi int) int {
 	return v
 }
 
-// Satırı görünür kılar: yukarıdaysa üst hizalı, aşağıdaysa alt hizalı, zaten görünürse ofset değişmez.
-// Kare içinde, virtual_list_begin'den önce çağrılır (görünüm yüksekliği önceki karenin kutusundan alınır;
-// ilk karede kutu yoksa etkisizdir). Alt sınır begin'de içerik boyutuna kıskaçlanır.
+// Makes a row visible: aligns it to the top if it is above, to the bottom if it is below; the offset does not change if it is already visible.
+// Called inside the frame, before virtual_list_begin (the view height comes from the previous frame's box;
+// in the first frame, when there is no box, it has no effect). The bottom limit is clamped to the content size in begin.
 pub fn (mut c Context) reveal_row(label string, idx int, row_h f32) {
 	id := c.id(label)
 	h := c.touch(id)

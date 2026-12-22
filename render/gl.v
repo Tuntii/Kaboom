@@ -7,7 +7,7 @@ import platform
 #include <GL/gl.h>
 #include "@VMODROOT/render/gl_procs.h"
 
-// GL 1.1 fonksiyonları opengl32'den doğrudan bağlanır.
+// GL 1.1 functions are bound directly from opengl32.
 fn C.glViewport(x int, y int, width int, height int)
 fn C.glClear(mask u32)
 fn C.glClearColor(r f32, g f32, b f32, a f32)
@@ -69,7 +69,7 @@ pub const gl_color_attachment0 = u32(0x8CE0)
 pub const gl_framebuffer_complete = u32(0x8CD5)
 pub const gl_rgba8 = u32(0x8058)
 
-// Yuva indeksleri; load_gl her birini kendi adıyla doldurur.
+// Slot indices; load_gl fills each one using its own name.
 const slot_create_shader = 0
 const slot_shader_source = 1
 const slot_compile_shader = 2
@@ -111,7 +111,7 @@ const slot_bind_renderbuffer = 37
 const slot_renderbuffer_storage = 38
 const slot_delete_renderbuffers = 39
 
-// Fonksiyon işaretçi tipleri. Parametreler GL'nin C imzasıyla birebir: GLsizei ve GLint = int, GLuint ve GLenum = u32.
+// Function pointer types. The parameters match GL's C signatures exactly: GLsizei and GLint = int, GLuint and GLenum = u32.
 type FnCreateShader = fn (u32) u32
 type FnShaderSource = fn (u32, int, voidptr, voidptr)
 type FnCompileShader = fn (u32)
@@ -153,7 +153,7 @@ type FnBindRenderbuffer = fn (u32, u32)
 type FnRenderbufferStorage = fn (u32, u32, int, int)
 type FnDeleteRenderbuffers = fn (int, voidptr)
 
-// Yuva sırası slot_* sabitleriyle aynıdır: gl_fn_names[slot_x] == 'glX'.
+// The slot order is the same as the slot_* constants: gl_fn_names[slot_x] == 'glX'.
 const gl_fn_names = ['glCreateShader', 'glShaderSource', 'glCompileShader', 'glGetShaderiv',
 	'glGetShaderInfoLog', 'glDeleteShader', 'glCreateProgram', 'glAttachShader', 'glLinkProgram',
 	'glGetProgramiv', 'glGetProgramInfoLog', 'glUseProgram', 'glDeleteProgram',
@@ -165,8 +165,8 @@ const gl_fn_names = ['glCreateShader', 'glShaderSource', 'glCompileShader', 'glG
 	'glCheckFramebufferStatus', 'glDeleteFramebuffers', 'glGenRenderbuffers', 'glBindRenderbuffer',
 	'glRenderbufferStorage', 'glDeleteRenderbuffers']
 
-// names[i] işaretçisini yuva i'ye yükler. Eksik olanların TAMAMINI tek hatada virgüllü listeler;
-// hata durumunda tüm yuvalar ve hazır bayrağı sıfırlanır (kısmi durum kalmaz).
+// Loads the pointer for names[i] into slot i. All missing names are listed, comma-separated, in a single error;
+// on error all slots and the ready flag are reset (no partial state is left).
 fn load_names(names []string) ! {
 	C.vcore_gl_clear()
 	mut missing := []string{}
@@ -180,24 +180,24 @@ fn load_names(names []string) ! {
 	}
 	if missing.len > 0 {
 		C.vcore_gl_clear()
-		return error('GL fonksiyonu yok: ${missing.join(', ')}')
+		return error('GL function missing: ${missing.join(', ')}')
 	}
 }
 
-// Tüm GL 2.0+ fonksiyonlarını yükler. Bir context current iken çağrılmalı.
-// Başarıda gl_ready() true olur; hatada false kalır.
+// Loads all GL 2.0+ functions. Must be called while a context is current.
+// Sets gl_ready() to true on success; it stays false on error.
 pub fn load_gl() ! {
 	load_names(gl_fn_names)!
 	C.vcore_gl_set_ready(1)
 }
 
-// Her fonksiyon yüklendiyse true. Çağıran kurulumda bir kez denetler.
+// True if every function was loaded. The caller checks this once during setup.
 pub fn gl_ready() bool {
 	return C.vcore_gl_ready() == 1
 }
 
-// GL 2.0+ sarmalayıcıları: ince, imzaları C ile aynı.
-// Önkoşul: gl_ready() true olmalı. Çağıran bunu kurulumda bir kez denetler; sarmalayıcılarda denetim yok (tick yolu).
+// GL 2.0+ wrappers: thin, with signatures identical to C.
+// Precondition: gl_ready() must be true. The caller checks it once during setup; the wrappers do not check it (tick path).
 
 pub fn create_shader(kind u32) u32 {
 	f := unsafe { FnCreateShader(C.vcore_gl_get(slot_create_shader)) }
@@ -274,7 +274,7 @@ pub fn uniform4f(location int, x f32, y f32, z f32, w f32) {
 	f(location, x, y, z, w)
 }
 
-// Tek kimlik üreten sarmalayıcı: glGenVertexArrays(1, ...).
+// Wrapper that generates a single id: glGenVertexArrays(1, ...).
 pub fn gen_vertex_array() u32 {
 	mut id := u32(0)
 	f := unsafe { FnGenVertexArrays(C.vcore_gl_get(slot_gen_vertex_arrays)) }
@@ -287,14 +287,14 @@ pub fn bind_vertex_array(array u32) {
 	f(array)
 }
 
-// Tek kimlik silen sarmalayıcı: glDeleteVertexArrays(1, ...).
+// Wrapper that deletes a single id: glDeleteVertexArrays(1, ...).
 pub fn delete_vertex_array(array u32) {
 	mut id := array
 	f := unsafe { FnDeleteVertexArrays(C.vcore_gl_get(slot_delete_vertex_arrays)) }
 	f(1, voidptr(&id))
 }
 
-// Tek kimlik üreten sarmalayıcı: glGenBuffers(1, ...).
+// Wrapper that generates a single id: glGenBuffers(1, ...).
 pub fn gen_buffer() u32 {
 	mut id := u32(0)
 	f := unsafe { FnGenBuffers(C.vcore_gl_get(slot_gen_buffers)) }
@@ -317,7 +317,7 @@ pub fn buffer_sub_data(target u32, offset isize, size isize, data voidptr) {
 	f(target, offset, size, data)
 }
 
-// Tek kimlik silen sarmalayıcı: glDeleteBuffers(1, ...).
+// Wrapper that deletes a single id: glDeleteBuffers(1, ...).
 pub fn delete_buffer(buffer u32) {
 	mut id := buffer
 	f := unsafe { FnDeleteBuffers(C.vcore_gl_get(slot_delete_buffers)) }
@@ -359,13 +359,13 @@ pub fn uniform2f(location int, x f32, y f32) {
 	f(location, x, y)
 }
 
-// Tamsayı girdi (GLSL uint/int): float'a dönüşmeden bellek bitleri olduğu gibi okunur.
+// Integer input (GLSL uint/int): the memory bits are read as they are, without converting to float.
 pub fn vertex_attrib_i_pointer(index u32, size int, typ u32, stride int, pointer voidptr) {
 	f := unsafe { FnVertexAttribIPointer(C.vcore_gl_get(slot_vertex_attrib_i_pointer)) }
 	f(index, size, typ, stride, pointer)
 }
 
-// GL 3.0 çerçeve tamponu (FBO) sarmalayıcıları: tek kimlik üreten/silen yardımcılar dahil.
+// GL 3.0 frame buffer (FBO) wrappers, including the helpers that generate and delete a single id.
 
 pub fn gen_framebuffer() u32 {
 	mut id := u32(0)
@@ -418,7 +418,7 @@ pub fn delete_renderbuffer(renderbuffer u32) {
 	f(1, voidptr(&id))
 }
 
-// GL 1.1 sarmalayıcıları: doğrudan opengl32 çağrıları.
+// GL 1.1 wrappers: direct opengl32 calls.
 
 pub fn viewport(x int, y int, width int, height int) {
 	C.glViewport(x, y, width, height)
@@ -448,7 +448,7 @@ pub fn get_error() u32 {
 	return C.glGetError()
 }
 
-// Tek doku kimliği üreten sarmalayıcı: glGenTextures(1, ...).
+// Wrapper that generates a single texture id: glGenTextures(1, ...).
 pub fn gen_texture() u32 {
 	mut id := u32(0)
 	C.glGenTextures(1, voidptr(&id))
@@ -459,7 +459,7 @@ pub fn bind_texture(target u32, texture u32) {
 	C.glBindTexture(target, texture)
 }
 
-// Tek doku kimlik silen sarmalayıcı: glDeleteTextures(1, ...).
+// Wrapper that deletes a single texture id: glDeleteTextures(1, ...).
 pub fn delete_texture(texture u32) {
 	mut id := texture
 	C.glDeleteTextures(1, voidptr(&id))

@@ -9,11 +9,12 @@ import kernels
 import bench.m5scene
 import bench.benchkit
 
-// M5 fizik benchmark'i: 100 bin daire bir kutuda, scalar ve AVX2 çekirdekleriyle tick süresi ve aşama süreleri.
-// Veri splitmix64 ile tohumdan üretilir. Bayraklar: --simd scalar|avx2|both, --ticks N, --warmup N, --label L. Gösterim sahnesi: bench/m5_scene.v.
+// M5 physics benchmark: 100k discs in one box; tick time and stage times with the scalar and AVX2 kernels.
+// Data is generated from a seed with splitmix64. Flags: --simd scalar|avx2|both, --ticks N, --warmup N, --label L.
+// Demo scene: bench/m5_scene.v.
 const suite_name = 'm5_physics'
 const seed = m5scene.seed
-// Bir modda koşu: taze Sim, sahne, ısınma, ölçüm. Dönüş: aşama örnekleri ve son durum hash'i.
+// One run in one mode: fresh Sim, scene, warmup, measurement. Returns: stage samples and the final state hash.
 struct Run {
 	mode      string
 	total     benchkit.Stats
@@ -29,12 +30,12 @@ const stage_names = ['gather', 'velocity', 'grid', 'contacts', 'solve', 'positio
 fn run_mode(reg &ecs.Registry, sc m5scene.Scene, mode kernels.Simd, ticks int, warmup int) Run {
 	cfg := m5scene.config(sc, mode)
 	need := cfg.bytes_needed(reg)
-	region := memory.reserve(need) or { panic('bolge ayrilamadi') }
+	region := memory.reserve(need) or { panic('could not reserve region') }
 	defer {
 		memory.release(region)
 	}
 	mut arena := memory.LinearArena.new(region, need)
-	mut s := sim.Sim.new(mut arena, reg, cfg) or { panic('sim kurulamadi') }
+	mut s := sim.Sim.new(mut arena, reg, cfg) or { panic('could not build sim') }
 	m5scene.build_scene(mut s, reg, sc)
 	mem := arena.used()
 	for _ in 0 .. warmup {
@@ -61,14 +62,14 @@ fn run_mode(reg &ecs.Registry, sc m5scene.Scene, mode kernels.Simd, ticks int, w
 	}
 	mut stages := []benchkit.Stats{}
 	for i in 0 .. stage_names.len {
-		stages << benchkit.summarize(st[i]) or { panic('ornek yok') }
+		stages << benchkit.summarize(st[i]) or { panic('no samples') }
 	}
-	cs := benchkit.summarize(contacts) or { panic('ornek yok') }
+	cs := benchkit.summarize(contacts) or { panic('no samples') }
 	out := Run{
 		mode:      if mode == .avx2 { 'avx2' } else { 'scalar' }
-		total:     benchkit.summarize(total) or { panic('ornek yok') }
+		total:     benchkit.summarize(total) or { panic('no samples') }
 		stages:    stages
-		contacts:  cs.median_ns // summarize sıralar; değerler temas sayısı
+		contacts:  cs.median_ns // summarize sorts; the values are contact counts
 		dropped:   s.physics_stats().dropped_contacts
 		hash:      s.state_hash()
 		mem_bytes: mem
@@ -79,14 +80,14 @@ fn run_mode(reg &ecs.Registry, sc m5scene.Scene, mode kernels.Simd, ticks int, w
 
 fn print_run(r Run, sc m5scene.Scene) {
 	println('')
-	println('mod: ${r.mode}, ${sc.discs} daire, bellek ${r.mem_bytes / 1048576} MiB, medyan temas/tick ${r.contacts}, dusen temas ${r.dropped}')
-	println('asama                  min(us)  medyan(us)   p99(us)')
+	println('mode: ${r.mode}, ${sc.discs} discs, memory ${r.mem_bytes / 1048576} MiB, median contacts/tick ${r.contacts}, dropped contacts ${r.dropped}')
+	println('stage                  min(us)  median(us)   p99(us)')
 	println('${'tick (toplam)':-20} ${f64(r.total.min_ns) / 1000.0:10.1f} ${f64(r.total.median_ns) / 1000.0:11.1f} ${f64(r.total.p99_ns) / 1000.0:9.1f}')
 	for i, n in stage_names {
 		x := r.stages[i]
 		println('${n:-20} ${f64(x.min_ns) / 1000.0:10.1f} ${f64(x.median_ns) / 1000.0:11.1f} ${f64(x.p99_ns) / 1000.0:9.1f}')
 	}
-	println('durum hash: 0x${r.hash:016x}')
+	println('state hash: 0x${r.hash:016x}')
 }
 
 fn results_of(r Run, sc m5scene.Scene) []benchkit.Result {
@@ -132,14 +133,14 @@ fn main() {
 			i += 2
 			continue
 		}
-		eprintln('kullanim: m5_physics [--simd scalar|avx2|both] [--ticks N] [--warmup N] [--label L]')
+		eprintln('usage: m5_physics [--simd scalar|avx2|both] [--ticks N] [--warmup N] [--label L]')
 		exit(2)
 	}
 	if simd !in ['scalar', 'avx2', 'both'] || ticks <= 0 || warmup < 0 {
-		eprintln('gecersiz bayrak degeri')
+		eprintln('invalid flag value')
 		exit(2)
 	}
-	reg := ecs.core_registry() or { panic('registry kurulamadi') }
+	reg := ecs.core_registry() or { panic('could not build registry') }
 
 	sc := m5scene.bench_scene()
 	mut runs := []Run{}
@@ -150,7 +151,7 @@ fn main() {
 		if kernels.has_avx2() {
 			runs << run_mode(&reg, sc, .avx2, ticks, warmup)
 		} else {
-			println('AVX2 yok: atlandi')
+			println('AVX2 not available: skipped')
 		}
 	}
 	mut results := []benchkit.Result{}
@@ -160,10 +161,10 @@ fn main() {
 	}
 	if runs.len == 2 {
 		if runs[0].hash != runs[1].hash {
-			panic('determinizm: scalar ve avx2 hash farkli (0x${runs[0].hash:016x} != 0x${runs[1].hash:016x})')
+			panic('determinism: scalar and avx2 hashes differ (0x${runs[0].hash:016x} != 0x${runs[1].hash:016x})')
 		}
 		println('')
-		println('scalar ve avx2 hash esit: 0x${runs[0].hash:016x}')
+		println('scalar and avx2 hashes equal: 0x${runs[0].hash:016x}')
 	}
 	report := benchkit.Report{
 		suite:     suite_name
@@ -172,6 +173,6 @@ fn main() {
 		v_version: 'V 0.5.2 ' + @VHASH
 		results:   results
 	}
-	path := benchkit.write_report(report, benchkit.results_dir()) or { panic('rapor yazilamadi: ${err}') }
-	println('rapor: ${path}')
+	path := benchkit.write_report(report, benchkit.results_dir()) or { panic('could not write report: ${err}') }
+	println('report: ${path}')
 }

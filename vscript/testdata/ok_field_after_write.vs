@@ -1,4 +1,4 @@
-// alan yazımından sonra gelen deyimlerde okuma ifadenin geri kalanını atlamamalı
+// in statements after a field write, a read must not skip the rest of the expression
 @event on_tick(e) with Health {
     e.Health.hp = 1
     x := 1 + e.Health.hp * 2

@@ -5,7 +5,7 @@ import time
 import json
 import strings
 
-// Bir olcumun ozeti. Tum sureler ornek basina nanosaniye.
+// Summary of one measurement. All durations are in nanoseconds per sample.
 pub struct Stats {
 pub:
 	min_ns    u64
@@ -14,7 +14,7 @@ pub:
 	samples   int
 }
 
-// Ornekleri siralar. Medyan alt medyan, p99 nearest-rank. Bos ise none.
+// Sorts the samples. The median is the lower median; p99 uses nearest-rank. Returns none if empty.
 pub fn summarize(samples []u64) ?Stats {
 	if samples.len == 0 {
 		return none
@@ -22,7 +22,7 @@ pub fn summarize(samples []u64) ?Stats {
 	mut s := samples.clone()
 	s.sort()
 	n := u64(s.len)
-	// ceil(0.99 * n) tam sayi olarak: (99n + 99) / 100
+	// ceil(0.99 * n) as an integer: (99n + 99) / 100
 	p99_rank := (99 * n + 99) / 100
 	return Stats{
 		min_ns:    s[0]
@@ -32,7 +32,8 @@ pub fn summarize(samples []u64) ?Stats {
 	}
 }
 
-// Isinmadan sonra her ornegi tek f cagrisi olarak olcer. Olcum disi tahsisat yok, ornekler onceden ayrilir.
+// Measures each sample as a single f call after warmup. Nothing but f allocates while measuring: the
+// samples buffer is reserved in advance.
 pub fn measure(warmup int, iterations int, f fn ()) Stats {
 	for _ in 0 .. warmup {
 		f()
@@ -43,16 +44,16 @@ pub fn measure(warmup int, iterations int, f fn ()) Stats {
 		f()
 		samples << time.sys_mono_now() - t0
 	}
-	return summarize(samples) or { panic('measure: iterations 0 olamaz') }
+	return summarize(samples) or { panic('measure: iterations cannot be 0') }
 }
 
-// Sonuclar klasoru. Her program kendi koşusunu bu klasore yazar.
+// Results folder. Each program writes its own run to this folder.
 pub fn results_dir() string {
 	return os.join_path(@VMODROOT, 'bench', 'results')
 }
 
-// Tek bir benchmark sonucu. state_hash M2'ye kadar "". seed: veri uretiminin tohumu (yoksa 0).
-// draw_cmds, nodes, allocs_per_frame: yalnizca UI karesi olcumleri (m4_ui); digerleri 0 ve -1 (olculmadi).
+// A single benchmark result. state_hash is "" before M2. seed: the seed for data generation (0 if none).
+// draw_cmds, nodes, allocs_per_frame: UI frame measurements only (m4_ui); the others are 0 and -1 (not measured).
 pub struct Result {
 pub:
 	name             string
@@ -67,7 +68,7 @@ pub:
 	allocs_per_frame i64 = -1
 }
 
-// Bir kosunun tum sonuclari. date biçimi YYYY-MM-DD-HHMMSS. suite: benchmark programi (m1_memory, m2_tick).
+// All results of one run. date format is YYYY-MM-DD-HHMMSS. suite: the benchmark program (m1_memory, m2_tick).
 pub struct Report {
 pub:
 	suite     string
@@ -77,7 +78,7 @@ pub:
 	results   []Result
 }
 
-// dir yoksa olusturur, <dir>/<date>-<suite>-<label>.json yazar ve yolu doner.
+// Creates dir if it is missing, writes <dir>/<date>-<suite>-<label>.json, and returns the path.
 pub fn write_report(r Report, dir string) !string {
 	os.mkdir_all(dir)!
 	path := os.join_path(dir, '${r.date}-${r.suite}-${r.label}.json')
@@ -85,8 +86,8 @@ pub fn write_report(r Report, dir string) !string {
 	return path
 }
 
-// Ayni suite'li en yeni raporu doner. exclude_path ile verilen dosya atlanir.
-// Bozuk JSON ve baska suite'e ait raporlar atlanir, klasor yoksa none.
+// Returns the newest report for the same suite. The file given as exclude_path is skipped.
+// Broken JSON and reports from other suites are skipped; returns none if the folder does not exist.
 pub fn latest_report(dir string, suite string, exclude_path string) ?Report {
 	files := os.ls(dir) or { return none }
 	mut names := files.filter(it.ends_with('.json'))
@@ -105,7 +106,7 @@ pub fn latest_report(dir string, suite string, exclude_path string) ?Report {
 	return none
 }
 
-// Yuzde degisim. Onceki deger 0 ise 0 doner (bolme yok).
+// Percent change. Returns 0 if the previous value is 0 (no division).
 fn pct_change(prev u64, cur u64) f64 {
 	if prev == 0 {
 		return 0.0
@@ -113,8 +114,8 @@ fn pct_change(prev u64, cur u64) f64 {
 	return (f64(cur) - f64(prev)) / f64(prev) * 100.0
 }
 
-// Ayni adli sonuclari karsilastirir. Medyan %10'dan fazla artarsa YAVASLADI, onceki raporda olmayan YENI,
-// onceki raporda olup simdikinde olmayan KAYIP.
+// Compares results with the same name. A median that grows by more than 10% is SLOWER; a result not in the previous report is NEW,
+// and one in the previous report but missing now is MISSING.
 pub fn compare(prev Report, cur Report) string {
 	mut sb := strings.new_builder(256)
 	for r in cur.results {
@@ -126,24 +127,24 @@ pub fn compare(prev Report, cur Report) string {
 			found = true
 			med := pct_change(p.stats.median_ns, r.stats.median_ns)
 			p99 := pct_change(p.stats.p99_ns, r.stats.p99_ns)
-			sb.write_string('${r.name}: medyan ${p.stats.median_ns} -> ${r.stats.median_ns} ns (${med:+.1f}%), p99 ${p.stats.p99_ns} -> ${r.stats.p99_ns} ns (${p99:+.1f}%)')
+			sb.write_string('${r.name}: median ${p.stats.median_ns} -> ${r.stats.median_ns} ns (${med:+.1f}%), p99 ${p.stats.p99_ns} -> ${r.stats.p99_ns} ns (${p99:+.1f}%)')
 			if med > 10.0 {
-				sb.write_string(' YAVASLADI')
+				sb.write_string(' SLOWER')
 			}
 			sb.write_string('\n')
-			// Iki tarafta da hash varsa ve farkliysa determinizm sapmasi: ayri satir.
+			// If both sides have a hash and they differ, that is a determinism divergence: a separate line.
 			if p.state_hash != '' && r.state_hash != '' && p.state_hash != r.state_hash {
-				sb.write_string('${r.name}: HASH DEGISTI (${p.state_hash} -> ${r.state_hash})\n')
+				sb.write_string('${r.name}: HASH CHANGED (${p.state_hash} -> ${r.state_hash})\n')
 			}
 			break
 		}
 		if !found {
-			sb.write_string('${r.name}: YENI\n')
+			sb.write_string('${r.name}: NEW\n')
 		}
 	}
 	for p in prev.results {
 		if !cur.results.any(it.name == p.name) {
-			sb.write_string('${p.name}: KAYIP\n')
+			sb.write_string('${p.name}: MISSING\n')
 		}
 	}
 	return sb.str()

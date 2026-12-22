@@ -43,11 +43,11 @@ pub enum TokKind as u8 {
 	at_bracket // @[
 	rbracket
 	colon
-	string_lit // 'tek tırnaklı'; yalnız öznitelik listesinde geçerli
+	string_lit // 'single-quoted'; valid only in attribute lists and as the key() argument
 }
 
-// Sıfır kopya: token kaynağı kopyalamaz, yalnız (başlangıç, uzunluk) tutar.
-// col 1'den başlar ve bayt sayar (tab = 1, UTF-8 çok baytlı karakter = bayt sayısı).
+// Zero copy: a token does not copy the source; it only holds (start, length).
+// col is 1-based and counts bytes (tab = 1, a multi-byte UTF-8 character = its byte count).
 pub struct Token {
 pub:
 	kind  TokKind
@@ -73,12 +73,14 @@ pub fn new_lexer(src string) Lexer {
 	}
 }
 
-// Kaynağa bakan görünüm (kopya yok, sıfır sonlu değil): derleme boyunca geçerlidir. Kalıcı olacak dizeler çağıranda klonlanır.
+// View into the source (no copy, not NUL-terminated): valid for the whole compile. The caller clones strings that must
+// outlive it.
 pub fn (l &Lexer) text(t Token) string {
 	return unsafe { tos(l.src.str + t.start, int(t.len)) }
 }
 
-// Hata tokenının nedeni; mesaj tokenın ilk baytından türetilir (Token'a alan eklemeden).
+// The reason for the error token; the message is derived from the first byte of the token (without adding a
+// field to Token).
 pub fn (l &Lexer) error_message(t Token) string {
 	if t.len == 0 || t.start >= u32(l.src.len) {
 		return msg_bad_token
@@ -117,7 +119,7 @@ fn is_ident_part(c u8) bool {
 	return is_ident_start(c) || is_digit(c)
 }
 
-// Bayt ilerletir; satır/sütun burada tutulur.
+// Advances one byte; the line and column are tracked here.
 fn (mut l Lexer) advance() {
 	if l.src[l.pos] == `\n` {
 		l.line++
@@ -128,7 +130,7 @@ fn (mut l Lexer) advance() {
 	l.pos++
 }
 
-// Boşluk ve yorumları atlar. Kapanmamış blok yorumu için hata tokenı döner (yorumun başında).
+// Skips whitespace and comments. An unclosed block comment returns an error token (at the start of the comment).
 fn (mut l Lexer) skip_trivia() ?Token {
 	for l.pos < u32(l.src.len) {
 		c := l.src[l.pos]
@@ -160,7 +162,7 @@ fn (mut l Lexer) skip_trivia() ?Token {
 	return none
 }
 
-// Çift karakterli operatör: ikinci bayt eşleşirse tüketir.
+// Two-character operator: consumes the second byte if it matches.
 fn (mut l Lexer) pair(second u8, yes TokKind, no TokKind) TokKind {
 	if l.peek(0) == second {
 		l.advance()
@@ -209,7 +211,7 @@ pub fn (mut l Lexer) next() Token {
 		kind = keyword_kind(unsafe { tos(l.src.str + start, int(l.pos - start)) })
 	} else if is_digit(c) || (c == `.` && is_digit(l.peek(1))) {
 		l.digits()
-		// '1..5': nokta ancak ardından rakam geliyorsa ondalıktır
+		// '1..5': the dot is a decimal point only if a digit follows it
 		if l.peek(0) == `.` && is_digit(l.peek(1)) {
 			l.advance()
 			l.digits()
@@ -227,7 +229,7 @@ pub fn (mut l Lexer) next() Token {
 		}
 		kind = .number
 	} else if c == `'` {
-		// tek satırlık, kaçışsız; kapanmazsa hata tokenı satır sonuna kadar gider
+		// single-line, no escapes; if it is not closed, the error token runs to the end of the line
 		l.advance()
 		for l.pos < u32(l.src.len) && l.src[l.pos] != `'` && l.src[l.pos] != `\n` {
 			l.advance()
@@ -274,10 +276,10 @@ pub fn (mut l Lexer) next() Token {
 	return Token{kind, start, l.pos - start, line, col}
 }
 
-// Geçici karakter dizesi bırakılır; mesaj yeni bir dizedir.
+// The temporary character string is freed; the message is a new string.
 fn bad_char_msg(c u8) string {
 	ch := rune(c).str()
-	m := fill1(msg_bad_char, 'karakter', ch)
+	m := fill1(msg_bad_char, 'char', ch)
 	unsafe { ch.free() }
 	return m
 }

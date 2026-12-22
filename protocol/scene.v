@@ -6,11 +6,11 @@ import ecs
 import os
 import winfile
 
-// strtof std sınıfıdır, V sarmalayıcısı yoktur.
+// strtof is a std function; there is no V wrapper for it.
 fn C.strtof(s &char, endp voidptr) f32
 fn C.strtod(s &char, endp voidptr) f64
 
-// En kısa geri-dönüşlü f32 metni (testler ve kısa kullanım için; yeni string ayırır).
+// Shortest round-trip f32 text (for tests and short use; allocates a new string).
 pub fn f32_text(v f32) string {
 	mut b := strings.new_builder(16)
 	defer {
@@ -20,10 +20,10 @@ pub fn f32_text(v f32) string {
 	return b.str()
 }
 
-// f32_text'in tampona yazan hali: tick dışı döngüde (scene_text) V heap tahsisi yapmaz.
-// Kural: |v| < 1e7 ve tamsayı ise tam sayı olarak (100, 9999999);
-// aksi halde p = 1..9 için %.*g denenir ve strtof ile bit-eşit geri okunan ilk p kullanılır
-// (1/3 → 0.33333334, 1e7 → 1e+07). Sonsuz ve NaN JSON'da olmadığı için metin olarak döner (inf, -inf, nan).
+// The buffer-writing form of f32_text: in the loop outside the tick (scene_text) it makes no V heap allocation.
+// Rule: if |v| < 1e7 and it is an integer, write it as an integer (100, 9999999);
+// otherwise try %.*g for p = 1..9 and use the first p that reads back bit-equal through strtof
+// (1/3 → 0.33333334, 1e7 → 1e+07). Infinity and NaN are not in JSON, so they are returned as text (inf, -inf, nan).
 fn write_f32_text(mut b strings.Builder, v f32) {
 	x := f64(v)
 	if v != v {
@@ -42,7 +42,7 @@ fn write_f32_text(mut b strings.Builder, v f32) {
 		b.write_string('-0')
 		return
 	}
-	// Tamsayılar sabit noktada yazılır: %g 100'ü "1e+02" diye yazar, bu da bir tamsayı için okunaksızdır.
+	// Integers are written in fixed-point: %g writes 100 as "1e+02", which is unreadable for an integer.
 	if x == math.floor(x) && math.abs(x) < 1e7 {
 		b.write_decimal(i64(x))
 		return
@@ -52,17 +52,17 @@ fn write_f32_text(mut b strings.Builder, v f32) {
 		unsafe {
 			C.snprintf(&char(&buf[0]), 32, &char('%.*g'.str), p, x)
 		}
-		// strtof yuvarlamayı IEEE ile yapar: bit-eşit geri okunan ilk p en kısa metindir.
+		// strtof rounds with IEEE: the first p that reads back bit-equal is the shortest text.
 		if math.f32_bits(C.strtof(&char(&buf[0]), unsafe { nil })) == math.f32_bits(v) {
 			unsafe { b.write_ptr(&u8(&buf[0]), int(C.strlen(&char(&buf[0])))) }
 			return
 		}
 	}
-	// Dokuz basamak her f32'yi geri döndürür; buraya gelinmez.
+	// Nine digits round-trip every f32; this point is never reached.
 	b.write_string('${x}')
 }
 
-// Bileşen ve alan adları tanımlayıcıdır: JSON'a kaçışsız yazılır.
+// Component and field names are identifiers: they are written to JSON without escaping.
 fn scene_ident(name string) bool {
 	if name.len == 0 {
 		return false
@@ -75,14 +75,14 @@ fn scene_ident(name string) bool {
 	return true
 }
 
-// Anahtar yazar: "name": (kaçışsız; ad tanımlayıcıdır).
+// Writes the key: "name": (unescaped; the name is an identifier).
 fn write_scene_key(mut b strings.Builder, name string) {
 	b.write_u8(`"`)
 	b.write_string(name)
 	b.write_string('":')
 }
 
-// Şema sınırı (min/max) için en kısa geri-dönüşlü f64 metni; tampon ayırmaz.
+// Shortest round-trip f64 text for schema bounds (min/max); allocates no buffer.
 fn write_f64_text(mut b strings.Builder, x f64) {
 	if x == math.floor(x) && math.abs(x) < 1e15 && math.f64_bits(x) != 0x8000000000000000 {
 		b.write_decimal(i64(x))
@@ -100,7 +100,7 @@ fn write_f64_text(mut b strings.Builder, x f64) {
 	unsafe { b.write_ptr(&u8(&buf[0]), int(C.strlen(&char(&buf[0])))) }
 }
 
-// Serbest metin (unit, desc) JSON dizesi olarak: tırnak, ters bölü ve denetim karakterleri kaçışlanır.
+// Free text (unit, desc) as a JSON string: quotes, backslashes and control characters are escaped.
 fn write_scene_string(mut b strings.Builder, s string) {
 	b.write_u8(`"`)
 	for c in s {
@@ -124,7 +124,7 @@ fn write_scene_string(mut b strings.Builder, s string) {
 	b.write_u8(`"`)
 }
 
-// Betik bileşeni şeması (v2 "components"): yalnız script bileşenler, id sırasıyla.
+// Script component schema (v2 "components"): only script components, in id order.
 fn write_scene_schema(mut b strings.Builder, reg &ecs.Registry) {
 	b.write_string(',"components":[')
 	for id in reg.static_count() .. reg.count() {
@@ -170,7 +170,8 @@ fn write_scene_schema(mut b strings.Builder, reg &ecs.Registry) {
 	b.write_u8(`]`)
 }
 
-// e'nin dosyadaki sırası: kendisinden önceki canlı varlıkların sayısı (shortcut: O(n) tarama; çok başvurulu büyük sahnede indeks tablosuna geçilir).
+// The index of e in the file: the number of live entities before it (shortcut: O(n) scan; switch to an index table for
+// large scenes with many references).
 fn scene_ordinal(alloc &ecs.EntityAllocator, e ecs.EntityID) int {
 	mut k := 0
 	for i in u32(0) .. e.index() {
@@ -181,16 +182,16 @@ fn scene_ordinal(alloc &ecs.EntityAllocator, e ecs.EntityID) int {
 	return k
 }
 
-// .vscene metni: canlı varlıklar index sırasıyla, bileşenler kayıt sırasıyla, alanlar şema sırasıyla.
-// readonly alanlar (prev_*) yazılmaz: sistem her kare yeniden hesaplar. Yalnız f32 alanlar yazılır (entity.get ile aynı).
+// .vscene text: live entities in index order, components in registration order, fields in schema order.
+// readonly fields (prev_*) are not written: the system recomputes them every frame.
 pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 	mut b := strings.new_builder(256)
-	// Tampon str() sonrası da ayrılmış kalır: serbest bırakılır (str kopya döndürür).
+	// The buffer stays allocated even after str(): it is freed (str returns a copy).
 	defer {
 		unsafe { b.free() }
 	}
 	alloc := w.entities()
-	// Betik bileşeni yoksa v1 (bayt bayt eskisi gibi); varsa v2 ve şema bölümü.
+	// If there is no script component, v1 (byte for byte as before); if there is one, v2 and the schema section.
 	has_script := reg.static_count() < reg.count()
 	b.write_string(if has_script { '{"format":"vscene","version":2,"capacity":' } else { '{"format":"vscene","version":1,"capacity":' })
 	b.write_decimal(i64(w.capacity()))
@@ -212,7 +213,8 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 			if !w.has(e, id) {
 				continue
 			}
-			// Kayıt id'leri 0..count arasındadır: eksik bileşen ya da değer bir iç hatadır, sessizce atlanmaz.
+			// Registry ids are between 0 and count: a missing component or value is an internal error and is not
+			// silently skipped.
 			schema := reg.component(id) or {
 				assert false, 'registry has no component ${id} (entity ${u64(e)})'
 				return ''
@@ -242,7 +244,7 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 				match f.typ {
 					.f32_ {
 						val := math.f32_from_bits(u32(bits))
-						// Sonsuz ve NaN JSON sayısı değildir: tırnaklı metin olarak yazılır.
+						// Infinity and NaN are not JSON numbers: they are written as quoted text.
 						quote := math.is_nan(f64(val)) || math.is_inf(f64(val), 0)
 						if quote {
 							b.write_u8(`"`)
@@ -255,7 +257,8 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 					.i32_ { b.write_decimal(i64(i32(u32(bits)))) }
 					.bool_ { b.write_string(if u32(bits) != 0 { 'true' } else { 'false' }) }
 					.entity {
-						// Dosyada varlık sırası: canlı olmayan başvuru null olur (yükleme dünyayı baştan kurar).
+						// Entity index in the file: a reference that is not live becomes null (loading rebuilds the
+						// world from scratch).
 						ref := ecs.EntityID(bits)
 						if bits == u64(ecs.null_entity) || !alloc.is_alive(ref) {
 							b.write_string('null')
@@ -277,12 +280,12 @@ pub fn scene_text(w &ecs.World, reg &ecs.Registry) string {
 	return b.str()
 }
 
-// C:x, C:..\x ve çıplak C: (sürücünün geçerli dizinine göre çözülür).
+// C:x, C:..\x and bare C: (resolved against the drive's current directory).
 fn is_drive_relative(path string) bool {
 	return path.len >= 2 && path[1] == `:` && (path.len == 2 || (path[2] != `/` && path[2] != `\\`))
 }
 
-// Windows ayrılmış aygıt adı: ilk '.' öncesi gövde (sondaki boşluk ve noktalar atılmış), büyük/küçük harf duyarsız.
+// Windows reserved device name: the body before the first '.' (trailing spaces and dots stripped), case-insensitive.
 fn is_reserved_device(comp string) bool {
 	stem := comp.all_before('.').trim_right(' .').to_upper()
 	if stem in ['CON', 'PRN', 'AUX', 'NUL'] {
@@ -291,16 +294,17 @@ fn is_reserved_device(comp string) bool {
 	return stem.len == 4 && (stem.starts_with('COM') || stem.starts_with('LPT')) && stem[3] >= `1` && stem[3] <= `9`
 }
 
-// path, root dizininin içinde mi; içindeyse dosya çağrısına verilecek normal mutlak yolu döner (denetlenen yol = açılan yol).
-// İkisi de mutlak ve normal (.. çözülmüş), Windows'ta büyük/küçük harf duyarsız. Önek hilesine karşı bileşen sınırı
-// denetlenir: kök C:\a, C:\ab\x yolunu kabul etmez. Sürücüye göreli yol (C:x, C:..\x) reddedilir: sürücünün geçerli
-// dizinine göre çözülür, denetim bunu göremez. Sembolik bağlar ve birleşim noktaları çözülmez.
+// Whether path is inside the root directory; if it is, returns the normalized absolute path that is passed to the file
+// call (the checked path is the opened path).
+// Both are absolute and normalized (.. resolved), case-insensitive on Windows. Against the prefix trick, the component boundary
+// is checked: root C:\a does not accept C:\ab\x. A drive-relative path (C:x, C:..\x) is rejected: it is resolved against the drive's
+// current directory, which the check cannot see. Symbolic links and junction points are not resolved.
 fn resolve_in_root(root string, path string) ?string {
 	if is_drive_relative(path) {
 		return none
 	}
 	$if windows {
-		// İlk iki karakterden sonra ':' alternatif veri akışıdır (a.txt:s); ayrılmış aygıt adları dosya değildir.
+		// After the first two characters, ':' is an alternate data stream (a.txt:s); reserved device names are not files.
 		if path.len > 2 && path[2..].contains(':') {
 			return none
 		}
@@ -326,7 +330,7 @@ fn resolve_in_root(root string, path string) ?string {
 	return none
 }
 
-// Dosyayı okur ve UTF-8 BOM'unu atar; CRLF satır sonları cJSON için boşluktur.
+// Reads the file and strips the UTF-8 BOM; CRLF line endings are whitespace for cJSON.
 fn load_scene_text(path string) !string {
 	raw := winfile.read_file(path)!
 	defer {
@@ -339,8 +343,8 @@ fn load_scene_text(path string) !string {
 	return raw[from..].bytestr()
 }
 
-// Atomik yazım: önce <path>.tmp (yazılamazsa winfile tmp'yi siler), sonra yerine taşınır.
-// Taşıma başarısızsa tmp silinir; var olan path bu noktaya kadar dokunulmaz.
+// Atomic write: first <path>.tmp (if it cannot be written, winfile deletes the tmp), then it is moved over the target.
+// If the move fails, the tmp is deleted; the existing path is not touched up to this point.
 fn save_scene_atomic(path string, text string) ! {
 	tmp := path + '.tmp'
 	defer {

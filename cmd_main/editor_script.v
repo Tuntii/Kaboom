@@ -5,28 +5,28 @@ import editor
 import protocol
 import ui
 
-// Editör senaryosu (--select N, --open-menu, --dirty-strip, --bad-value): UI'ye sentetik fare ve klavye girdisi
-// (gallery'deki script_mouse deseni). Her tıklama üç kare sürer (üzerine gel, bas, bırak); hedefin konumu önceki
-// karenin düzeninden bulunur. Editörün iç durumuna dokunulmaz: seçim sahne tıklamasıyla olur.
+// Editor scenario (--select N, --open-menu, --dirty-strip, --bad-value): synthetic mouse and keyboard input to the UI
+// (the script_mouse pattern in gallery). Each click takes three frames (hover, press, release); the target position is found
+// from the previous frame's layout. The editor's internal state is not touched: selection happens through a scene click.
 
-// Bir tıklama üç karedir: üzerine gel, bas, bırak (sceneview ve inspektör testleriyle aynı).
+// One click is three frames: hover, press, release (same as the sceneview and inspector tests).
 const script_click_frames = 3
-// Senaryo ilk karelerde bekler: ilk kare sahneyi yükler, ikinci kare düzeni verir.
+// The scenario waits in the first frames: the first frame loads the scene, the second frame provides the layout.
 const script_warm_frames = 2
-// Son adımdan sonra bir kare: son değişikliğin çizimi.
+// One frame after the last step: the drawing of the last change.
 const script_settle_frames = 2
-// Açılır menü açılışı (ui.motion_ms) bitene dek beklenir: ekran görüntüsü soluk menü göstermez.
+// Waits until the dropdown menu opening (ui.motion_ms) has finished: the screenshot does not show a faded menu.
 const script_menu_settle_ms = f64(200)
 
 enum EditorStepKind {
-	select_row // N. satırdaki varlığın (Transform sırası) sahnedeki noktası
-	click      // etiketli düğme (last_rect)
-	field      // Sprite.r sayı kutusu
-	add_menu   // Bileşen ekle düğmesi (inspektör kapsamında)
-	settle     // zamana bağlı bekleme: menü açılış animasyonu bitsin
-	type_text  // metin girdisi (bir kare)
-	enter      // Enter tuşu (bir kare)
-	proto_item // Protokol menüsünün n. öğesi (protocol_item_rect)
+	select_row // scene point of the entity on row N (Transform order)
+	click      // labeled button (last_rect)
+	field      // Sprite.r number box
+	add_menu   // Add component button (within the inspector)
+	settle     // time-based wait: lets the menu opening animation finish
+	type_text  // text input (one frame)
+	enter      // Enter key (one frame)
+	proto_item // nth item of the Protocol menu (protocol_item_rect)
 }
 
 struct EditorStep {
@@ -40,14 +40,14 @@ struct EditorScript {
 mut:
 	steps []EditorStep
 	cur   int
-	sub   int // tıklamanın kaçıncı karesi: 0 üzerine gel, 1 bas, 2 bırak
+	sub   int // which frame of the click: 0 hover, 1 press, 2 release
 	warm  int
-	mx    f32 = -1 // son hedef (metin ve Enter bu noktada yazılır)
+	mx    f32 = -1 // last target (the text and Enter are written at this point)
 	my    f32 = -1
-	t0    f64 = -1 // settle adımının başladığı zaman (ms); -1: henüz başlamadı
+	t0    f64 = -1 // time (ms) when the settle step started; -1: not started yet
 }
 
-// Senaryo kurulur: seçim (--select, ya da --open-menu/--bad-value için 0), sonra istenen eylemler.
+// The scenario is set up: the selection (--select, or 0 for --open-menu/--bad-value), then the requested actions.
 fn editor_script_from(o EditorOpts) EditorScript {
 	mut steps := []EditorStep{}
 	sel := if o.select >= 0 {
@@ -64,14 +64,14 @@ fn editor_script_from(o EditorOpts) EditorScript {
 		}
 	}
 	if o.dirty_strip {
-		// Yeni varlık kirletir; Aç kaydedilmemiş değişiklik şeridini çıkarır.
+		// A new entity makes it dirty; Open brings up the unsaved changes strip.
 		steps << EditorStep{
 			kind:  .click
-			label: 'Ekle'
+			label: 'Add'
 		}
 		steps << EditorStep{
 			kind:  .click
-			label: 'Aç'
+			label: 'Open'
 		}
 	}
 	if o.open_menu {
@@ -92,7 +92,7 @@ fn editor_script_from(o EditorOpts) EditorScript {
 		}
 	}
 	if o.open_record {
-		// Kaydı durdur… (5. öğe: indeks 4); yol istemi açılır.
+		// Stop recording… (5th item: index 4); the path prompt opens.
 		steps << EditorStep{
 			kind: .proto_item
 			n:    4
@@ -102,7 +102,7 @@ fn editor_script_from(o EditorOpts) EditorScript {
 		}
 	}
 	if o.open_reference {
-		// Komut başvurusu menünün son öğesidir.
+		// Command reference is the last item of the menu.
 		steps << EditorStep{
 			kind: .proto_item
 			n:    7
@@ -128,7 +128,7 @@ fn editor_script_from(o EditorOpts) EditorScript {
 	}
 }
 
-// Senaryonun gerektirdiği toplam kare sayısı (bekleme, adımlar, yerleşim payı).
+// Total frame count the scenario needs (waits, steps, layout margin).
 fn (s &EditorScript) frames_needed() int {
 	mut n := script_warm_frames + script_settle_frames
 	for st in s.steps {
@@ -141,12 +141,12 @@ fn (s &EditorScript) active() bool {
 	return s.steps.len > 0
 }
 
-// Senaryo hâlâ girdi üretiyor mu (bekleme ya da adım kaldı). Bittikten sonra çağıran gerçek pencere girdisine döner.
+// Is the scenario still producing input (a wait or a step remains)? After it finishes, the caller gets real window input back.
 fn (s &EditorScript) running() bool {
 	return s.active() && (s.warm < script_warm_frames || s.cur < s.steps.len)
 }
 
-// Bu karenin girdisi. Adımlar bitince ya da bekleme sürerken fare dışarıdadır.
+// Input for this frame. When the steps are done, or while waiting, the mouse is outside.
 fn (mut s EditorScript) input(c &ui.Context, ed &editor.Editor, srv &protocol.Server, fr editor.EditorFrame, now f64) ui.Input {
 	mut inp := ui.Input{
 		mouse_x: -1
@@ -184,11 +184,11 @@ fn (mut s EditorScript) input(c &ui.Context, ed &editor.Editor, srv &protocol.Se
 		}
 		else {
 			if s.sub == 0 {
-				// Hedef yalnız ilk karede çözülür: sonraki kareler aynı noktaya basar.
+				// The target is resolved only in the first frame: later frames press the same point.
 				ok, mx, my := s.target(c, ed, srv, fr, st)
 				if !ok && st.kind == .select_row {
-					// Sessiz seçimsiz ekran görüntüsü yanlış kanıt olur: hata ver ve çık.
-					eprintln('vcore: --select ${st.n}: satır yok (sahnede ${srv.world().store(ecs.transform_id).len()} varlık)')
+					// A screenshot silently taken with nothing selected would be false evidence: fail and exit.
+					eprintln('vcore: --select ${st.n}: no row (${srv.world().store(ecs.transform_id).len()} entities in the scene)')
 					exit(1)
 				}
 				s.mx = mx
@@ -216,7 +216,8 @@ fn (mut s EditorScript) advance_step() {
 	s.sub = 0
 }
 
-// Hedef noktası; bulunamazsa ok false ve (-1, -1): fare dışarıda kalır (--select dışında adım boşa gider).
+// Target point; if not found, ok is false and (-1, -1): the mouse stays outside (except for --select, the step is
+// wasted).
 fn (s &EditorScript) target(c &ui.Context, ed &editor.Editor, srv &protocol.Server, fr editor.EditorFrame, st EditorStep) (bool, f32, f32) {
 	match st.kind {
 		.select_row {
@@ -254,7 +255,7 @@ fn (s &EditorScript) target(c &ui.Context, ed &editor.Editor, srv &protocol.Serv
 	}
 }
 
-// Transform satırının dünya konumu (x, y); satır yoksa ok false. Yalnız okuma.
+// World position (x, y) of the Transform row; ok is false if there is no row. Read-only.
 fn row_world(srv &protocol.Server, n int) (bool, f32, f32) {
 	tf := srv.world().store(ecs.transform_id)
 	if n < 0 || u32(n) >= tf.len() {

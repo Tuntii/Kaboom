@@ -7,9 +7,9 @@ import protocol
 import sim
 import ui
 
-// Ajan ile editör eşzamanlılığı (M4c Görev 10): aynı anda iki kaynak aynı dünyayı değiştirir.
-// Gerçek Server + Context, sentetik kareler; ajan istekleri srv.handle (kaynak agent), editör istekleri
-// kendi yollarıyla (handle_from, .editor) gider. GL yok.
+// Editor and agent concurrency (M4c Task 10): two sources change the same world at the same time.
+// Real Server + Context, synthetic frames; agent requests go through srv.handle (source agent), editor requests
+// go through their own paths (handle_from, .editor). No GL.
 
 fn cc_server() protocol.Server {
 	return protocol.Server.new(sim.Config{ capacity: 64, queue_capacity: 64, record_capacity: 1024 }) or {
@@ -24,14 +24,14 @@ fn cc_frame(mut c ui.Context, mut e Editor, mut srv protocol.Server, inp ui.Inpu
 	return fr
 }
 
-// Transform + Sprite'lı varlık; kimlik yanıttan okunur.
+// Entity with Transform + Sprite; the id is read from the response.
 fn cc_spawn(mut srv protocol.Server, x f32, y f32, size f32) ecs.EntityID {
 	line := '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":${x},"y":${y}},"Sprite":{"size":${size}}}}}'
-	resp := srv.handle(line) or { panic('yanit yok') }
-	return protocol.response_entity(resp) or { panic('kimlik yok: ${resp}') }
+	resp := srv.handle(line) or { panic('no response') }
+	return protocol.response_entity(resp) or { panic('no id: ${resp}') }
 }
 
-// Ajan isteği (kaynak agent): tek alan yazımı; yanıt başarılı olmalı.
+// Agent request (source agent): single field write; the response must succeed.
 fn cc_agent_set(mut srv protocol.Server, id ecs.EntityID, comp string, field string, v f32) {
 	mut r := ReqBuf{}
 	r.begin('component.set')
@@ -39,24 +39,24 @@ fn cc_agent_set(mut srv protocol.Server, id ecs.EntityID, comp string, field str
 	r.param_str('component', comp)
 	r.param_str('field', field)
 	r.param_f32('value', v)
-	resp := srv.handle(r.end()) or { panic('yanit yok') }
-	assert protocol.response_ok(resp), 'ajan component.set: ${resp}'
+	resp := srv.handle(r.end()) or { panic('no response') }
+	assert protocol.response_ok(resp), 'agent component.set: ${resp}'
 }
 
 fn cc_field(srv &protocol.Server, id ecs.EntityID, comp u16, field string) f32 {
-	cs := srv.registry().component(comp) or { panic('bileşen yok') }
-	fi := cs.field_index(field) or { panic('alan yok: ${field}') }
-	return read_f32(srv.world(), id, comp, fi) or { panic('alan okunamadı') }
+	cs := srv.registry().component(comp) or { panic('no component') }
+	fi := cs.field_index(field) or { panic('no field: ${field}') }
+	return read_f32(srv.world(), id, comp, fi) or { panic('could not read field') }
 }
 
-// Boşta iki kare: sahne dikdörtgeni bir önceki karenin düzeninden okunur.
+// Two idle frames: the scene rectangle is read from the previous frame's layout.
 fn cc_warm(mut c ui.Context, mut e Editor, mut srv protocol.Server) ui.Rect {
 	cc_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
 	fr := cc_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
 	return fr.scene
 }
 
-// Üzerine gel, bas, bırak (üç kare).
+// Hover, press, release (three frames).
 fn cc_click_at(mut c ui.Context, mut e Editor, mut srv protocol.Server, x f32, y f32) {
 	cc_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: x, mouse_y: y })
 	mut down := ui.Input{ mouse_x: x, mouse_y: y }
@@ -68,19 +68,19 @@ fn cc_click_at(mut c ui.Context, mut e Editor, mut srv protocol.Server, x f32, y
 	cc_frame(mut c, mut e, mut srv, up)
 }
 
-// Düğme (etiketiyle) tıklaması: konum bir önceki karenin düzeninden okunur.
+// Click on a button (by its label): the position is read from the previous frame's layout.
 fn cc_click_label(mut c ui.Context, mut e Editor, mut srv protocol.Server, label string) {
-	r := c.last_rect(label) or { panic('düğme yok: ${label}') }
+	r := c.last_rect(label) or { panic('no button: ${label}') }
 	cc_click_at(mut c, mut e, mut srv, r.x + r.w / 2, r.y + r.h / 2)
 }
 
-// Sprite'a tıklayıp seçer (dünya (0,0) kamera merkezinde).
+// Clicks the sprite to select it (world (0,0) at the camera center).
 fn cc_select_at_origin(mut c ui.Context, mut e Editor, mut srv protocol.Server, r ui.Rect) {
 	sx, sy := e.cam.world_to_screen(r, 0, 0)
 	cc_click_at(mut c, mut e, mut srv, sx, sy)
 }
 
-// Gizmo x kolunda basılı sürükleme: eşiği aşar (grup açılır), ilk taşıma karesi.
+// Press and drag on the gizmo x arm: crosses the threshold (group opens), first move frame.
 fn cc_gizmo_drag_start(mut c ui.Context, mut e Editor, mut srv protocol.Server, x f32, y f32) {
 	cc_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: x, mouse_y: y })
 	mut down := ui.Input{ mouse_x: x, mouse_y: y }
@@ -92,7 +92,7 @@ fn cc_gizmo_drag_start(mut c ui.Context, mut e Editor, mut srv protocol.Server, 
 	cc_frame(mut c, mut e, mut srv, drag)
 }
 
-// Basılı fare üzerinde Esc (sürükleme iptali) ve bırakma.
+// With the mouse held: Esc (cancels the drag), then release.
 fn cc_gizmo_cancel(mut c ui.Context, mut e Editor, mut srv protocol.Server, x f32, y f32) {
 	mut esc := ui.Input{ mouse_x: x + 30, mouse_y: y }
 	esc.down[0] = true
@@ -109,7 +109,7 @@ fn cc_undo_count(srv &protocol.Server) int {
 	return u
 }
 
-// Alan sürüklenirken ajan başka bir alanı değiştirir; iptal yalnız editörün grubunu geri alır (D1).
+// The agent changes another field while a field is being dragged; cancel only undoes the editor's group (D1).
 fn test_agent_change_to_other_field_survives_drag_cancel() {
 	mut srv := cc_server()
 	defer {
@@ -122,24 +122,24 @@ fn test_agent_change_to_other_field_survives_drag_cancel() {
 	r := cc_warm(mut c, mut e, mut srv)
 	cc_select_at_origin(mut c, mut e, mut srv, r)
 	has, sel := e.sv.selected()
-	assert has && sel == id, 'varlık seçilmeli'
+	assert has && sel == id, 'entity must be selected'
 	ox, oy := e.cam.world_to_screen(r, 0, 0)
 	undo0 := cc_undo_count(&srv)
 	cc_gizmo_drag_start(mut c, mut e, mut srv, ox + 40, oy)
-	assert e.sv.mode == .move, 'sürükleme grubu açık olmalı'
-	assert cc_field(&srv, id, ecs.transform_id, 'x') > 0, 'editör x alanını sürüklüyor'
-	// Ajan sürükleme sırasında başka alanı (Sprite.size) değiştirir.
+	assert e.sv.mode == .move, 'drag group must be open'
+	assert cc_field(&srv, id, ecs.transform_id, 'x') > 0, 'editor is dragging the x field'
+	// The agent changes another field (Sprite.size) during the drag.
 	cc_agent_set(mut srv, id, 'Sprite', 'size', 9)
 	cc_gizmo_cancel(mut c, mut e, mut srv, ox + 40, oy)
-	// Editörün sürüklemesi iptal edildi: x başlangıca döndü; ajanın Sprite.size değişikliği kaldı.
-	assert cc_field(&srv, id, ecs.transform_id, 'x') == 0, 'iptal x başlangıcına döner'
-	assert cc_field(&srv, id, ecs.sprite_id, 'size') == 9, 'ajan değişikliği korunmalı'
-	// Yalnız ajan isteği geri alma adımı olarak kaldı.
-	assert cc_undo_count(&srv) == undo0 + 1, 'geri alma: ${cc_undo_count(&srv)} ${undo0}'
+	// The editor's drag is cancelled: x went back to its start; the agent's Sprite.size change stays.
+	assert cc_field(&srv, id, ecs.transform_id, 'x') == 0, 'cancel returns x to its start'
+	assert cc_field(&srv, id, ecs.sprite_id, 'size') == 9, 'agent change must be kept'
+	// Only the agent request remains as an undo step.
+	assert cc_undo_count(&srv) == undo0 + 1, 'undo: ${cc_undo_count(&srv)} ${undo0}'
 	assert !e.ins.grouping && e.sv.mode == .idle
 }
 
-// Ajan seçili varlığı siler: editör sonraki karede seçimi temizler ve inspektör "Seçim yok" gösterir.
+// The agent deletes the selected entity: the editor clears the selection on the next frame and the Inspector shows "No selection".
 fn test_agent_despawn_clears_selection_next_frame() {
 	mut srv := cc_server()
 	defer {
@@ -152,19 +152,19 @@ fn test_agent_despawn_clears_selection_next_frame() {
 	r := cc_warm(mut c, mut e, mut srv)
 	cc_select_at_origin(mut c, mut e, mut srv, r)
 	has, _ := e.sv.selected()
-	assert has, 'seçim yapılmalı'
-	assert !e.inspector_empty(), 'seçim varken inspektör boş olmamalı'
+	assert has, 'a selection must be made'
+	assert !e.inspector_empty(), 'Inspector must not be empty when there is a selection'
 	resp := srv.handle('{"jsonrpc":"2.0","id":2,"method":"entity.despawn","params":{"entity":${u64(id)}}}') or {
-		panic('yanit yok')
+		panic('no response')
 	}
 	assert protocol.response_ok(resp), resp
 	cc_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
 	still, _ := e.sv.selected()
-	assert !still, 'silinen varlığın seçimi düşmeli'
-	assert e.inspector_empty(), 'inspektör "Seçim yok" göstermeli'
+	assert !still, 'selection of the deleted entity must drop'
+	assert e.inspector_empty(), 'Inspector must show "No selection"'
 }
 
-// Ajan düzenlenen alanı değiştirir: yazılı metin korunur (sonraki tuşlarla birlikte onaylanır).
+// The agent changes the field being edited: the typed text is kept (it is committed with the next keys).
 fn test_agent_change_keeps_user_typed_text() {
 	mut srv := cc_server()
 	defer {
@@ -177,7 +177,7 @@ fn test_agent_change_keeps_user_typed_text() {
 	r := cc_warm(mut c, mut e, mut srv)
 	cc_select_at_origin(mut c, mut e, mut srv, r)
 	cc_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
-	fr := e.inspector_rect(&c, hit_field, ecs.transform_id, cc_x_index(&srv)) or { panic('x alanı yok') }
+	fr := e.inspector_rect(&c, hit_field, ecs.transform_id, cc_x_index(&srv)) or { panic('no x field') }
 	x := fr.x + fr.w / 2
 	y := fr.y + fr.h / 2
 	cc_click_at(mut c, mut e, mut srv, x, y)
@@ -185,10 +185,10 @@ fn test_agent_change_keeps_user_typed_text() {
 	cc_agent_set(mut srv, id, 'Transform', 'x', 7)
 	cc_frame(mut c, mut e, mut srv, cc_text_input(x, y, '5'))
 	cc_frame(mut c, mut e, mut srv, cc_enter_input(x, y))
-	assert cc_field(&srv, id, ecs.transform_id, 'x') == 2.55, 'kullanıcı metni ajan değerinin üstüne yazılmalı'
+	assert cc_field(&srv, id, ecs.transform_id, 'x') == 2.55, 'user text must overwrite the agent value'
 }
 
-// Ajan düzenlenen alanı değiştirir ve kullanıcı Esc'e basar: yeni dünya değeri görünür, yazım gönderilmez.
+// The agent changes the field being edited and the user presses Esc: the new world value is shown and the typing is not sent.
 fn test_agent_change_then_escape_shows_new_value() {
 	mut srv := cc_server()
 	defer {
@@ -201,7 +201,7 @@ fn test_agent_change_then_escape_shows_new_value() {
 	r := cc_warm(mut c, mut e, mut srv)
 	cc_select_at_origin(mut c, mut e, mut srv, r)
 	cc_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
-	fr := e.inspector_rect(&c, hit_field, ecs.transform_id, cc_x_index(&srv)) or { panic('x alanı yok') }
+	fr := e.inspector_rect(&c, hit_field, ecs.transform_id, cc_x_index(&srv)) or { panic('no x field') }
 	x := fr.x + fr.w / 2
 	y := fr.y + fr.h / 2
 	cc_click_at(mut c, mut e, mut srv, x, y)
@@ -213,16 +213,16 @@ fn test_agent_change_then_escape_shows_new_value() {
 	esc.key_count = 1
 	cc_frame(mut c, mut e, mut srv, esc)
 	cc_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
-	assert !c.keyboard_captured(), 'Esc yazma kipini kapatır'
-	assert e.inspector_shown(ecs.transform_id, cc_x_index(&srv)) or { panic('gösterilen yok') } == 7
+	assert !c.keyboard_captured(), 'Esc exits typing mode'
+	assert e.inspector_shown(ecs.transform_id, cc_x_index(&srv)) or { panic('nothing shown') } == 7
 	assert cc_field(&srv, id, ecs.transform_id, 'x') == 7
-	// Esc yazım göndermez: yalnız ajanın tek geri alma adımı var.
-	assert cc_undo_count(&srv) == undo0 + 1, 'Esc geri alma adımı eklememeli'
+	// Esc sends no typing: only the agent's single undo step exists.
+	assert cc_undo_count(&srv) == undo0 + 1, 'Esc must not add an undo step'
 }
 
 fn cc_x_index(srv &protocol.Server) u16 {
-	cs := srv.registry().component(ecs.transform_id) or { panic('Transform yok') }
-	return cs.field_index('x') or { panic('x yok') }
+	cs := srv.registry().component(ecs.transform_id) or { panic('no Transform') }
+	return cs.field_index('x') or { panic('no x') }
 }
 
 fn cc_text_input(x f32, y f32, s string) ui.Input {
@@ -241,7 +241,7 @@ fn cc_enter_input(x f32, y f32) ui.Input {
 	return inp
 }
 
-// Kayıt açıkken editör eylemleri "editor", ajan eylemleri "agent" kaynağıyla yazılır; yeniden oynatma canlı hash'i verir.
+// While recording, editor actions are written with source "editor" and agent actions with source "agent"; replay gives the live hash.
 fn test_recording_tags_sources_and_replays_to_live_hash() {
 	mut srv := cc_server()
 	defer {
@@ -255,18 +255,18 @@ fn test_recording_tags_sources_and_replays_to_live_hash() {
 	defer {
 		os.rm(path) or {}
 	}
-	started := srv.handle('{"jsonrpc":"2.0","id":1,"method":"record.start"}') or { panic('yanit yok') }
+	started := srv.handle('{"jsonrpc":"2.0","id":1,"method":"record.start"}') or { panic('no response') }
 	assert protocol.response_ok(started), started
-	// Editör eylemi: "Ekle" düğmesi (entity.spawn, kaynak editor).
-	cc_click_label(mut c, mut e, mut srv, 'Ekle')
-	id := e.sv.sel or { panic('editör yeni varlığı seçmeli') }
-	// Ajan eylemi: aynı varlığın alanı (kaynak agent).
+	// Editor action: the "Add" button (entity.spawn, source editor).
+	cc_click_label(mut c, mut e, mut srv, 'Add')
+	id := e.sv.sel or { panic('editor must select the new entity') }
+	// Agent action: a field of the same entity (source agent).
 	cc_agent_set(mut srv, id, 'Transform', 'x', 3)
 	stopped := srv.handle('{"jsonrpc":"2.0","id":2,"method":"record.stop","params":{"path":"${path}"}}') or {
-		panic('yanit yok')
+		panic('no response')
 	}
 	assert protocol.response_ok(stopped), stopped
-	rec := cmd.load_recording(path) or { panic('kayıt okunamadı: ${err}') }
+	rec := cmd.load_recording(path) or { panic('could not read recording: ${err}') }
 	mut editor_n := 0
 	mut agent_n := 0
 	for entry in rec.entries {
@@ -276,46 +276,46 @@ fn test_recording_tags_sources_and_replays_to_live_hash() {
 			else {}
 		}
 	}
-	assert editor_n >= 1, 'editör eylemi editor kaynağıyla kaydedilmeli'
-	assert agent_n >= 1, 'ajan eylemi agent kaynağıyla kaydedilmeli'
+	assert editor_n >= 1, 'editor action must be recorded with source editor'
+	assert agent_n >= 1, 'agent action must be recorded with source agent'
 	res := sim.replay(rec, srv.registry()) or { panic('replay: ${err}') }
-	assert res.hash == sim.state_hash(srv.world(), srv.tick()), 'replay hash canlıya eşit olmalı'
+	assert res.hash == sim.state_hash(srv.world(), srv.tick()), 'replay hash must equal the live hash'
 }
 
-// Tek varlıklı sahne dosyası (x=5, y=5): ajan yüklemesi testleri için. Yazıcı süreci ayrı bir Server'dır.
+// Single-entity scene file (x=5, y=5) for the agent load tests. The writer process is a separate Server.
 fn cc_scene_file(tag string) string {
 	dir := os.temp_dir().replace('\\', '/')
 	path := '${dir}/vcore_m4c_fix_${tag}_${os.getpid()}.vscene'
 	mut writer := cc_server()
 	writer.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":5,"y":5},"Sprite":{"size":4}}}}') or {
-		panic('yanit yok')
+		panic('no response')
 	}
-	writer.handle('{"jsonrpc":"2.0","id":2,"method":"scene.save","params":{"path":"${path}"}}') or { panic('yanit yok') }
+	writer.handle('{"jsonrpc":"2.0","id":2,"method":"scene.save","params":{"path":"${path}"}}') or { panic('no response') }
 	writer.close()
 	return path
 }
 
 fn cc_agent_load(mut srv protocol.Server, path string) {
 	resp := srv.handle('{"jsonrpc":"2.0","id":3,"method":"scene.load","params":{"path":"${path}"}}') or {
-		panic('yanit yok')
+		panic('no response')
 	}
 	assert protocol.response_ok(resp), resp
 }
 
 fn cc_agent_reset(mut srv protocol.Server) {
-	resp := srv.handle('{"jsonrpc":"2.0","id":4,"method":"sim.reset"}') or { panic('yanit yok') }
+	resp := srv.handle('{"jsonrpc":"2.0","id":4,"method":"sim.reset"}') or { panic('no response') }
 	assert protocol.response_ok(resp), resp
 }
 
-// Yeni dunyanin ilk varligi (sprite sirasinda ilk satir).
+// First entity of the new world (first row in sprite order).
 fn cc_first_entity(srv &protocol.Server) ecs.EntityID {
 	sp := srv.world().store(ecs.sprite_id)
-	assert sp.len() > 0, 'yeni dunyada sprite olmali'
-	id := srv.world().entities().handle_at(sp.index_at(0)) or { panic('kimlik yok') }
+	assert sp.len() > 0, 'the new world must have a sprite'
+	id := srv.world().entities().handle_at(sp.index_at(0)) or { panic('no id') }
 	return id
 }
 
-// Surukleme ortasinda ajan yuklemesi/sifirlamasi: editor secimi ve grubu birakir; kalan hareket ve Esc yeni dunyaya yazmaz.
+// Agent load/reset in the middle of a drag: the editor drops its selection and group; remaining movement and Esc do not write to the new world.
 fn test_agent_load_during_gizmo_drag_drops_drag() {
 	path := cc_scene_file('gizmo')
 	defer {
@@ -333,25 +333,25 @@ fn test_agent_load_during_gizmo_drag_drops_drag() {
 	cc_select_at_origin(mut c, mut e, mut srv, r)
 	ox, oy := e.cam.world_to_screen(r, 0, 0)
 	cc_gizmo_drag_start(mut c, mut e, mut srv, ox + 40, oy)
-	assert e.sv.mode == .move, 'surukleme grubu acik olmali'
+	assert e.sv.mode == .move, 'drag group must be open'
 	cc_agent_load(mut srv, path)
-	// Yukleme karesi: secim ve grup duser; geri alma gecmisi yeni dunyaninkidir (bos).
+	// Load frame: the selection and group drop; the undo history belongs to the new world (empty).
 	cc_frame(mut c, mut e, mut srv, cc_held(ox + 60, oy))
 	has, _ := e.sv.selected()
-	assert !has, 'yukleme sonrasi secim dusmeli'
-	assert e.sv.mode == .idle && !e.ins.grouping, 'surukleme durmali'
+	assert !has, 'selection must drop after load'
+	assert e.sv.mode == .idle && !e.ins.grouping, 'drag must stop'
 	id := cc_first_entity(&srv)
 	x0 := cc_field(&srv, id, ecs.transform_id, 'x')
 	undo0 := cc_undo_count(&srv)
-	// Basili fare yeni konumlara gider, sonra Esc ve birakma: yeni dunyaya hicbir yazim gitmez.
+	// The held mouse moves to new positions, then Esc and release: no write reaches the new world.
 	cc_frame(mut c, mut e, mut srv, cc_held(ox + 90, oy))
 	cc_gizmo_cancel(mut c, mut e, mut srv, ox + 90, oy)
-	assert cc_field(&srv, id, ecs.transform_id, 'x') == x0, 'yeni dunya degismemeli'
-	assert cc_undo_count(&srv) == undo0, 'ek geri alma adimi olusmamali: ${cc_undo_count(&srv)} ${undo0}'
-	assert !e.note_text().contains('geri alma'), 'sahte geri alma bildirimi: ${e.note_text()}'
+	assert cc_field(&srv, id, ecs.transform_id, 'x') == x0, 'new world must not change'
+	assert cc_undo_count(&srv) == undo0, 'no extra undo step may be created: ${cc_undo_count(&srv)} ${undo0}'
+	assert !e.note_text().contains('undo'), 'spurious undo notice: ${e.note_text()}'
 }
 
-// sim.reset secili varlikta: secim duser, geri alma adimi eklenmez, yeni dunyaya yazilmaz.
+// sim.reset with a selected entity: the selection drops, no undo step is added, nothing is written to the new world.
 fn test_agent_reset_with_selection_clears_selection() {
 	mut srv := cc_server()
 	defer {
@@ -364,21 +364,21 @@ fn test_agent_reset_with_selection_clears_selection() {
 	r := cc_warm(mut c, mut e, mut srv)
 	cc_select_at_origin(mut c, mut e, mut srv, r)
 	has0, _ := e.sv.selected()
-	assert has0, 'secim yapilmali'
+	assert has0, 'a selection must be made'
 	ox, oy := e.cam.world_to_screen(r, 0, 0)
 	cc_gizmo_drag_start(mut c, mut e, mut srv, ox + 40, oy)
 	cc_agent_reset(mut srv)
-	// Ajan sıfırlamadan sonra yeni varlık kurar: kimlik eskisiyle aynı olabilir (seçim yanlışlıkla canlı görünür).
+	// The agent builds a new entity after the reset: the id may match the old one (the selection would wrongly look alive).
 	_ = cc_spawn(mut srv, 7, 7, 4)
 	cc_frame(mut c, mut e, mut srv, cc_held(ox + 90, oy))
 	has, _ := e.sv.selected()
-	assert !has, 'sifirlama sonrasi secim dusmeli'
+	assert !has, 'selection must drop after reset'
 	assert e.sv.mode == .idle && !e.ins.grouping
-	assert cc_undo_count(&srv) == 1, 'sifirlamada yalniz ajanin spawn adimi olmali: ${cc_undo_count(&srv)}'
-	assert srv.world().alive_count() == 1, 'yeni dunya yalniz ajanin varligini icermeli'
+	assert cc_undo_count(&srv) == 1, 'only the agent spawn step must exist on reset: ${cc_undo_count(&srv)}'
+	assert srv.world().alive_count() == 1, 'the new world must contain only the agent entity'
 }
 
-// Basili fare (sol tus) konumu; basis ani degil, suruklemenin ara karesi.
+// Position with the mouse (left button) held: not the moment of the press but an intermediate frame of the drag.
 fn cc_held(x f32, y f32) ui.Input {
 	mut inp := ui.Input{ mouse_x: x, mouse_y: y }
 	inp.down[0] = true

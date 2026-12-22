@@ -12,13 +12,13 @@ import kernels
 import bench.m5scene
 import bench.benchkit
 
-// M6a benchmark: VScript betiği tick'te 100k varlık üzerinde. Senaryo A: Transform + Body + Sprite (collider ve temas yok; fizik hattı yine de çalışır).
-// Senaryo B: M5 sahnesi (fizik + betik). Betik: Body.vx okur, dallanır, Sprite.g'ye bir yazma komutu üretir.
-// Betik aşaması sim.script_phase_ns ile ölçülür (set_script_timing). Veri splitmix64 ile tohumdan üretilir.
+// M6a benchmark: VScript script on 100k entities per tick. Scenario A: Transform + Body + Sprite (no collider or contacts; the physics pipeline still runs).
+// Scenario B: M5 scene (physics + script). The script reads Body.vx, branches, and emits one write command to Sprite.g.
+// The script stage is measured with sim.script_phase_ns (set_script_timing). Data is generated from a seed with splitmix64.
 const suite_name = 'm6_vscript'
 const seed = u64(0x6A)
 const entity_count = 100_000
-// Betik tick başına 100k yazma üretir; varsayılan 65 536 kuyruğa sığmaz.
+// The script emits 100k writes per tick, which do not fit in the default queue of 65,536.
 const queue_capacity = u32(131_072)
 const warmup = 120
 const ticks = 600
@@ -37,13 +37,13 @@ fn (mut r Rng) next() u64 {
 	return z ^ (z >> 31)
 }
 
-// [lo, hi) araliginda f32; ust 24 bit.
+// f32 in [lo, hi); top 24 bits.
 fn (mut r Rng) f32_in(lo f32, hi f32) f32 {
 	x := r.next()
 	return lo + (hi - lo) * f32(u32(x >> 40)) / f32(1 << 24)
 }
 
-// Sonuc ozeti: tek senaryonun tick, betik, fizik ve komut sayisi olcumleri.
+// Result summary: the tick, script, physics and command measurements of a single scenario.
 struct Run {
 	name      string
 	entities  int
@@ -58,8 +58,8 @@ struct Run {
 }
 
 fn fidx(reg &ecs.Registry, comp u16, name string) u16 {
-	c := reg.component(comp) or { panic('bilesen yok') }
-	return c.field_index(name) or { panic('alan yok: ${name}') }
+	c := reg.component(comp) or { panic('no such component') }
+	return c.field_index(name) or { panic('no field: ${name}') }
 }
 
 fn set_cmd(comp u16, field u16, e ecs.EntityID, v f32) cmd.Command {
@@ -82,17 +82,17 @@ fn add_cmd(comp u16, e ecs.EntityID) cmd.Command {
 	}
 }
 
-// Komutlari kuyruk kapasitesi kadar parcalar halinde iter: push, flush. Her batch tamamen ok olmali.
+// Pushes the commands in chunks of the queue capacity, flushing after each chunk. Each batch must be fully accepted.
 fn push_batched(mut s sim.Sim, cmds []cmd.Command) {
 	for start := 0; start < cmds.len; start += int(queue_capacity) {
 		end := if start + int(queue_capacity) < cmds.len { start + int(queue_capacity) } else { cmds.len }
 		for i in start .. end {
 			if s.push(cmds[i]) != .ok {
-				panic('komut kuyruga sigmadi')
+				panic('command did not fit in the queue')
 			}
 		}
 		if s.flush() != u32(end - start) {
-			panic('komut batch: beklenenden az ok')
+			panic('command batch: fewer accepted than expected')
 		}
 	}
 }
@@ -103,16 +103,16 @@ fn spawn_all(mut s sim.Sim, n int) []ecs.EntityID {
 		end := if base + int(queue_capacity) < n { base + int(queue_capacity) } else { n }
 		for _ in base .. end {
 			if s.push(cmd.Command{ kind: .spawn, source: .editor }) != .ok {
-				panic('spawn kuyruga sigmadi')
+				panic('spawn did not fit in the queue')
 			}
 		}
 		if s.flush() != u32(end - base) {
-			panic('spawn: beklenenden az ok')
+			panic('spawn: fewer accepted than expected')
 		}
 		for i in base .. end {
 			r := s.queue.result(u32(i - base))
 			if r.status != .ok {
-				panic('spawn basarisiz')
+				panic('spawn failed')
 			}
 			ids[i] = r.entity
 		}
@@ -120,7 +120,7 @@ fn spawn_all(mut s sim.Sim, n int) []ecs.EntityID {
 	return ids
 }
 
-// Senaryo A: 100k varlik, Transform + Body + Sprite; Body.vx -10..10 arasi (dal iki yana gider).
+// Scenario A: 100k entities, Transform + Body + Sprite; Body.vx between -10 and 10 (the branch goes both ways).
 fn setup_a(mut s sim.Sim, reg &ecs.Registry) {
 	ids := spawn_all(mut s, entity_count)
 	b_vx := fidx(reg, ecs.body_id, 'vx')
@@ -145,26 +145,26 @@ fn config_a() sim.Config {
 	}
 }
 
-// Calisma: taze Sim, kurulum, betik yukleme, ısınma, olcum. Tum olcumler tick sonrasi okunur.
+// Run: fresh Sim, setup, script load, warmup, measurement. All measurements are read after the tick.
 fn run_scenario(reg &ecs.Registry, scene_b bool) Run {
 	sc := m5scene.bench_scene()
 	cfg := if scene_b { m5scene.config(sc, kernels.Simd.auto) } else { config_a() }
 	need := cfg.bytes_needed(reg)
-	region := memory.reserve(need) or { panic('bolge ayrilamadi') }
+	region := memory.reserve(need) or { panic('could not reserve region') }
 	defer {
 		memory.release(region)
 	}
 	mut arena := memory.LinearArena.new(region, need)
-	mut s := sim.Sim.new(mut arena, reg, cfg) or { panic('sim kurulamadi') }
+	mut s := sim.Sim.new(mut arena, reg, cfg) or { panic('could not build sim') }
 	if scene_b {
 		m5scene.build_scene(mut s, reg, sc)
 	} else {
 		setup_a(mut s, reg)
 	}
 	res := vscript.compile('m6', rule_src, reg)
-	ch := res.chunk or { panic('derleme hatasi: ${res.errors}') }
+	ch := res.chunk or { panic('compile error: ${res.errors}') }
 	s.load_script('m6', ch) or { panic(err) }
-	mem := arena.used() + s.script_region_bytes() // betik bölgesi arenanın dışındadır
+	mem := arena.used() + s.script_region_bytes() // the script region lies outside the arena
 	for _ in 0 .. warmup {
 		s.step()
 	}
@@ -188,16 +188,16 @@ fn run_scenario(reg &ecs.Registry, scene_b bool) Run {
 	}
 	errs := s.runtime_errors(0)
 	if errs.len > 0 {
-		panic('betik calisma hatasi: ${errs.len}')
+		panic('script run error: ${errs.len}')
 	}
 	out := Run{
-		name:      if scene_b { 'B_m5_fizik_betik' } else { 'A_100k_betik' }
+		name:      if scene_b { 'B_m5_physics_script' } else { 'A_100k_script' }
 		entities:  if scene_b { sc.discs } else { entity_count }
-		total:     benchkit.summarize(total) or { panic('ornek yok') }
-		script:    benchkit.summarize(script) or { panic('ornek yok') }
-		barrier:   benchkit.summarize(barrier) or { panic('ornek yok') }
-		physics:   if scene_b { benchkit.summarize(phys) or { panic('ornek yok') } } else { none }
-		commands:  benchkit.summarize(cmds) or { panic('ornek yok') }
+		total:     benchkit.summarize(total) or { panic('no samples') }
+		script:    benchkit.summarize(script) or { panic('no samples') }
+		barrier:   benchkit.summarize(barrier) or { panic('no samples') }
+		physics:   if scene_b { benchkit.summarize(phys) or { panic('no samples') } } else { none }
+		commands:  benchkit.summarize(cmds) or { panic('no samples') }
 		mem_bytes: mem
 		hash:      s.state_hash()
 		queue_cap: cfg.queue_capacity
@@ -208,16 +208,16 @@ fn run_scenario(reg &ecs.Registry, scene_b bool) Run {
 
 fn print_run(r Run) {
 	println('')
-	println('senaryo ${r.name}: ${r.entities} varlik, bellek ${r.mem_bytes / 1048576} MiB, queue_capacity ${r.queue_cap}')
-	println('asama                  min(us)  medyan(us)   p99(us)  medyan ns/varlik')
-	row('tick (toplam)', r.total, r.entities)
-	row('betik (on_tick)', r.script, r.entities)
-	row('bariyer (flush)', r.barrier, r.entities)
+	println('scenario ${r.name}: ${r.entities} entities, memory ${r.mem_bytes / 1048576} MiB, queue_capacity ${r.queue_cap}')
+	println('stage                  min(us)  median(us)   p99(us)  median ns/entity')
+	row('tick (total)', r.total, r.entities)
+	row('script (on_tick)', r.script, r.entities)
+	row('barrier (flush)', r.barrier, r.entities)
 	if p := r.physics {
-		row('fizik (toplam)', p, r.entities)
+		row('physics (total)', p, r.entities)
 	}
-	println('komut/tick: medyan ${r.commands.median_ns}, p99 ${r.commands.p99_ns}, min ${r.commands.min_ns}')
-	println('durum hash: 0x${r.hash:016x}')
+	println('commands/tick: median ${r.commands.median_ns}, p99 ${r.commands.p99_ns}, min ${r.commands.min_ns}')
+	println('state hash: 0x${r.hash:016x}')
 }
 
 fn row(name string, x benchkit.Stats, entities int) {
@@ -237,7 +237,7 @@ fn results_of(r Run) []benchkit.Result {
 		seed:           seed
 	}
 	out << benchkit.Result{
-		name:           'betik_${r.name}'
+		name:           'script_${r.name}'
 		entities:       u32(r.entities)
 		ops_per_sample: 1
 		stats:          r.script
@@ -245,7 +245,7 @@ fn results_of(r Run) []benchkit.Result {
 		seed:           seed
 	}
 	out << benchkit.Result{
-		name:           'bariyer_${r.name}'
+		name:           'barrier_${r.name}'
 		entities:       u32(r.entities)
 		ops_per_sample: 1
 		stats:          r.barrier
@@ -254,7 +254,7 @@ fn results_of(r Run) []benchkit.Result {
 	}
 	if p := r.physics {
 		out << benchkit.Result{
-			name:           'fizik_${r.name}'
+			name:           'physics_${r.name}'
 			entities:       u32(r.entities)
 			ops_per_sample: 1
 			stats:          p
@@ -267,7 +267,7 @@ fn results_of(r Run) []benchkit.Result {
 
 fn main() {
 	label := if os.args.len > 1 { os.args[1] } else { 'local' }
-	reg := ecs.core_registry() or { panic('registry kurulamadi') }
+	reg := ecs.core_registry() or { panic('could not build registry') }
 
 	a := run_scenario(&reg, false)
 	b := run_scenario(&reg, true)
@@ -284,7 +284,7 @@ fn main() {
 		v_version: 'V 0.5.2 ' + @VHASH
 		results:   results
 	}
-	path := benchkit.write_report(report, benchkit.results_dir()) or { panic('rapor yazilamadi: ${err}') }
+	path := benchkit.write_report(report, benchkit.results_dir()) or { panic('could not write report: ${err}') }
 	println('')
-	println('rapor: ${path}')
+	println('report: ${path}')
 }

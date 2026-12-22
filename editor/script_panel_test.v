@@ -7,7 +7,7 @@ import sim
 import time
 import ui
 
-// Betik paneli testleri (M6c Görev 5): gerçek Server + Context, sentetik fare kareleri (GL yok).
+// Script panel tests (M6c Task 5): real Server + Context, synthetic mouse frames (no GL).
 
 const sp_good = '@event on_tick(e) with Body, Sprite {\n e.Sprite.g = 0.5\n}\n'
 const sp_good2 = '@event on_tick(e) with Body, Sprite {\n e.Sprite.g = 0.75\n}\n'
@@ -24,18 +24,18 @@ fn sp_put(path string, src string) {
 
 fn sp_load(mut srv protocol.Server, name string, path string) string {
 	return srv.handle('{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"${name}","path":"${path}"}}') or {
-		panic('yanit yok')
+		panic('no response')
 	}
 }
 
 fn sp_list(mut srv protocol.Server) string {
-	// Yanıt istek arenasında yaşar: sonraki istek üzerine yazar, kopyalanır.
-	return (srv.handle('{"jsonrpc":"2.0","id":2,"method":"script.list"}') or { panic('yanit yok') }).clone()
+	// The response lives in the request arena: the next request overwrites it, so it is copied.
+	return (srv.handle('{"jsonrpc":"2.0","id":2,"method":"script.list"}') or { panic('no response') }).clone()
 }
 
 fn sp_rpc(mut srv protocol.Server, method string, params string) {
 	_ = srv.handle('{"jsonrpc":"2.0","id":3,"method":"${method}","params":${params}}') or {
-		panic('yanit yok')
+		panic('no response')
 	}
 }
 
@@ -62,7 +62,7 @@ fn sp_mouse(x f32, y f32, down bool, pressed bool, released bool) ui.Input {
 	return inp
 }
 
-// Üzerine gel, bas, bırak (üç kare).
+// Hover, press, release (three frames).
 fn sp_click(mut c ui.Context, mut e Editor, mut srv protocol.Server, r ui.Rect) {
 	x := r.x + r.w / 2
 	y := r.y + r.h / 2
@@ -102,15 +102,15 @@ fn test_panel_lists_scripts() {
 	assert e.script_name(0) == 'rule'
 	assert e.script_handlers(0) == 1
 	assert e.script_status(0) == 'ok'
-	r := e.script_row_rect('rule') or { panic('satır yok') }
+	r := e.script_row_rect('rule') or { panic('no row') }
 	assert r.w > 100 && r.h > 20
-	rr := e.script_reload_rect('rule') or { panic('yenile yok') }
-	dr := e.script_remove_rect('rule') or { panic('kaldır yok') }
+	rr := e.script_reload_rect('rule') or { panic('no reload') }
+	dr := e.script_remove_rect('rule') or { panic('no unload') }
 	assert rr.w > 0 && dr.w > 0 && rr.x < dr.x
-	// Düğmeler satırın içinde ve satır sol sütunda (x < 240).
+	// The buttons are inside the row, and the row is in the left column (x < 240).
 	assert rr.x >= r.x && dr.x + dr.w <= r.x + r.w + 0.5
 	assert r.x + r.w <= 241
-	l := e.script_load_rect() or { panic('yükle yok') }
+	l := e.script_load_rect() or { panic('no load button') }
 	assert l.w > 0
 }
 
@@ -129,10 +129,10 @@ fn test_reload_button_sends_reload() {
 	sp_idle(mut c, mut e, mut srv, 3, 0)
 	before := sp_list(mut srv)
 	sp_put(p, sp_good2)
-	sp_click(mut c, mut e, mut srv, e.script_reload_rect('rule') or { panic('yenile yok') })
+	sp_click(mut c, mut e, mut srv, e.script_reload_rect('rule') or { panic('no reload') })
 	after := sp_list(mut srv)
 	assert before != after
-	assert e.note_text().contains('yeniden yüklendi'), e.note_text()
+	assert e.note_text().contains('reloaded'), e.note_text()
 	assert e.note_text().contains('rule')
 }
 
@@ -150,11 +150,11 @@ fn test_remove_button_unloads() {
 	mut e := Editor.new('')
 	sp_idle(mut c, mut e, mut srv, 3, 0)
 	assert srv.script_count() == 1
-	sp_click(mut c, mut e, mut srv, e.script_remove_rect('rule') or { panic('kaldır yok') })
+	sp_click(mut c, mut e, mut srv, e.script_remove_rect('rule') or { panic('no unload') })
 	assert srv.script_count() == 0
 	sp_idle(mut c, mut e, mut srv, 2, 100)
 	assert e.script_count() == 0
-	assert e.note_text().contains('kaldırıldı')
+	assert e.note_text().contains('unloaded')
 }
 
 fn test_compile_errors_shown() {
@@ -199,18 +199,18 @@ fn test_runtime_errors_shown() {
 	assert n == 8, '${n}'
 	assert e.script_runtime_text(0).contains('E_FUEL'), e.script_runtime_text(0)
 	assert e.script_runtime_text(8) == ''
-	// En yeni üstte: tick'ler azalır.
+	// Newest on top: ticks decrease.
 	t0 := e.script_runtime_text(0).all_before(' ').trim_left('t').int()
 	t7 := e.script_runtime_text(7).all_before(' ').trim_left('t').int()
 	assert t0 > t7, '${t0} ${t7}'
-	// Tick değişmedikçe yoklanmaz; kayıtlar çoğalmaz.
+	// Not polled unless the tick changes; records do not pile up.
 	sp_idle(mut c, mut e, mut srv, 2, 600)
 	assert e.script_runtime_count() == 8
 	assert e.script_runtime_text(0).all_before(' ').trim_left('t').int() == t0
-	// Yeni tick'ler yoklamayla gelir, ama ilk yoklamadan (0. ms) sonra 500 ms dolmadan değil.
+	// New ticks arrive by polling, but not before 500 ms has passed since the first poll (0 ms).
 	sp_rpc(mut srv, 'sim.step', '{"n":2}')
 	sp_idle(mut c, mut e, mut srv, 1, 100)
-	assert e.script_runtime_text(0).all_before(' ').trim_left('t').int() == t0, 'henüz 500 ms dolmadı'
+	assert e.script_runtime_text(0).all_before(' ').trim_left('t').int() == t0, 'the 500 ms has not yet elapsed'
 	sp_idle(mut c, mut e, mut srv, 1, 700)
 	assert e.script_runtime_text(0).all_before(' ').trim_left('t').int() > t0
 	assert e.script_runtime_count() == 8
@@ -228,7 +228,7 @@ fn test_load_via_prompt() {
 	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
 	mut e := Editor.new('')
 	sp_idle(mut c, mut e, mut srv, 3, 0)
-	sp_click(mut c, mut e, mut srv, e.script_load_rect() or { panic('yükle yok') })
+	sp_click(mut c, mut e, mut srv, e.script_load_rect() or { panic('no load button') })
 	assert e.file_field == .script_load
 	assert e.field.str() == ''
 	e.field.set(p)
@@ -237,7 +237,7 @@ fn test_load_via_prompt() {
 	assert srv.script_count() == 1
 	stem := os.file_name(p).all_before_last('.')
 	assert srv.script_info_at(0).name == stem
-	assert e.note_text().contains('yüklendi')
+	assert e.note_text().contains('loaded')
 	sp_idle(mut c, mut e, mut srv, 2, 100)
 	assert e.script_name(0) == stem
 }
@@ -258,7 +258,7 @@ fn test_layout_gen_resets_inspector_errors() {
 	e.ins.set_range_err(ecs.EntityID(0), 0, 0, 'X', ecs.FieldSchema{})
 	e.ins.group_comp = 5
 	assert e.ins.errs[0].used
-	// Rozet harfleri eski kayıttan.
+	// Badge letters left over from the old registry.
 	sp_set_letter(mut e, 0, `?`)
 	gen := srv.layout_generation()
 	sp_put(p, '@component Health { hp f32\n armor i32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n')
@@ -270,13 +270,13 @@ fn test_layout_gen_resets_inspector_errors() {
 	}
 	assert e.ins.group_comp == 0
 	assert sp_letter(&e, 0) == `T`
-	// Aynı sayaçta yeniden sıfırlanmaz.
+	// Not reset again with the same counter.
 	e.ins.set_range_err(ecs.EntityID(0), 0, 0, 'X', ecs.FieldSchema{})
 	sp_idle(mut c, mut e, mut srv, 2, 200)
 	assert e.ins.errs[0].used
 }
 
-// Çalışma hatası halkası betik başınadır: gürültücü betik seçili olmayanın hatasını silmez.
+// The runtime error ring belongs to each script: the noisy script does not erase the error of an unselected one.
 fn test_runtime_errors_per_selected_script() {
 	mut srv := sp_server()
 	pa := sp_path('noisy')
@@ -300,14 +300,14 @@ fn test_runtime_errors_per_selected_script() {
 	sp_idle(mut c, mut e, mut srv, 3, 0)
 	assert e.script_selected() == 'noisy'
 	assert e.script_runtime_count() == 8
-	// quiet seçilir: tek hatası, gürültücünün 13 hatasına rağmen görünür.
-	sp_click(mut c, mut e, mut srv, e.script_row_rect('quiet') or { panic('satır yok') })
+	// quiet is selected: its single error is visible despite the noisy script's 13 errors.
+	sp_click(mut c, mut e, mut srv, e.script_row_rect('quiet') or { panic('no row') })
 	sp_idle(mut c, mut e, mut srv, 2, 100)
 	assert e.script_selected() == 'quiet'
 	assert e.script_runtime_count() == 1, '${e.script_runtime_count()}'
 	assert e.script_runtime_text(0).contains('E_FUEL')
-	// Geri dönüş: noisy yeniden dolar.
-	sp_click(mut c, mut e, mut srv, e.script_row_rect('noisy') or { panic('satır yok') })
+	// Back to it: noisy fills up again.
+	sp_click(mut c, mut e, mut srv, e.script_row_rect('noisy') or { panic('no row') })
 	sp_idle(mut c, mut e, mut srv, 2, 200)
 	assert e.script_runtime_count() == 8
 }
@@ -316,7 +316,7 @@ fn sp_load_inline(mut srv protocol.Server, name string) {
 	sp_rpc(mut srv, 'script.load', '{"name":"${name}","source":"@event on_tick(e) with Body {\\n}\\n"}')
 }
 
-// Çok betik: satır bloğu kendi kutusunda kaydırılır; son satıra ulaşılır ve tıklanır; hata alanı kalır.
+// Many scripts: the row block scrolls in its own box; the last row can be reached and clicked; the error area stays.
 fn test_many_scripts_rows_scroll_and_click() {
 	mut srv := sp_server()
 	p := sp_path('many')
@@ -336,14 +336,14 @@ fn test_many_scripts_rows_scroll_and_click() {
 	mut e := Editor.new('')
 	sp_idle(mut c, mut e, mut srv, 3, 0)
 	assert e.script_selected() == 'bad'
-	assert e.script_error_text(0) != '', 'hata alanı satır sayısından bağımsız görünür'
-	errs_r := c.last_rect('script_errs') or { panic('hata alanı yok') }
-	assert errs_r.h >= 2 * atl.line_height(.caption), 'hata alanı en az iki satır: ${errs_r.h}'
-	panel_top := (e.script_load_rect() or { panic('yükle yok') }).y
+	assert e.script_error_text(0) != '', 'the error area is visible regardless of the row count'
+	errs_r := c.last_rect('script_errs') or { panic('no error area') }
+	assert errs_r.h >= 2 * atl.line_height(.caption), 'error area at least two lines: ${errs_r.h}'
+	panel_top := (e.script_load_rect() or { panic('no load button') }).y
 	panel_bottom := panel_top + e.sp.h
-	first := e.script_row_rect('bad') or { panic('satır yok') }
-	// Son satır başta panelin dışında (kırpılı); tekerlekle gelir.
-	last0 := e.script_row_rect('s10') or { panic('satır yok') }
+	first := e.script_row_rect('bad') or { panic('no row') }
+	// The last row is outside the panel at the start (clipped); it comes in with the wheel.
+	last0 := e.script_row_rect('s10') or { panic('no row') }
 	assert last0.y + last0.h > panel_bottom
 	mut inp := ui.Input{
 		mouse_x: first.x + first.w / 2
@@ -352,14 +352,14 @@ fn test_many_scripts_rows_scroll_and_click() {
 	inp.wheel_y = -10
 	sp_frame(mut c, mut e, mut srv, inp)
 	sp_idle(mut c, mut e, mut srv, 2, 100)
-	last := e.script_row_rect('s10') or { panic('satır yok') }
+	last := e.script_row_rect('s10') or { panic('no row') }
 	assert last.y + last.h <= panel_bottom + 0.5, '${last.y + last.h} > ${panel_bottom}'
 	assert last.y >= panel_top
 	sp_click(mut c, mut e, mut srv, last)
 	assert e.script_selected() == 's10'
 }
 
-// Çok uzun dosya adı hata satırı tamponunu doldurur: bölümler geçersiz olsa da kare çizilir ve metin korunur.
+// A very long file name fills the error line buffer: the frame is still drawn when its segments are invalid, and the text is kept.
 fn test_long_file_label_does_not_break_error_row() {
 	mut srv := sp_server()
 	long := 'a'.repeat(150)
@@ -380,12 +380,12 @@ fn test_long_file_label_does_not_break_error_row() {
 	assert t.starts_with('aaaa'), t
 	assert t.len > 100
 	assert e.sp.ce_b[0] <= t.len
-	// Kare sağlam: düğüm sayısı makul, çökme yok.
+	// The frame is sound: the node count is reasonable, no crash.
 	sp_idle(mut c, mut e, mut srv, 2, 100)
 	assert c.node_count() > 10
 }
 
-// Paneldeki "yükle" aynı dosya adlı başka yoldan bir betiği sessizce değiştirmez: hata görünür, hiçbir şey gönderilmez.
+// The panel's "load" does not silently replace a script from another path with the same file name: the error is visible and nothing is sent.
 fn test_load_same_stem_other_path_refused() {
 	mut srv := sp_server()
 	da := os.join_path(os.temp_dir(), 'vcore_sp_dira_${os.getpid()}').replace('\\', '/')
@@ -410,11 +410,11 @@ fn test_load_same_stem_other_path_refused() {
 	e.show_field(.script_load)
 	e.field.set(pb)
 	e.field_commit(mut srv)
-	assert sp_list(mut srv) == before, 'betik değişmemeli'
+	assert sp_list(mut srv) == before, 'script must not change'
 	assert srv.script_info_at(0).path == pa
 	assert e.flash_text().contains('health.vs'), e.flash_text()
 	assert e.flash_text().contains('dirb') == false && e.flash_text().contains('dira'), e.flash_text()
-	// Aynı dosya (ters eğik çizgi / büyük harf farkıyla) yine yeniden yükleme sayılır.
+	// The same file (with a backslash / different letter case) still counts as a reload.
 	e.flash_len = 0
 	sp_put(pa, sp_good2)
 	e.field.set(pa.replace('/', '\\'))
@@ -423,7 +423,8 @@ fn test_load_same_stem_other_path_refused() {
 	assert sp_list(mut srv) != before
 }
 
-// Paneldeki yeniden yükleme düğmesi düzeni göçürünce inspector alan hataları aynı karede sıfırlanır (bir kare bayat kalmaz).
+// When the panel's reload button migrates the component layout, Inspector field errors reset on the same frame (not
+// even one stale frame).
 fn test_panel_reload_resets_inspector_errors_same_frame() {
 	mut srv := sp_server()
 	p := sp_path('m7')
@@ -441,12 +442,12 @@ fn test_panel_reload_resets_inspector_errors_same_frame() {
 	assert e.ins.errs[0].used
 	sp_put(p, '@component Health { hp f32\n armor i32 }\n@event on_tick(e) with Health {\n e.Health.hp = 1\n}\n')
 	gen := srv.layout_generation()
-	sp_click(mut c, mut e, mut srv, e.script_reload_rect('hp') or { panic('yenile yok') })
+	sp_click(mut c, mut e, mut srv, e.script_reload_rect('hp') or { panic('no reload') })
 	assert srv.layout_generation() == gen + 1
-	assert !e.ins.errs[0].used, 'göçten sonraki aynı karede sıfırlanmalı'
+	assert !e.ins.errs[0].used, 'must reset on the same frame after the migration'
 }
 
-// İzleyicinin reddedilen yeniden yüklemesi (kayıt sürüyor) satırda görünür; kayıt bitince silinir.
+// The watcher's rejected reload (recording in progress) is shown on the row; it is removed when the recording ends.
 fn test_watcher_refusal_shown_in_panel() {
 	mut srv := sp_server()
 	p := sp_path('refuse')
@@ -469,7 +470,7 @@ fn test_watcher_refusal_shown_in_panel() {
 	assert srv.poll_scripts(250_000_000) == 0
 	assert srv.poll_scripts(500_000_000) == 1
 	sp_idle(mut c, mut e, mut srv, 2, 100)
-	assert e.script_refusal_text(0).contains('kayıt'), e.script_refusal_text(0)
+	assert e.script_refusal_text(0).contains('recording'), e.script_refusal_text(0)
 	assert e.script_status(0) == 'ok'
 	sp_rpc(mut srv, 'record.stop', '{"path":"${rec}"}')
 	assert srv.poll_scripts(750_000_000) == 1

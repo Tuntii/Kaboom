@@ -2,14 +2,14 @@ module physics
 
 import memory
 
-// -d track_heap ile çalıştırıldığında build'in sıfır heap tahsisi yaptığını kanıtlar.
+// Proves that Grid.build makes zero heap allocations when run with -d track_heap.
 fn test_grid_build_no_alloc() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap ile calistir')
+		eprintln('skipped: run with -d track_heap')
 		return
 	}
-	// Kanca gerçekten sayıyor mu?
-	x := 'canli mi'.repeat(3)
+	// Does the hook really count?
+	x := 'is it alive'.repeat(3)
 	before0 := memory.heap_alloc_count()
 	_ = x + '!'
 	assert memory.heap_alloc_count() > before0
@@ -22,7 +22,7 @@ fn test_grid_build_no_alloc() {
 		py[i] = f32(i % 97) * 0.5
 	}
 	need := Grid.bytes_needed(n)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, need)
 	mut g := Grid.new(mut a, n) or { panic('Grid.new none') }

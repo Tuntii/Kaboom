@@ -1,11 +1,11 @@
 module vscript
 
-// 32 bit buyruk: [C:8 | B:8 | A:8 | op:8] (iABC), [Bx:16 | A:8 | op:8] (iABx),
-// iAsBx: Bx alanı işaretli ofset taşır, sBx = Bx - 32767.
+// 32-bit instruction: [C:8 | B:8 | A:8 | op:8] (iABC), [Bx:16 | A:8 | op:8] (iABx),
+// iAsBx: the Bx field carries a signed offset, sBx = Bx - 32767.
 pub enum Opcode as u8 {
 	move         = 0x01 // R[A] = R[B]
 	loadk        = 0x02 // R[A] = K[Bx]
-	loadnil      = 0x03 // R[A .. A+B) = nil (B = kayıtçı sayısı)
+	loadnil      = 0x03 // R[A .. A+B) = nil (B = number of registers)
 	loadbool     = 0x04 // R[A] = (B != 0)
 	add          = 0x05 // R[A] = R[B] + R[C]
 	sub          = 0x06
@@ -17,10 +17,10 @@ pub enum Opcode as u8 {
 	eq           = 0x0C // R[A] = (R[B] == R[C]) bool
 	lt           = 0x0D // R[A] = (R[B] <  R[C]) bool
 	le           = 0x0E // R[A] = (R[B] <= R[C]) bool
-	jmp          = 0x0F // pc += sBx (pc, buyruğun ardındaki adrestir)
-	test         = 0x10 // R[A] yanlışsa pc += sBx (A bool değilse hata)
+	jmp          = 0x0F // pc += sBx (pc is the address after the instruction)
+	test         = 0x10 // if R[A] is false, pc += sBx (error if A is not a bool)
 	get_field    = 0x11 // R[A] = fields[C](R[B])
-	set_field    = 0x12 // set_field komutu: varlık R[A], fields[B], değer R[C]
+	set_field    = 0x12 // set_field command: entity R[A], fields[B], value R[C]
 	call_builtin = 0x13 // R[A] = builtin[B](R[A+1 ..= A+C])
 	ret          = 0xFF
 }
@@ -88,15 +88,15 @@ pub fn fits_sbx(sbx int) bool {
 	return sbx >= -sbx_bias && sbx <= 65535 - sbx_bias
 }
 
-// Aralık dışı ofset derleyici hatasıdır; burada sessizce kırpmak yerine panik.
+// An out-of-range offset is a compiler error; panic here instead of silently clipping it.
 pub fn encode_asbx(op Opcode, a u8, sbx int) u32 {
 	if !fits_sbx(sbx) {
-		panic('sBx aralık dışı: ${sbx}')
+		panic('sBx out of range: ${sbx}')
 	}
 	return encode_abx(op, a, u16(sbx + sbx_bias))
 }
 
-// Geçerliliği derleyici garanti eder; bilinmeyen bayt için opcode_from kullanın.
+// The compiler guarantees validity; for an unknown byte use opcode_from.
 @[inline]
 pub fn decode_op(i u32) Opcode {
 	return unsafe { Opcode(u8(i & 0xFF)) }

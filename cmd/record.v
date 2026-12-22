@@ -3,22 +3,23 @@ module cmd
 import os
 import memory
 
-// Dosya başlığı: magic "VCRC", 32 bayt. Sürüm 2 gövdesi: start_tick u64, snapshot_len u64, snapshot, girdiler.
-// Sürüm 1 (yalnız girdiler, boş dünya, tick 0) okunmaya devam eder. Ham baytlar doğal sırada (x86'da küçük-uçlu) yazılır.
+// File header: magic "VCRC", 32 bytes. Version 2 body: start_tick u64, snapshot_len u64, snapshot, inputs. Version 1
+// (inputs only, empty world, tick 0) is still read. Raw bytes are written in natural order (little-endian on x86).
 const record_magic = u32(0x43524356)
 const record_version_1 = u32(1)
 const record_version = u32(2)
 const record_header_size = u64(32)
 const record_prefix_v2 = u64(16)
 
-// Tek kayıt: tick ve komut. 32 bayt sabit boyutlu ikili kayıt.
+// A single record: tick and command. A 32-byte fixed-size binary record.
 pub struct RecordEntry {
 pub:
 	tick u64
 	cmd  Command
 }
 
-// Dosyadan yüklenmiş ve doğrulanmış kayıt. snapshot boşsa kayıt boş dünyayla başlar (sürüm 1).
+// A recording loaded from a file and validated. If the snapshot is empty, the recording starts with an empty world
+// (version 1).
 pub struct Recording {
 pub:
 	capacity   u32
@@ -28,7 +29,7 @@ pub:
 	entries    []RecordEntry
 }
 
-// Kurulumda parent'tan bir kez ayrılan kayıt tamponu. append tick yolunda tahsis yapmaz.
+// A recording buffer allocated from parent at setup, once. append does not allocate on the tick path.
 pub struct Recorder {
 mut:
 	buf        &RecordEntry
@@ -37,7 +38,7 @@ mut:
 	active     bool
 	overflow   bool
 	start_tick u64
-	// Kayıt başladığında dünyanın görüntüsü; stop'ta serbest bırakılır.
+	// The world snapshot when recording starts; released on stop.
 	snap []u8
 }
 
@@ -49,7 +50,8 @@ pub fn Recorder.new(mut parent memory.LinearArena, capacity u32) ?Recorder {
 	}
 }
 
-// Yeni kayda başlar: önceki kayıt ve taşma durumu silinir. snapshot, start_tick anındaki dünyanın görüntüsüdür.
+// Starts a new recording: the previous recording and overflow state are cleared. snapshot is the world snapshot at
+// start_tick.
 pub fn (mut r Recorder) start(snapshot []u8, start_tick u64) {
 	r.drop_snapshot()
 	r.snap = snapshot
@@ -71,7 +73,7 @@ fn (mut r Recorder) drop_snapshot() {
 	r.snap = []u8{}
 }
 
-// Tick yolu: aktif değilse no-op; tampon doluysa kayıt atılır ve overflow işaretlenir.
+// Tick path: no-op if not active; if the buffer is full the record is dropped and overflow is marked.
 pub fn (mut r Recorder) append(tick u64, c Command) {
 	if !r.active {
 		return
@@ -101,10 +103,10 @@ pub fn (r &Recorder) overflowed() bool {
 	return r.overflow
 }
 
-// Dosya I/O; tick dışındadır. Taşmış kaydı yazmaz: eksik kayıt sessizce kaydedilmez.
+// File I/O; outside the tick. Does not write an overflowed recording: an incomplete recording is not saved silently.
 pub fn (r &Recorder) save(path string, world_capacity u32, end_tick u64) ! {
 	if r.overflow {
-		return error('kayit tampon tasti, dosya yazilmadi')
+		return error('recording buffer overflowed, file not written')
 	}
 	n := int(r.count)
 	snap_len := r.snap.len
@@ -128,60 +130,60 @@ pub fn (r &Recorder) save(path string, world_capacity u32, end_tick u64) ! {
 	os.write_file_array(path, buf)!
 }
 
-// Dosyayı okur. Önce yalnızca 32 baytlık başlık okunur ve uzunluk doğrulanır; gövde ondan sonra okunur.
-// Sonra checksum ve her girdi doğrulanır: dosya güvenilmez girdi sayılır.
+// Reads the file. First only the 32-byte header is read and the length is validated; the body is read after that.
+// Then the checksum and each input are validated: the file counts as untrusted input.
 pub fn load_recording(path string) !Recording {
 	mut f := os.open(path)!
 	defer {
 		f.close()
 	}
 	mut hdr := []u8{len: int(record_header_size)}
-	got := f.read_from(0, mut hdr) or { return error('kayit dosyasi okunamadi: ${err}') }
+	got := f.read_from(0, mut hdr) or { return error('could not read recording file: ${err}') }
 	if u64(got) < record_header_size {
-		return error('kayit dosyasi cok kisa: ${got} bayt')
+		return error('recording file too short: ${got} bytes')
 	}
 	if get_u32(hdr, 0) != record_magic {
-		return error('kayit dosyasi: magic yanlis')
+		return error('recording file: wrong magic')
 	}
 	version := get_u32(hdr, 4)
 	if version != record_version_1 && version != record_version {
-		return error('kayit dosyasi: desteklenmeyen surum ${version}')
+		return error('recording file: unsupported version ${version}')
 	}
 	count := get_u64(hdr, 24)
 	size := os.file_size(path)
 	body := size - record_header_size
-	// count <= body/32 önce kontrol edilir: count*32 bu noktada taşamaz.
+	// count <= body/32 is checked first: count*32 cannot overflow at this point.
 	if count > body / 32 {
-		return error('kayit dosyasi: ${size} bayt, sayac ${count} kayit icin uyusmuyor')
+		return error('recording file: ${size} bytes do not match the record count ${count}')
 	}
 	mut data := []u8{len: int(body)}
 	if body > 0 {
-		read := f.read_from(record_header_size, mut data) or { return error('kayit dosyasi govdesi okunamadi: ${err}') }
+		read := f.read_from(record_header_size, mut data) or { return error('could not read recording file body: ${err}') }
 		if u64(read) != body {
-			return error('kayit dosyasi govdesi eksik: ${read} / ${body} bayt')
+			return error('recording file body incomplete: ${read} / ${body} bytes')
 		}
 	}
 	if record_checksum(data) != get_u32(hdr, 12) {
-		return error('kayit dosyasi: checksum mismatch')
+		return error('recording file: checksum mismatch')
 	}
-	// Sürüm 1 gövdesi yalnız girdiler; sürüm 2'de önek ve dünya görüntüsü var.
+	// Version 1 body is inputs only; in version 2 there is a prefix and a world snapshot.
 	mut start_tick := u64(0)
 	mut snapshot := []u8{}
 	mut entries_off := u64(0)
 	if version == record_version {
 		if body < record_prefix_v2 {
-			return error('kayit dosyasi: gövde ${body} bayt, önek için yetmiyor')
+			return error('recording file: body is ${body} bytes, not enough for the prefix')
 		}
 		start_tick = get_u64(data, 0)
 		snap_len := get_u64(data, 8)
 		if snap_len > body - record_prefix_v2 {
-			return error('kayit dosyasi: dünya görüntüsü uzunluğu ${snap_len} gövdeye sığmıyor')
+			return error('recording file: snapshot length ${snap_len} does not fit in the body')
 		}
 		snapshot = data[record_prefix_v2..record_prefix_v2 + snap_len].clone()
 		entries_off = record_prefix_v2 + snap_len
 	}
 	if body - entries_off != count * 32 {
-		return error('kayit dosyasi: ${size} bayt, sayac ${count} kayit icin uyusmuyor')
+		return error('recording file: ${size} bytes do not match the record count ${count}')
 	}
 	n := int(count)
 	mut entries := []RecordEntry{len: n}
@@ -191,24 +193,24 @@ pub fn load_recording(path string) !Recording {
 	mut prev_tick := start_tick
 	for i, e in entries {
 		kind := u8(e.cmd.kind)
-		if kind >= 5 {
-			return error('kayit ${i}: gecersiz komut turu ${kind}')
+		if kind >= 6 {
+			return error('record ${i}: invalid command type ${kind}')
 		}
 		source := u8(e.cmd.source)
 		if source >= 3 {
-			return error('kayit ${i}: gecersiz kaynak ${source}')
+			return error('record ${i}: invalid source ${source}')
 		}
 		if e.cmd.pad != 0 {
-			return error('kayit ${i}: pad sifir degil')
+			return error('record ${i}: pad is not zero')
 		}
 		if e.tick < prev_tick {
-			return error('kayit ${i}: tick geriye gidiyor (${e.tick} < ${prev_tick})')
+			return error('record ${i}: tick goes backwards (${e.tick} < ${prev_tick})')
 		}
 		prev_tick = e.tick
 	}
 	end_tick := get_u64(hdr, 16)
 	if end_tick < prev_tick {
-		return error('kayit dosyasi: end_tick ${end_tick} son kayit tick ${prev_tick} altinda')
+		return error('recording file: end_tick ${end_tick} is below the last record tick ${prev_tick}')
 	}
 	return Recording{
 		capacity:   get_u32(hdr, 8)
@@ -219,7 +221,7 @@ pub fn load_recording(path string) !Recording {
 	}
 }
 
-// Gövde bütünlük sağlaması: FNV-1a 64'ün alt 32 biti (bayt bayt). Başlığın reserved alanına yazılır.
+// Body integrity checksum: the low 32 bits of FNV-1a 64 (byte by byte). Written to the reserved field of the header.
 fn record_checksum(body []u8) u32 {
 	mut h := u64(0xcbf29ce484222325)
 	for b in body {

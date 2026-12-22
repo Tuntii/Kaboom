@@ -1,6 +1,7 @@
 module vscript
 
-// Sabit liste: dil belgesinde ve schema.script'te aynen yer alır. Sıra değişmez, yalnız sona eklenir.
+// Fixed list: it appears verbatim in the language reference and in schema.script. The order never changes; new
+// entries are only appended.
 pub enum ErrCode as u8 {
 	e_syntax
 	e_bad_token
@@ -18,7 +19,7 @@ pub enum ErrCode as u8 {
 	e_too_many_fields
 	e_jump_too_far
 	e_too_deep
-	// Çalışma zamanı (M6a Görev 6)
+	// Runtime (M6a Task 6)
 	e_type
 	e_div_zero
 	e_missing_component
@@ -26,14 +27,18 @@ pub enum ErrCode as u8 {
 	e_fuel
 	e_queue_full
 	e_bad_pc
-	// M6b Görev 5
+	// M6b Task 5
 	e_bad_component
 	e_component_conflict
-	// M6c Görev 2
+	// M6c Task 2
 	e_redefine_after_use
+	// Arena Task 1
+	e_unknown_key
+	// Arena Task 2
+	e_capacity
 }
 
-// Ajana giden ad: E_SYNTAX gibi.
+// Name sent to the agent, like E_SYNTAX.
 pub fn (c ErrCode) name() string {
 	return c.str().to_upper()
 }
@@ -47,7 +52,7 @@ pub:
 	len     u32
 	code    ErrCode
 	message string
-	hint    string // varsa en yakın geçerli ad
+	hint    string // nearest valid name, if any
 }
 
 pub struct CompileResult {
@@ -56,70 +61,76 @@ pub:
 	errors []CompileError
 }
 
-// ---- Derleyici mesaj şablonları (B7) ----
-// Derleyicinin ürettiği her mesaj buradaki bir şablondur; {ad} gibi yer tutucular fill() ile
-// doldurulur. reference.v hata satırlarını compile_msgs'ten üretir, reference_test.v çağrı
-// yerlerinin yalnız bu sabitleri kullandığını denetler.
+// ---- Compiler message templates (B7) ----
+// Every message the compiler produces is one of these templates; placeholders such as {name} are filled in by fill().
+// reference.v builds the error lines from compile_msgs, and reference_test.v checks that every call site
+// uses only these constants.
 
 // E_SYNTAX
-const msg_expect = '{ne} bekleniyor, {bulunan} bulundu'
-const msg_expr_expected = 'ifade bekleniyor, {bulunan} bulundu'
-const msg_stmt_end = 'deyim sonu bekleniyor, {bulunan} bulundu'
-const msg_bad_number = 'geçersiz sayı {bulunan}'
-const msg_unknown_block = 'bilinmeyen blok {ad}; yalnız @event ve @component var'
-const msg_top_level = 'üst düzeyde yalnız @event ve @component bloğu olabilir'
-const msg_empty_script = 'betik boş: en az bir @event ya da @component bekleniyor'
-const msg_expr_stmt = 'ifade deyim olarak kullanılamaz; atama ya da yerleşik çağrı bekleniyor'
+const msg_expect = '{what} expected, found {found}'
+const msg_expr_expected = 'expression expected, found {found}'
+const msg_stmt_end = 'end of statement expected, found {found}'
+const msg_bad_number = 'invalid number {found}'
+const msg_unknown_block = 'unknown block {name}; only @event and @component exist'
+const msg_top_level = 'only @event and @component blocks are allowed at top level'
+const msg_empty_script = 'empty script: at least one @event or @component expected'
+const msg_expr_stmt = 'expression cannot be used as a statement; assignment or builtin call expected'
 // E_BAD_TOKEN
-const msg_bad_char = "beklenmeyen karakter '{karakter}'"
-const msg_string_unsupported = 'string desteklenmiyor'
-const msg_unclosed_comment = 'kapanmamış blok yorumu'
-const msg_non_ascii = 'ASCII olmayan karakter'
-const msg_bad_token = 'geçersiz token'
-const msg_unclosed_string = 'kapanmamış string'
+const msg_bad_char = "unexpected character '{char}'"
+const msg_string_unsupported = 'strings are not supported'
+const msg_unclosed_comment = 'unclosed block comment'
+const msg_non_ascii = 'non-ASCII character'
+const msg_bad_token = 'invalid token'
+const msg_unclosed_string = 'unclosed string'
 // E_BAD_COMPONENT
-const msg_bad_field_type = "bilinmeyen alan tipi '{ad}'; geçerli tipler: f32, i32, bool, entity, symbol"
-const msg_dup_field = "'{bileşen}.{alan}' alanı zaten tanımlı"
-const msg_too_many_comp_fields = "'{bileşen}' bileşeni en çok 16 alan taşıyabilir"
-const msg_no_fields = "'{bileşen}' bileşeni en az bir alan içermeli"
-const msg_unknown_attr = "bilinmeyen öznitelik '{ad}'; geçerliler: min, max, unit, desc, readonly"
-const msg_range_type = "aralık yalnız f32 ve i32 alanda olabilir: '{alan}'"
-const msg_range_order = "'{alan}' alanında min, max değerinden büyük"
-const msg_bad_component = 'geçersiz bileşen tanımı: {neden}'
+const msg_bad_field_type = "unknown field type '{name}'; valid types: f32, i32, bool, entity, symbol"
+const msg_dup_field = "field '{component}.{field}' is already defined"
+const msg_too_many_comp_fields = "component '{component}' can have at most 16 fields"
+const msg_no_fields = "component '{component}' must have at least one field"
+const msg_unknown_attr = "unknown attribute '{name}'; valid: min, max, unit, desc, readonly"
+const msg_range_type = "a range is only allowed on f32 and i32 fields: '{field}'"
+const msg_range_order = "min is greater than max on field '{field}'"
+const msg_bad_component = 'invalid component definition: {reason}'
 // E_COMPONENT_CONFLICT
-const msg_component_conflict = "'{ad}' bileşeni zaten tanımlı ve düzeni farklı; çekirdek bileşen değişmez, betik bileşeninin düzeni yalnız betik yeniden yüklenirken değişir; düzeni eşleyin ya da yeni ad seçin"
+const msg_component_conflict = "component '{name}' is already defined with a different layout; core components never change, and a script component's layout only changes when its script is reloaded; match the layout or pick a new name"
 // E_REDEFINE_AFTER_USE
-const msg_redefine_after_use = 'bileşen yeniden tanımlanmadan önce kullanıldı; @component bloğunu kullanımlardan önceye taşı'
-// anlam hataları
-const msg_unknown_component = "bilinmeyen bileşen '{ad}'"
-const msg_unknown_field = "'{bileşen}' bileşeninde '{alan}' alanı yok"
-const msg_readonly = "'{bileşen}.{alan}' salt okunur"
-const msg_unknown_builtin = "bilinmeyen yerleşik '{ad}'"
-const msg_arity = '{ad} {beklenen} argüman alır, {verilen} verildi'
-const msg_undeclared = "'{ad}' tanımlı değil"
-const msg_undeclared_assign = "'{ad}' tanımlı değil; ilk atama için ':=' kullanın"
-const msg_shadow = "'{ad}' zaten tanımlı; başka ad seçin ya da '=' kullanın"
-const msg_unknown_event = "bilinmeyen olay '{ad}'"
-const msg_event_params = '{olay} {beklenen} parametre alır, {verilen} verildi'
-const msg_dup_with = "'{ad}' bileşeni 'with' listesinde zaten var"
-const msg_outside_loop = '{anahtar} döngü dışında'
-const msg_too_many_locals = 'kayıtçı sınırı aşıldı (256); yerelleri ya da iç içe ifadeleri azaltın'
-const msg_too_many_consts = 'sabit tablosu sınırı aşıldı (65536)'
-const msg_too_many_fields = 'alan tablosu sınırı aşıldı (256 farklı alan)'
-const msg_jump_too_far = 'atlama çok uzun (en çok 32768 buyruk); bloğu küçültün'
-const msg_loop_too_long = 'döngü gövdesi çok uzun (en çok 32767 buyruk)'
-const msg_block_too_deep = 'blok iç içeliği sınırı aşıldı ({sinir})'
-const msg_expr_too_deep = 'ifade iç içeliği sınırı aşıldı ({sinir})'
+const msg_redefine_after_use = 'component used before it is redefined; move the @component block above its uses'
+// E_UNKNOWN_KEY
+const msg_unknown_key = "unknown key '{name}'; valid: left, right, up, down, action, restart"
+// E_TYPE (compile time)
+const msg_key_literal = "the key() argument must be a single-quoted key name, for example key('left')"
+// semantic errors
+const msg_unknown_component = "unknown component '{name}'"
+const msg_unknown_field = "component '{component}' has no field '{field}'"
+const msg_readonly = "'{component}.{field}' is read-only"
+const msg_unknown_builtin = "unknown builtin '{name}'"
+const msg_arity = '{name} takes {expected} arguments, {given} given'
+const msg_undeclared = "'{name}' is not defined"
+const msg_undeclared_assign = "'{name}' is not defined; use ':=' for the first assignment"
+const msg_shadow = "'{name}' is already defined; pick another name or use '='"
+const msg_unknown_event = "unknown event '{name}'"
+const msg_event_params = '{event} takes {expected} parameters, {given} given'
+const msg_dup_with = "component '{name}' is already in the 'with' list"
+const msg_outside_loop = '{keyword} outside a loop'
+const msg_too_many_locals = 'register limit exceeded (256); use fewer locals or less nesting in expressions'
+const msg_too_many_consts = 'constant table limit exceeded (65536)'
+const msg_too_many_fields = 'field table limit exceeded (256 distinct fields)'
+const msg_jump_too_far = 'jump too long (at most 32768 instructions); shrink the block'
+const msg_loop_too_long = 'loop body too long (at most 32767 instructions)'
+const msg_block_too_deep = 'block nesting limit exceeded ({limit})'
+const msg_expr_too_deep = 'expression nesting limit exceeded ({limit})'
 
-// ---- Çalışma zamanı mesajları ----
-// Yer tutucusuz sabitler (tick yolu tahsis yapmaz); vm.v err_message ve reference.v ErrDoc.template kullanır.
-const msg_rt_type = 'işlenen tipi uygun değil'
-const msg_rt_div_zero = 'sıfıra bölme'
-const msg_rt_missing_component = 'varlıkta bileşen yok'
-const msg_rt_dead_entity = 'varlık canlı değil'
-const msg_rt_fuel = 'buyruk bütçesi bitti'
-const msg_rt_queue_full = 'komut kuyruğu dolu'
-const msg_rt_bad_pc = 'buyruk sayacı kodun dışında (bozuk chunk)'
+// ---- Runtime messages ----
+// Constants without placeholders (the tick path does not allocate); vm.v err_message and reference.v ErrDoc.template
+// use them.
+const msg_rt_type = 'operand type mismatch'
+const msg_rt_div_zero = 'division by zero'
+const msg_rt_missing_component = 'entity lacks the component'
+const msg_rt_dead_entity = 'entity is not alive'
+const msg_rt_fuel = 'instruction budget exhausted'
+const msg_rt_queue_full = 'command queue is full'
+const msg_rt_bad_pc = 'program counter outside the code (corrupt chunk)'
+const msg_rt_capacity = 'world capacity is full'
 
 struct MsgTmpl {
 	code ErrCode
@@ -151,6 +162,8 @@ const compile_msgs = [
 	MsgTmpl{.e_bad_component, msg_bad_component},
 	MsgTmpl{.e_component_conflict, msg_component_conflict},
 	MsgTmpl{.e_redefine_after_use, msg_redefine_after_use},
+	MsgTmpl{.e_unknown_key, msg_unknown_key},
+	MsgTmpl{.e_type, msg_key_literal},
 	MsgTmpl{.e_unknown_component, msg_unknown_component},
 	MsgTmpl{.e_unknown_field, msg_unknown_field},
 	MsgTmpl{.e_readonly, msg_readonly},
@@ -172,8 +185,9 @@ const compile_msgs = [
 	MsgTmpl{.e_too_deep, msg_expr_too_deep},
 ]
 
-// fill('{a} ve {b}', 'a', '1', 'b', '2') = '1 ve 2'; kv anahtar/değer çiftleridir.
-// Tek yer tutucuyu değiştirir; cur ara sonuçsa (şablonun kendisi değilse) bırakılır. Sonuç her zaman yeni V heap dizesidir.
+// fill('{a} and {b}', 'a', '1', 'b', '2') = '1 and 2'; the kv arguments are key/value pairs. Replaces a single
+// placeholder; cur is freed if it is an intermediate result (not the template itself). The result is always
+// a new V heap string.
 fn subst(tmpl string, cur string, k string, v string) string {
 	key := '{${k}}'
 	n := cur.replace(key, v)
@@ -184,7 +198,8 @@ fn subst(tmpl string, cur string, k string, v string) string {
 	return n
 }
 
-// Derleyici sabit parametreli sürümleri kullanır: değişken sayılı fill her çağrıda argüman dizisi ayırıp sızdırırdı.
+// The compiler uses the fixed-parameter versions: a variadic fill would allocate and leak an argument
+// array on every call.
 fn fill1(tmpl string, k1 string, v1 string) string {
 	return subst(tmpl, tmpl, k1, v1)
 }
@@ -202,6 +217,7 @@ fn fill(tmpl string, kv ...string) string {
 	for i := 0; i + 1 < kv.len; i += 2 {
 		s = subst(tmpl, s, kv[i], kv[i + 1])
 	}
-	// Hiç yer tutucu yoksa şablon aynen dönerdi: tüketici dönen dizeyi bırakabilsin diye kopyalanır.
+	// If there is no placeholder at all, the template itself would be returned: it is copied so the caller can free
+	// the returned string.
 	return if s.str == tmpl.str { s.clone() } else { s }
 }

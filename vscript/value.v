@@ -3,8 +3,8 @@ module vscript
 import math
 import ecs
 
-// NaN-boxing: üst 16 bit 0xFFF9..0xFFFD ise kutulu değer, aksi halde düz f64.
-// 0xFFF8 hiçbir etikete atanmaz (-NaN burada kalır, canon kanonik NaN'a çevirir).
+// NaN-boxing: if the top 16 bits are 0xFFF9..0xFFFD the value is boxed; otherwise it is a plain f64.
+// 0xFFF8 is not assigned to any tag (a -NaN stays here; canon turns it into the canonical NaN).
 pub type Value = u64
 
 pub enum Tag as u8 {
@@ -26,7 +26,7 @@ const canonical_nan = u64(0x7FF8000000000000)
 
 pub const val_nil = Value(tag_nil << 48)
 
-// Her f64 sonucu buradan geçer: NaN payload'ı etiket gibi görünmesin, sonuç deterministik olsun.
+// Every f64 result passes through here: a NaN payload must not look like a tag, so the result stays deterministic.
 @[inline]
 pub fn canon(x f64) Value {
 	if x != x {
@@ -65,7 +65,7 @@ pub fn as_i32(v Value) i32 {
 	return i32(u32(u64(v)))
 }
 
-// EntityID'nin 48..63 bitleri her zaman 0 (ecs/entity.v), yük 48 bite sığar.
+// Bits 48..63 of EntityID are always 0 (ecs/entity.v), so the payload fits in 48 bits.
 @[inline]
 pub fn val_entity(e ecs.EntityID) Value {
 	return Value((tag_entity << 48) | (u64(e) & payload_mask))

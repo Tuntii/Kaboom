@@ -1,14 +1,15 @@
 module memory
 
-// Cift tamponlu kare arenasi. Her kare bir yarıya yazar, bir onceki kare
-// yarisini yalnizca okur. advance() yeni yazma yarisini sifirlar.
+// Double-buffered frame arena. Each frame writes one half; the previous frame's
+// half is only read. advance() resets the new write half.
 pub struct EpochArena {
 mut:
 	arenas [2]LinearArena
 	frame  u64
 }
 
-// Iki yariyi da parent'tan 64 hizali alir. Parent yetmezse none doner ve parent geri sarilir.
+// Both halves are taken 64-aligned from parent. If parent does not have enough space, returns none and
+// parent is rolled back.
 pub fn EpochArena.new(mut parent LinearArena, half_capacity u64) ?EpochArena {
 	m := parent.mark()
 	a := parent.alloc_aligned(half_capacity, 64) or {
@@ -28,7 +29,7 @@ pub fn (mut e EpochArena) alloc(size u64, alignment u64) ?&u8 {
 	return e.arenas[e.frame & 1].alloc_aligned(size, alignment)
 }
 
-// Okuma yarisi arenas[(frame - 1) & 1]. frame - 1 tasmasin diye (frame + 1) & 1 kullanilir.
+// Read half is arenas[(frame - 1) & 1]. (frame + 1) & 1 is used so that frame - 1 does not overflow.
 pub fn (e &EpochArena) read_base() &u8 {
 	return e.arenas[(e.frame + 1) & 1].base
 }
