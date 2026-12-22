@@ -617,3 +617,60 @@ fn test_readonly_bool_ignores_clicks() {
 	assert (srv.world().get_field(ecs.EntityID(id), comp, 0) or { 99 }) == 0
 	assert ins_undo_count(&srv) == undo0
 }
+
+// Ctrl+D while a number field is dragged is ignored: the copy would share the drag's undo step.
+fn test_ctrl_d_during_field_drag_is_ignored() {
+	mut srv := ins_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	id := ins_setup(mut c, mut e, mut srv)
+	r := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'x')
+	x0 := r.x + r.w / 2
+	y0 := r.y + r.h / 2
+	undo0 := ins_undo_count(&srv)
+	ins_frame(mut c, mut e, mut srv, ins_hover(x0, y0))
+	ins_frame(mut c, mut e, mut srv, ins_down(x0, y0, true))
+	ins_frame(mut c, mut e, mut srv, ins_down(x0 + 20, y0, false))
+	mut dup := ins_down(x0 + 20, y0, false)
+	dup.ctrl = true
+	dup.keys[0] = .d
+	dup.key_count = 1
+	ins_frame(mut c, mut e, mut srv, dup)
+	ins_frame(mut c, mut e, mut srv, ins_down(x0 + 40, y0, false))
+	ins_frame(mut c, mut e, mut srv, ins_up(x0 + 40, y0))
+	assert srv.world().alive_count() == 1
+	assert ins_undo_count(&srv) == undo0 + 1
+	srv.history_undo() or { panic(err) }
+	assert ins_field_value(&srv, id, ecs.transform_id, 'x') == 1
+}
+
+// A tap (press and release in one frame) on Duplicate while a value is being typed: the value is committed first, then copied.
+fn test_duplicate_tap_keeps_typed_value() {
+	mut srv := ins_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	id := ins_setup(mut c, mut e, mut srv)
+	r := ins_field_rect(&e, &c, &srv, ecs.transform_id, 'x')
+	x := r.x + r.w / 2
+	y := r.y + r.h / 2
+	ins_click(mut c, mut e, mut srv, x, y)
+	ins_frame(mut c, mut e, mut srv, ins_text(x, y, '2.5'))
+	b := c.last_rect('Duplicate') or { panic('no Duplicate button') }
+	bx := b.x + b.w / 2
+	by := b.y + b.h / 2
+	ins_frame(mut c, mut e, mut srv, ins_hover(bx, by))
+	mut tap := ins_down(bx, by, true)
+	tap.released[0] = true
+	ins_frame(mut c, mut e, mut srv, tap)
+	assert srv.world().alive_count() == 2
+	assert ins_field_value(&srv, id, ecs.transform_id, 'x') == 2.5
+	assert ins_field_value(&srv, 1, ecs.transform_id, 'x') == 2.5
+}

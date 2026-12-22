@@ -320,3 +320,35 @@ fn test_pick_uses_rect_height() {
 	sv_click(mut c, mut e, mut srv, sx, sy)
 	assert sv_sel(&e) == id, 'the h=4 rectangle must be selected at point y=1.5: ${sv_sel(&e)}'
 }
+
+// Ctrl+D while dragging is ignored: the copy would join the drag's undo group and take over the rest of the move.
+fn test_ctrl_d_during_gizmo_drag_is_ignored() {
+	mut srv := sv_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	id := sv_spawn(mut srv, 0, 0, 4)
+	r := sv_warm(mut c, mut e, mut srv)
+	sx, sy := sv_at(&e, r, 0, 0)
+	sv_click(mut c, mut e, mut srv, sx, sy)
+	k := r.h / e.cam.view_h
+	gx := sx + 30
+	u0, _ := srv.history_lens()
+	sv_press(mut c, mut e, mut srv, gx, sy, false)
+	sv_drag(mut c, mut e, mut srv, gx + 20, sy, false)
+	mut inp := ui.Input{ mouse_x: gx + 20, mouse_y: sy, ctrl: true }
+	inp.down[0] = true
+	inp.keys[0] = .d
+	inp.key_count = 1
+	sv_frame(mut c, mut e, mut srv, inp)
+	sv_drag(mut c, mut e, mut srv, gx + 40, sy, false)
+	sv_release(mut c, mut e, mut srv, gx + 40, sy)
+	assert srv.world().alive_count() == 1
+	assert sv_sel(&e) == id
+	assert sv_close(sv_x(&srv, id), 40 / k)
+	u1, _ := srv.history_lens()
+	assert u1 == u0 + 1
+}

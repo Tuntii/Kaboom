@@ -29,6 +29,7 @@ mut:
 	first     int // first drawn row (overscan rows included); follows the list scroll
 	shown     bool // whether shown_id holds the selection last scrolled into view
 	shown_id  ecs.EntityID
+	dup       bool // Duplicate was requested in this frame; it runs after the inspector (see body)
 }
 
 // Component layout migration: badge letters are rebuilt from the registry (even if the count is the same, the name or order may have changed).
@@ -131,14 +132,15 @@ fn row_of(w &ecs.World, id ecs.EntityID) ?int {
 	return row
 }
 
-// Remaining width for the badges: the row box from the previous frame minus the label, the gaps and the margins.
-fn badge_room(c &ui.Context, row string, label_w f32) f32 {
+// Remaining width for the badges: the row box from the previous frame minus the label, the gaps, the margins and the row's button.
+fn badge_room(c &ui.Context, row string, label_w f32, button bool) f32 {
 	r := c.prev_rect(c.id(row)) or { return f32(1e9) }
-	return r.w - 2 * ui.space_3 - ui.space_2 - label_w
+	btn := if button { ui.row_h + ui.space_2 } else { f32(0) }
+	return r.w - 2 * ui.space_3 - 2 * ui.space_2 - label_w - btn
 }
 
 // List: if the selection changed, the row is made visible before begin; then only the visible rows.
-// Delete (while the keyboard is not captured) deletes the selected entity.
+// Delete (while the keyboard is not captured) deletes the selected entity. The selected row carries the Duplicate button.
 fn (mut e Editor) hier_list(mut c ui.Context, mut srv protocol.Server) {
 	w := srv.world()
 	if int(srv.registry().count()) != e.hier.nletters {
@@ -167,7 +169,8 @@ fn (mut e Editor) hier_list(mut c ui.Context, mut srv protocol.Server) {
 		e.hier.fill_label(j, id.index())
 		e.hier.fill_badge(j, w, id)
 		lbl := e.hier.label(j)
-		it := c.list_row_begin(lbl, has && sel == id)
+		selected := has && sel == id
+		it := c.list_row_begin(lbl, selected)
 		if it.clicked {
 			e.sv.sel = id
 		}
@@ -175,7 +178,11 @@ fn (mut e Editor) hier_list(mut c ui.Context, mut srv protocol.Server) {
 		c.spacer()
 		if e.hier.badge_len[j] > 0 {
 			label_w := c.atlas().measure(lbl, .body)
-			c.text_trunc(e.hier.badge(j), .caption, ui.text_muted, badge_room(c, lbl, label_w))
+			c.text_trunc(e.hier.badge(j), .caption, ui.text_muted, badge_room(c, lbl, label_w, selected))
+		}
+		if selected {
+			dup, _ := e.sp_icon_btn(mut c, 'Duplicate', .copy, 'Duplicate (Ctrl+D)')
+			e.hier.dup = e.hier.dup || dup
 		}
 		c.list_row_end()
 	}
@@ -184,12 +191,16 @@ fn (mut e Editor) hier_list(mut c ui.Context, mut srv protocol.Server) {
 		e.delete_selected(mut srv)
 	}
 	if !e.pm.ref_open && c.input().ctrl && c.shortcut(.d) {
-		e.duplicate_selected(mut srv)
+		e.hier.dup = true
 	}
 }
 
-// Duplicates the selected entity with entity.clone; the copy is selected.
+// Duplicates the selected entity with entity.clone; the copy is selected. Ignored during a drag (same rule as history_step):
+// the copy would join the drag's undo group and take over the rest of the move.
 fn (mut e Editor) duplicate_selected(mut srv protocol.Server) {
+	if e.group_open() {
+		return
+	}
 	has, id := e.sv.selected()
 	if !has {
 		return

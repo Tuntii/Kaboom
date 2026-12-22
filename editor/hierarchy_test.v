@@ -223,23 +223,43 @@ fn test_hierarchy_duplicate_button_and_ctrl_d() {
 	mut atl := ui.Atlas.build(1.0) or { panic(err) }
 	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
 	mut e := Editor.new('')
+	hier_spawn(mut srv, 0, 0, 1)
 	id := hier_spawn(mut srv, 3, 4, 2)
+	// Every component is on the row: a long badge must not push the button out of the panel.
+	for comp in ['Body', 'Dynamics', 'Collider', 'Wall'] {
+		hier_handle(mut srv, '{"jsonrpc":"2.0","id":1,"method":"component.add","params":{"entity":${id},"component":"${comp}"}}')
+	}
+	e.left_w = 160
 	hier_warm(mut c, mut e, mut srv)
-	// With no selection, Ctrl+D does nothing.
+	// With no selection there is no button, and Ctrl+D does nothing.
+	assert c.last_rect('Duplicate') == none
 	hier_frame(mut c, mut e, mut srv, hier_ctrl_d())
-	assert srv.world().alive_count() == 1
+	assert srv.world().alive_count() == 2
 	e.sv.sel = ecs.EntityID(id)
 	hier_warm(mut c, mut e, mut srv)
-	// The Duplicate button is left of Add: two button widths and a gap in from the header row's right end.
-	hier_click(mut c, mut e, mut srv, e.left_w - ui.space_3 - ui.control_h - ui.space_1 - ui.control_h / 2,
-		ui.toolbar_h + ui.toolbar_h / 2)
-	assert srv.world().alive_count() == 2
+	// The button is on the selected row, at its right end.
+	row := c.last_rect('#1') or { panic('no row') }
+	b := c.last_rect('Duplicate') or { panic('no Duplicate button') }
+	assert b.y == row.y && b.h == row.h
+	assert b.x > row.x + row.w / 2 && b.x + b.w <= row.x + row.w - ui.space_3 + 0.01
+	hier_click(mut c, mut e, mut srv, b.x + b.w / 2, b.y + b.h / 2)
+	assert srv.world().alive_count() == 3
 	n1 := hier_sel(&e)
-	assert n1 != id
+	assert n1 == 2
 	assert hier_field(&srv, ecs.transform_id, n1, 'x') == f32(3)
 	assert hier_field(&srv, ecs.sprite_id, n1, 'size') == f32(2)
-	// Ctrl+D: one more duplicate of the selected copy.
+	// The button moved to the copy's row.
+	hier_warm(mut c, mut e, mut srv)
+	row2 := c.last_rect('#2') or { panic('no row') }
+	b2 := c.last_rect('Duplicate') or { panic('no Duplicate button') }
+	assert b2.y == row2.y
+	// Ctrl+D: one more duplicate, of the selected copy.
 	hier_frame(mut c, mut e, mut srv, hier_ctrl_d())
-	assert srv.world().alive_count() == 3
-	assert hier_sel(&e) != n1
+	assert srv.world().alive_count() == 4
+	assert hier_sel(&e) == 3
+	// D without Ctrl does nothing.
+	mut plain := hier_ctrl_d()
+	plain.ctrl = false
+	hier_frame(mut c, mut e, mut srv, plain)
+	assert srv.world().alive_count() == 4
 }

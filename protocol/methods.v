@@ -49,7 +49,7 @@ const command_docs = [
 	CommandDoc{
 		method: 'entity.clone'
 		params: '{"entity": id}'
-		result: '{"entity": id}; all component and field values of the template are copied to a new entity (one history block, undone like entity.spawn); if the template is not alive, -32602; Editor equivalent: Hierarchy → Duplicate (Ctrl+D)'
+		result: '{"entity": id}; all component and field values of the template (including prev_*) are copied to a new entity as they are, after the pending script commands are applied; an entity field that points to the template still points to the template in the copy; undone like entity.spawn; errors: -32602 the template is not alive, 1006 capacity; Editor equivalent: Hierarchy → Duplicate (Ctrl+D)'
 	},
 	CommandDoc{
 		method: 'entity.despawn'
@@ -217,37 +217,22 @@ fn (mut s Server) entity_spawn(p Val) !Val {
 	return kv('entity', num(f64(u64(e))))
 }
 
-// entity.clone: all component and field values of the template become a Plan; spawn_planned shares undo/redo with entity.spawn.
+// entity.clone: the same `.clone` command as the script builtin; every component and field bit is copied at the barrier.
 fn (mut s Server) entity_clone(p Val) !Val {
 	e := entity_param(p)!
+	// Pending script commands land first: they can change or delete the template.
+	if s.engine.flush() > 0 {
+		s.changes++
+	}
 	if !s.engine.world.is_alive(e) {
 		return invalid_params('entity ${u64(e)} is not alive')
 	}
-	mut plans := []Plan{cap: int(s.reg().count())}
-	defer {
-		free_plans(plans)
-	}
-	for id in u16(0) .. s.reg().count() {
-		if !s.engine.world.has(e, id) {
-			continue
-		}
-		schema := s.reg().component(id) or { continue }
-		mut writes := []FieldWrite{cap: schema.fields.len}
-		for fi in 0 .. schema.fields.len {
-			bits := s.engine.world.get_field(e, id, u16(fi)) or { continue }
-			writes << FieldWrite{
-				field: u16(fi)
-				bits:  bits
-			}
-		}
-		plans << Plan{
-			comp:   id
-			writes: writes
-		}
-	}
-	s.check_queue_slots(plans)!
-	n := s.spawn_planned(plans)!
-	return kv('entity', num(f64(u64(n))))
+	r := s.commit_one(cmd.Command{
+		kind:   .clone
+		source: s.source
+		entity: e
+	})!
+	return kv('entity', num(f64(u64(r.entity))))
 }
 
 // Produces the plans from an entity's component object (the common path of entity.spawn and scene.load); does not touch the world.

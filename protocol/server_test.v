@@ -2528,3 +2528,63 @@ fn test_entity_clone_dead_is_invalid_params() {
 	assert error_code(r) == -32602
 	assert s.world().alive_count() == 0
 }
+
+// Script writes wait in the queue between ticks: they are applied before the template is read. The step also makes prev_x
+// differ from x, so a copy that seeds prev again would be caught.
+fn test_entity_clone_applies_pending_script_commands_first() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5},"Body":{"vx":2},"Sprite":{"r":0}}}}')
+	rpc(mut s, 'script.load', '{"name":"glow","source":"@event on_tick(e) with Sprite {\\n e.Sprite.r = e.Sprite.r + 1\\n}\\n"}')
+	rpc(mut s, 'sim.step', '{"n":1}')
+	c := result_of(rpc(mut s, 'entity.clone', '{"entity":0}'))
+	assert pick(c, 'entity').f64() == 1
+	assert comps_text(mut s, 1) == comps_text(mut s, 0)
+	assert comps_text(mut s, 1).contains('"r":1')
+}
+
+fn test_entity_clone_of_template_with_pending_despawn_is_invalid_params() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{}}}}')
+	rpc(mut s, 'script.load', '{"name":"die","source":"@event on_tick(e) with Transform {\\n despawn(e)\\n}\\n"}')
+	rpc(mut s, 'sim.step', '{"n":1}')
+	assert error_code(rpc(mut s, 'entity.clone', '{"entity":0}')) == -32602
+	assert s.world().alive_count() == 0
+}
+
+fn test_entity_clone_in_full_world_changes_nothing() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	for _ in 0 .. 64 {
+		call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{}}}}')
+	}
+	undo, _ := s.history_lens()
+	assert error_code(rpc(mut s, 'entity.clone', '{"entity":0}')) == code_capacity_full
+	assert s.world().alive_count() == 64
+	after, _ := s.history_lens()
+	assert after == undo
+}
+
+fn test_entity_clone_recorded_and_replay_matches() {
+	mut s := new_server()
+	path := os.join_path(os.temp_dir(), 'vcore_clone_${os.getpid()}.vrec').replace('\\', '/')
+	defer {
+		s.close()
+		os.rm(path) or {}
+	}
+	call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5},"Body":{"vx":2}}}}')
+	rpc(mut s, 'record.start', '{}')
+	rpc(mut s, 'entity.clone', '{"entity":0}')
+	rpc(mut s, 'sim.step', '{"n":3}')
+	hash := pick(result_of(rpc(mut s, 'sim.state_hash', '{}')), 'hash').str().clone()
+	result_of(rpc(mut s, 'record.stop', '{"path":"${path}"}'))
+	replay := result_of(rpc(mut s, 'replay.run', '{"path":"${path}"}'))
+	assert pick(replay, 'hash').str() == hash
+}

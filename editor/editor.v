@@ -349,11 +349,6 @@ fn (mut e Editor) body(mut c ui.Context, mut srv protocol.Server) {
 	})
 	c.text('Hierarchy', .body_strong, ui.text_primary)
 	c.spacer()
-	has_sel, _ := e.sv.selected()
-	if c.icon_button_ex('Duplicate', .copy, false, has_sel) {
-		e.duplicate_selected(mut srv)
-	}
-	c.tooltip('Duplicate the selected entity (Ctrl+D)')
 	if c.icon_button('Add', .plus, false) {
 		e.spawn_at_camera(mut srv)
 	}
@@ -382,6 +377,11 @@ fn (mut e Editor) body(mut c ui.Context, mut srv protocol.Server) {
 	e.inspector(mut c, mut srv)
 	c.close()
 	c.close()
+	// After the inspector: a value being typed is committed before it is copied.
+	if e.hier.dup {
+		e.hier.dup = false
+		e.duplicate_selected(mut srv)
+	}
 }
 
 fn (mut e Editor) step(mut srv protocol.Server) {
