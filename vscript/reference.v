@@ -2,9 +2,9 @@ module vscript
 
 import strings
 
-// Dil başvurusunun tek kaynağı. docs/vscript.md içindeki işaretli bölüm render_reference_md() çıktısıdır;
-// reference_test.v eşitliği ve kapsamı denetler. Ad, arity ve opcode değerleri derleyiciden ve
-// opcodes.v'den gelir; burada yalnız eksik bilgiler (tipler, şablonlar, açıklamalar) yazılır.
+// Single source of the language reference. The marked section of docs/vscript.md is the render_reference_md() output;
+// reference_test.v checks equality and coverage. Names, arity and opcode values come from the compiler and
+// opcodes.v; only the missing information (types, templates, descriptions) is written here.
 
 pub struct EventDoc {
 pub:
@@ -16,7 +16,7 @@ pub:
 pub struct BuiltinDoc {
 pub:
 	name string
-	args []string // argüman tipleri; sayısı derleyicideki arity ile aynı olmalı
+	args []string // argument types; the count must match the arity in the compiler
 	ret  string
 	desc string
 }
@@ -24,7 +24,7 @@ pub:
 pub struct ErrDoc {
 pub:
 	code     ErrCode
-	template string // yalnız çalışma zamanı kodları; derleme kodlarının şablonları errors.v compile_msgs'ten gelir
+	template string // runtime codes only; the templates of compile codes come from errors.v compile_msgs
 	desc     string
 }
 
@@ -38,234 +38,234 @@ pub const event_docs = [
 	EventDoc{
 		name:   'on_tick'
 		params: 'e'
-		desc:   '`with` listesindeki bileşenlerin hepsini taşıyan varlıklar için, ilk bileşenin yoğun satır sırasıyla. Boş `with` bütün canlı varlıklar için çalışır (indeks sırasıyla).'
+		desc:   'For entities that have all the components in the `with` list, in dense row order of the first component. An empty `with` runs for all live entities (in index order).'
 	},
 	EventDoc{
 		name:   'on_spawn'
 		params: 'e'
-		desc:   'Bu tick bariyerinde doğan varlıklar için, kimlik sırasıyla.'
+		desc:   'For entities spawned at this tick\'s barrier, in id order.'
 	},
 	EventDoc{
 		name:   'on_collision'
 		params: 'a, b'
-		desc:   'Temas listesinden gelen çarpışma; her iki yönde (a, b) ve (b, a) teslim edilir. `with` filtresi ilk parametreye uygulanır ve her yönde ayrı denetlenir. Olay tamponu (`event_capacity`) dolarsa temas listesi sırasıyla ilk N temas tutulur; `dropped_events` (sim.physics_stats) tekilleştirmeden önce düşen temasları sayar.'
+		desc:   'Collision from the contact list; delivered in both directions (a, b) and (b, a). The `with` filter applies to the first parameter and is checked separately in each direction. If the event buffer (`event_capacity`) fills up, the first N contacts in contact list order are kept; `dropped_events` (sim.physics_stats) counts the contacts dropped before deduplication.'
 	},
 ]
 
-// Sıra derleyicideki builtins ile aynı değildir; eşleşme ada göre yapılır.
+// The order differs from the builtins in the compiler; matching is by name.
 pub const builtin_docs = [
 	BuiltinDoc{
 		name: 'abs'
-		args: ['sayı']
-		ret:  'sayı'
-		desc: 'Mutlak değer; sonuç f64. (min, max, clamp, floor, sqrt de f64 döner; i32 argüman f64\'e çevrilir.)'
+		args: ['number']
+		ret:  'number'
+		desc: 'Absolute value; the result is f64. (min, max, clamp, floor and sqrt also return f64; i32 arguments are converted to f64.)'
 	},
 	BuiltinDoc{
 		name: 'min'
-		args: ['sayı', 'sayı']
-		ret:  'sayı'
-		desc: 'Küçük olan.'
+		args: ['number', 'number']
+		ret:  'number'
+		desc: 'The smaller one.'
 	},
 	BuiltinDoc{
 		name: 'max'
-		args: ['sayı', 'sayı']
-		ret:  'sayı'
-		desc: 'Büyük olan.'
+		args: ['number', 'number']
+		ret:  'number'
+		desc: 'The larger one.'
 	},
 	BuiltinDoc{
 		name: 'clamp'
-		args: ['sayı', 'sayı', 'sayı']
-		ret:  'sayı'
-		desc: 'clamp(x, alt, üst): x değeri alt ile üst arasına sıkıştırılır.'
+		args: ['number', 'number', 'number']
+		ret:  'number'
+		desc: 'clamp(x, low, high): the value x is clamped to the range between low and high.'
 	},
 	BuiltinDoc{
 		name: 'floor'
-		args: ['sayı']
-		ret:  'sayı'
-		desc: 'Aşağı yuvarlama; sonuç f64.'
+		args: ['number']
+		ret:  'number'
+		desc: 'Round down; the result is f64.'
 	},
 	BuiltinDoc{
 		name: 'sqrt'
-		args: ['sayı']
-		ret:  'sayı'
-		desc: 'Karekök (IEEE kesin işlem).'
+		args: ['number']
+		ret:  'number'
+		desc: 'Square root (correctly rounded, IEEE 754).'
 	},
 	BuiltinDoc{
 		name: 'dt'
 		args: []
-		ret:  'sayı'
-		desc: 'Tick süresi (saniye).'
+		ret:  'number'
+		desc: 'Tick duration (seconds).'
 	},
 	BuiltinDoc{
 		name: 'tick'
 		args: []
-		ret:  'sayı'
-		desc: 'Geçerli tick numarası.'
+		ret:  'number'
+		desc: 'Current tick number.'
 	},
 	BuiltinDoc{
 		name: 'despawn'
-		args: ['varlık']
+		args: ['entity']
 		ret:  'nil'
-		desc: 'Varlığı siler (komut; bir sonraki bariyerde uygulanır).'
+		desc: 'Deletes the entity (command; applied at the next barrier).'
 	},
 	BuiltinDoc{
 		name: 'add'
-		args: ['varlık', 'bileşen']
+		args: ['entity', 'component']
 		ret:  'nil'
-		desc: 'Varlığa bileşen ekler (komut).'
+		desc: 'Adds a component to the entity (command).'
 	},
 	BuiltinDoc{
 		name: 'remove'
-		args: ['varlık', 'bileşen']
+		args: ['entity', 'component']
 		ret:  'nil'
-		desc: 'Varlıktan bileşeni çıkarır (komut).'
+		desc: 'Removes a component from the entity (command).'
 	},
 	BuiltinDoc{
 		name: 'has'
-		args: ['varlık', 'bileşen']
+		args: ['entity', 'component']
 		ret:  'bool'
-		desc: 'Varlığın bileşeni var mı; tick başındaki duruma göre.'
+		desc: 'Whether the entity has the component; based on the state at the start of the tick.'
 	},
 	BuiltinDoc{
 		name: 'log'
-		args: ['değer']
+		args: ['value']
 		ret:  'nil'
-		desc: 'Değeri (ve satırı) VM log tamponuna yazar; ajan için. Tampon doluysa kayıt atılır ve sayılır, hata değildir. Handler çalışma zamanı hatasıyla biterse alan yazmaları geri alınır ama o ana kadar yazılan log kayıtları kalır (tanı için en çok gerektiği an budur).'
+		desc: 'Writes the value (and its line) to the VM log buffer; for the agent. If the buffer is full, the record is dropped and counted; this is not an error. If a handler ends with a runtime error, its field writes are rolled back, but the log records written up to that point remain (this is when they are most needed for diagnosis).'
 	},
 	BuiltinDoc{
 		name: 'key'
-		args: ['tuş adı']
+		args: ['key name']
 		ret:  'bool'
-		desc: 'Girdi varlığının (`Input` taşıyan canlı varlıklardan en küçük indeksli) ilgili alanı; tick başı durumdan, betik aşaması başında kurulan maskeden okunur. Girdi varlığı yoksa `false`. Argüman tek tırnaklı tuş adı literali olmalıdır: `\'left\' \'right\' \'up\' \'down\' \'action\' \'restart\'`; derleme zamanında çözülür (bilinmeyen ad E_UNKNOWN_KEY, literal olmayan E_TYPE). `Input` bileşeni, `key` kullanan betik yüklenirken yoksa tanımlanır.'
+		desc: 'The relevant field of the input entity (the lowest-indexed live entity that carries `Input`); read from the tick-start state, from the mask built at the start of the script stage. If there is no input entity, `false`. The argument must be a single-quoted key name literal: `\'left\' \'right\' \'up\' \'down\' \'action\' \'restart\'`; it is resolved at compile time (an unknown name is E_UNKNOWN_KEY, a non-literal is E_TYPE). The `Input` component is defined when a script that uses `key` is loaded and it does not exist yet.'
 	},
 	BuiltinDoc{
 		name: 'clone'
-		args: ['varlık']
+		args: ['entity']
 		ret:  'nil'
-		desc: 'Varlığı çoğaltır (komut; bir sonraki bariyerde uygulanır). Şablonun bütün bileşenleri ve alan değerleri (`prev_*` dahil) yeni varlığa olduğu gibi kopyalanır; `entity` tipli alanlar da olduğu gibi kopyalanır, yani şablona kendini gösteren bir alan kopyada da şablonu gösterir. Yeni varlık için `on_spawn` aynı bariyerden sonraki betik aşamasında çalışır. Şablon ölüyse E_DEAD_ENTITY, dünya doluysa E_CAPACITY hata tamponuna yazılır.'
+		desc: 'Clones the entity (command; applied at the next barrier). All components and field values of the template (including `prev_*`) are copied to the new entity as they are; `entity`-typed fields are copied as they are too, so if a field of the template points to the template itself, that field in the copy still points to the template, not to the copy. For the new entity, `on_spawn` runs in the script stage that follows the same barrier. If the template is dead, E_DEAD_ENTITY is written to the error buffer; if the world is full, E_CAPACITY is.'
 	},
 ]
 
 pub const error_docs = [
 	ErrDoc{
 		code:     .e_syntax
-		desc:     'Dilbilgisine uymayan yapı. Derleyici deyim sonuna kadar atlar; o aralıktaki ek hatalar bastırılır.'
+		desc:     'Structure that does not fit the grammar. The compiler skips to the end of the statement; extra errors in that range are suppressed.'
 	},
 	ErrDoc{
 		code:     .e_bad_token
-		desc:     'Sözcük hatası. Çift tırnaklı string yok, `"` reddedilir; tek tırnaklı string yalnız `@component` öznitelik listesinde ve `key(...)` argümanında geçerlidir; satır sonuna kadar kapanmazsa bu hata verilir.'
+		desc:     'Lexical error. Double-quoted strings do not exist: `"` is rejected; single-quoted strings are valid only in the `@component` attribute list and in the `key(...)` argument; if one is not closed before the end of the line, this error is reported.'
 	},
 	ErrDoc{
 		code:     .e_unknown_component
-		desc:     'Kayıtlı olmayan bileşen adı (`with` listesi ya da `e.Bileşen`). `hint` en yakın adı önerir.'
+		desc:     'Unregistered component name (in a `with` list or `e.Component`). `hint` suggests the nearest name.'
 	},
 	ErrDoc{
 		code:     .e_unknown_field
-		desc:     'Bileşen şemasında olmayan alan. `hint` en yakın adı önerir.'
+		desc:     'Field that is not in the component schema. `hint` suggests the nearest name.'
 	},
 	ErrDoc{
 		code:     .e_readonly
-		desc:     'Şemada salt okunur işaretli alana atama.'
+		desc:     'Assignment to a field marked read-only in the schema.'
 	},
 	ErrDoc{
 		code:     .e_unknown_builtin
-		desc:     'Yerleşik listesinde olmayan çağrı. `hint` en yakın adı önerir.'
+		desc:     'Call to a name that is not in the builtin list. `hint` suggests the nearest name.'
 	},
 	ErrDoc{
 		code:     .e_arity
-		desc:     'Yerleşik çağrısının argüman sayısı yanlış.'
+		desc:     'Wrong number of arguments in a builtin call.'
 	},
 	ErrDoc{
 		code:     .e_undeclared
-		desc:     'Tanımlanmamış yerel. İlk atama `:=` ile yapılır; yazım hatası da olabilir.'
+		desc:     'Undeclared local. The first assignment is made with `:=`; it can also be a typo.'
 	},
 	ErrDoc{
 		code:     .e_shadow
-		desc:     'Görünür bir yerel ya da parametreyle aynı adda `:=` tanımı (iç bloklarda da gölgeleme yasak). `=` ile atayın ya da başka ad seçin.'
+		desc:     'A `:=` definition with the same name as a visible local or parameter (shadowing is forbidden in inner blocks too). Assign with `=` or pick another name.'
 	},
 	ErrDoc{
 		code:     .e_bad_event
-		desc:     'Olay adı yanlış, parametre sayısı olaya uymuyor ya da aynı bileşen `with` listesinde iki kez geçiyor (hata ikinci yazımda görünür).'
+		desc:     'Wrong event name, a parameter count that does not match the event, or the same component appearing twice in the `with` list (the error shows at the second occurrence).'
 	},
 	ErrDoc{
 		code:     .e_outside_loop
-		desc:     '`break` ve `continue` yalnız `for` içinde geçerlidir.'
+		desc:     '`break` and `continue` are valid only inside `for`.'
 	},
 	ErrDoc{
 		code:     .e_too_many_locals
-		desc:     'Bir handler içinde yerel ve geçici sayısı 256\'yı aştı. Yerelleri ya da iç içe ifadeleri azaltın.'
+		desc:     'Within a handler, the number of locals and temporaries exceeded 256. Reduce the locals or the nested expressions.'
 	},
 	ErrDoc{
 		code:     .e_too_many_consts
-		desc:     'Bir chunk 65536 sabitten fazla sabit kullanamaz.'
+		desc:     'A chunk cannot use more than 65536 constants.'
 	},
 	ErrDoc{
 		code:     .e_too_many_fields
-		desc:     'Bir chunk 256 farklı (bileşen, alan) çiftinden fazla kullanamaz.'
+		desc:     'A chunk cannot use more than 256 distinct (component, field) pairs.'
 	},
 	ErrDoc{
 		code:     .e_jump_too_far
-		desc:     'Atlama ofseti 16 bit sBx\'e sığmadı (ileri en çok 32768, geri en çok 32767 buyruk).'
+		desc:     'The jump offset did not fit in the 16-bit sBx (forward at most 32768, backward at most 32767 instructions).'
 	},
 	ErrDoc{
 		code:     .e_too_deep
-		desc:     'İfade iç içeliği ve blok iç içeliği ayrı sayaçlarla sınırlıdır; her biri 256\'yı aşamaz.'
+		desc:     'Expression nesting and block nesting are limited by separate counters; neither can exceed 256.'
 	},
 	ErrDoc{
 		code:     .e_bad_component
-		desc:     '`@component` tanımı geçersiz: bilinmeyen alan tipi, tekrarlı alan, 16\'dan fazla ya da hiç alan yok, bilinmeyen öznitelik, `f32` ve `i32` dışında alanda `min`/`max`, `min > max` ya da tipin aralığı dışında sınır. Derleme hatasında hiçbir bileşen tanımlanmaz.'
+		desc:     '`@component` definition is invalid: unknown field type, duplicate field, more than 16 fields or no fields at all, unknown attribute, `min`/`max` on a field other than `f32` or `i32`, `min > max`, or a bound outside the type range. If compilation fails, no component is defined.'
 	},
 	ErrDoc{
 		code:     .e_component_conflict
-		desc:     '`@component` adı kayıtta zaten var ve düzeni (alan adı, tip, sıra, aralık, birim, açıklama, salt okunurluk) farklı, bileşen çekirdek bileşenlerden biri ya da aynı dosyada ad iki farklı düzenle tanımlanmış. Çekirdek bileşen ve `Input` hiç değişmez. Betik bileşeninin düzeni yalnız sıcak yeniden yüklemede (`script.reload`, aynı betiğin `script.load`u) değişir; başka bir betik eski düzeni bildiriyorsa yeniden yükleme bu hatayla reddedilir. Bileşenler silinmez. Düzeni eşleyin ya da yeni ad seçin. Aynı düzenli yeniden tanım hiçbir şey yapmaz.'
+		desc:     '`@component` name already exists in the registry with a different layout (field name, type, order, range, unit, description or read-only flag); or the component is one of the core components; or within the same file the name is defined with two different layouts. Core components and `Input` never change. The layout of a script component changes only on a hot reload (`script.reload`, or `script.load` of an already loaded script); if another script declares the old layout, the reload is rejected with this error. Components are never deleted. Match the layout or pick a new name. A redefinition with the same layout does nothing.'
 	},
 	ErrDoc{
 		code:     .e_redefine_after_use
-		desc:     'Yeniden yükleme sırasında bir betik bileşeni yeniden tanımlanıyor ama aynı dosyada `@component` bloğundan önce `e.Ad.alan` ya da `with Ad` ile kullanıldı. Kullanımlar eski düzene göre çözülürdü; bloğu kullanımlardan önceye taşıyın.'
+		desc:     'During a reload a script component is being redefined, but it was already used with `e.Name.field` or `with Name` before its `@component` block in the same file. Those uses would be resolved against the old layout; move the block above them.'
 	},
 	ErrDoc{
 		code:     .e_unknown_key
-		desc:     '`key()` argümanı `left right up down action restart` adlarından biri değil; en yakın ad `hint` olarak önerilir.'
+		desc:     'The `key()` argument is not one of `left right up down action restart`; the nearest name is suggested as `hint`.'
 	},
 	ErrDoc{
 		code:     .e_type
 		template: msg_rt_type
-		desc:     'Derleme zamanında `key()` argümanı tek tırnaklı string literal değilse. Çalışma zamanı: sayı olmayan işlenenle aritmetik ya da karşılaştırma, bool olmayan koşul (`if`, `for`, `!`; `&&` ve `||` için yalnız sol işlenen), varlık olmayan değerle alan erişimi ya da alan tipine dönüşemeyen yazma (ör. `f32` alana `bool`, `i32` alana kesirli sayı).'
+		desc:     'At compile time: the `key()` argument is not a single-quoted string literal. At run time: arithmetic or comparison with a non-number operand; a non-bool condition (`if`, `for`, `!`; for `&&` and `||` only the left operand); field access on a value that is not an entity; or writing a value that cannot be converted to the field type (e.g. `bool` into an `f32` field, a fractional number into an `i32` field).'
 	},
 	ErrDoc{
 		code:     .e_div_zero
 		template: msg_rt_div_zero
-		desc:     'Çalışma zamanı. Yalnız iki i32 işlenenle `/` ve `%`; f64 bölme IEEE kurallarıyla çalışır.'
+		desc:     'Run time. Raised only by `/` and `%` with two i32 operands; f64 division follows the IEEE rules.'
 	},
 	ErrDoc{
 		code:     .e_missing_component
 		template: msg_rt_missing_component
-		desc:     'Çalışma zamanı. Okunan ya da yazılan alanın bileşeni varlıkta yok.'
+		desc:     'Run time. The component of the field being read or written is not on the entity.'
 	},
 	ErrDoc{
 		code:     .e_dead_entity
 		template: msg_rt_dead_entity
-		desc:     'Çalışma zamanı. Alan erişimi ya da `despawn`, `add`, `remove` canlı olmayan varlığa yapıldı. `clone` için şablon push sırasında canlı değilse handler geri alınır; bariyere kadar ölürse (aynı tick\'te `despawn` sonrası) komut reddedilir ve hata tamponuna yazılır.'
+		desc:     'Run time. A field access, or `despawn`, `add` or `remove`, targeted an entity that is not alive. For `clone`, if the template is not alive when the command is pushed, the handler is rolled back; if it dies before the barrier (for example after a `despawn` in the same tick), the command is rejected and written to the error buffer.'
 	},
 	ErrDoc{
 		code:     .e_fuel
 		template: msg_rt_fuel
-		desc:     'Çalışma zamanı. Handler çağrısı bütçesindeki buyruk sayısını aştı (her buyruk 1). Sonsuz döngü bu hatayı verir.'
+		desc:     'Run time. The handler call exceeded its instruction budget (each instruction counts as 1). An infinite loop produces this error.'
 	},
 	ErrDoc{
 		code:     .e_queue_full
 		template: msg_rt_queue_full
-		desc:     'Çalışma zamanı. Komut kuyruğu kapasitesi doldu; handler geri alınır.'
+		desc:     'Run time. The command queue is full; the handler is rolled back.'
 	},
 	ErrDoc{
 		code:     .e_bad_pc
 		template: msg_rt_bad_pc
-		desc:     'Çalışma zamanı. Buyruk sayacı kodun dışına çıktı (`ret` olmadan biten ya da dışarı atlayan elle yapılmış chunk); derleyici çıktısında görülmez. Handler geri alınır.'
+		desc:     'Run time. The program counter left the code (a hand-built chunk that ends without `ret` or jumps out); it never appears in compiler output. The handler is rolled back.'
 	},
 	ErrDoc{
 		code:     .e_capacity
 		template: msg_rt_capacity
-		desc:     'Çalışma zamanı. `clone` bariyerde uygulanırken dünya kapasitesi doluydu; klon oluşmaz, `script_rejected` sayacı artar. Handler geri alınmaz (komut push anında geçerliydi).'
+		desc:     'Run time. The world was at capacity when `clone` was applied at the barrier; no clone is created and the `script_rejected` counter increases. The handler is not rolled back (the command was valid when it was pushed).'
 	},
 ]
 
@@ -332,7 +332,7 @@ pub const opcode_docs = [
 	},
 	OpDoc{
 		op:      .test
-		meaning: 'R[A] yanlışsa pc += sBx (A bool olmalı)'
+		meaning: 'if R[A] is false, pc += sBx (A must be a bool)'
 	},
 	OpDoc{
 		op:      .get_field
@@ -340,7 +340,7 @@ pub const opcode_docs = [
 	},
 	OpDoc{
 		op:      .set_field
-		meaning: 'varlık R[A], fields[B], değer R[C]; komut kuyruğuna yazar'
+		meaning: 'entity R[A], fields[B], value R[C]; writes to the command queue'
 	},
 	OpDoc{
 		op:      .call_builtin
@@ -348,7 +348,7 @@ pub const opcode_docs = [
 	},
 	OpDoc{
 		op:      .ret
-		meaning: 'handler sonu'
+		meaning: 'end of handler'
 	},
 ]
 
@@ -360,7 +360,7 @@ pub:
 
 pub struct ExprDoc {
 pub:
-	prec   string // büyük değer = daha sıkı bağlar; '-' = atom
+	prec   string // larger value = binds tighter; '-' = atom
 	syntax string
 	desc   string
 }
@@ -371,47 +371,47 @@ pub:
 	desc string
 }
 
-// Deyim sözdizimi tablosu (spec §5).
+// Statement syntax table (spec §5).
 pub const stmt_docs = [
-	StmtDoc{'x := ifade', 'Yeni yerel tanımlar.'},
-	StmtDoc{'x = ifade', 'Yerele atar.'},
-	StmtDoc{'e.Bileşen.alan = ifade', 'Alana yazma komutu; değer alan tipine dönüştürülür.'},
-	StmtDoc{'if koşul { } else if koşul { } else { }', 'Koşullu dal.'},
-	StmtDoc{'for koşul { }', 'Koşul doğru olduğu sürece tekrarlar.'},
-	StmtDoc{'for i in a .. b { }', 'a dahil, b hariç aralık döngüsü.'},
-	StmtDoc{'break / continue', 'En içteki döngüden çıkar / sonraki turu başlatır.'},
-	StmtDoc{'return', 'Handler\'dan döner.'},
-	StmtDoc{'@component Ad { alan tip @[min: 0, max: 100, unit: \'hp\', desc: \'açıklama\', readonly] ... }', 'Betik bileşeni tanımlar; üst düzeyde, `@event` blokları gibi. Tipler `f32 i32 bool entity symbol`, 1..16 alan, alanlar ayraçsız. Öznitelikler isteğe bağlıdır; `min`/`max` yalnız `f32` ve `i32` alanda (negatif sayı olabilir). Bileşen yüklemede tanımlanır ve aynı dosyada sonraki `with` ve `e.Ad.alan` kullanımlarından görünür. Kayıtlı bileşenle aynı düzenli tanım no-op, farklı düzenli ya da çekirdek adlı tanım E_COMPONENT_CONFLICT; sıcak yeniden yüklemede betik bileşeninin düzeni değişebilir (çekirdek bileşen değişmez), bunun için `@component` bloğu bileşenin kullanımlarından önce gelmelidir (E_REDEFINE_AFTER_USE). Dosya yalnız `@component` içerebilir. Tek tırnaklı stringte kaçış yoktur: `\'` ve satır sonu yazılamaz, `desc` ve `unit` bunları içeremez.'},
-	StmtDoc{'yerleşik(...)', 'Yerleşik çağrısı deyim olarak yazılabilir; deyim olarak yalnız yerleşik çağrı ve alan ataması geçerlidir, başka ifade E_SYNTAX verir.'},
+	StmtDoc{'x := expression', 'Declares a new local.'},
+	StmtDoc{'x = expression', 'Assigns to a local.'},
+	StmtDoc{'e.Component.field = expression', 'Field write command; the value is converted to the field type.'},
+	StmtDoc{'if condition { } else if condition { } else { }', 'Conditional branch.'},
+	StmtDoc{'for condition { }', 'Repeats as long as the condition is true.'},
+	StmtDoc{'for i in a .. b { }', 'Range loop from a (included) to b (excluded).'},
+	StmtDoc{'break / continue', 'Leaves the innermost loop / starts the next iteration.'},
+	StmtDoc{'return', 'Returns from the handler.'},
+	StmtDoc{'@component Name { field type @[min: 0, max: 100, unit: \'hp\', desc: \'description\', readonly] ... }', 'Defines a script component; at top level, like `@event` blocks. Types are `f32 i32 bool entity symbol`, 1..16 fields, fields without separators. Attributes are optional; `min`/`max` only on `f32` and `i32` fields (they may be negative). The component is defined on load and is visible from later `with` and `e.Name.field` uses in the same file. A redefinition with the same layout is a no-op; a redefinition with a different layout, or with a core name, is E_COMPONENT_CONFLICT. On a hot reload the layout of a script component may change (a core component never changes); for that, the `@component` block must come before the component is used (E_REDEFINE_AFTER_USE). A file may contain only `@component` blocks. Single-quoted strings have no escapes: `\'` and line breaks cannot be written, and `desc` and `unit` cannot contain them.'},
+	StmtDoc{'builtin(...)', 'A builtin call can be written as a statement; as a statement only builtin calls and field assignments are valid, and any other expression gives E_SYNTAX.'},
 ]
 
-// Öncelik sırası expr.v'deki infix_bp ve unary_bp ile aynıdır (düşük → yüksek).
+// Precedence order is the same as infix_bp and unary_bp in expr.v (low to high).
 pub const expr_docs = [
-	ExprDoc{'1', 'a || b', 'Mantıksal veya; kısa devre. Yalnız sol işlenen bool olmalıdır (değilse E_TYPE); sağ işlenen denetlenmez ve sonuç, sol yanlışsa sağ işlenenin değeridir.'},
-	ExprDoc{'2', 'a && b', 'Mantıksal ve; kısa devre. Yalnız sol işlenen bool olmalıdır (değilse E_TYPE); sağ işlenen denetlenmez ve sonuç, sol doğruysa sağ işlenenin değeridir.'},
-	ExprDoc{'3', 'a == b, a != b', 'Eşitlik. f64 ile i32 sayısal karşılaştırılır; farklı tipli diğer değerler eşit değildir (hata yok).'},
-	ExprDoc{'4', 'a < b, a <= b, a > b, a >= b', 'Karşılaştırma; sonuç bool. Yalnız sayılar (f64 ile i32 sayısal karşılaştırılır).'},
-	ExprDoc{'5', 'a + b, a - b', 'Toplama, çıkarma.'},
-	ExprDoc{'6', 'a * b, a / b, a % b', 'Çarpma, bölme, kalan. İki i32 i32 kalır (32 bit sarar; sıfıra bölme hatadır); herhangi bir f64 işlenen sonucu f64 yapar.'},
-	ExprDoc{'7', '-a, !a', 'Tekli eksi ve değil; işleneni `*`, `/` ve `%`den sıkı bağlanır.'},
-	ExprDoc{'8', 'e.Bileşen.alan', 'Alan erişimi; en sıkı bağlanır.'},
-	ExprDoc{'-', 'sayı', 'Sayı literali (f64).'},
-	ExprDoc{'-', 'true, false', 'Bool literali.'},
-	ExprDoc{'-', 'nil', 'Nil literali.'},
-	ExprDoc{'-', '(a + b)', 'Parantez; öncelik sınırı değiştirir.'},
-	ExprDoc{'-', 'x', 'Yerel değişken ya da olay parametresi; tanımlı değilse E_UNDECLARED.'},
-	ExprDoc{'-', 'yerleşik(...)', 'Yerleşik çağrısı; değer döner.'},
-	ExprDoc{'-', 'satır sonu', 'Satır kuralı: ikili işleç (ve `.`) ifadeyi sürdürmek için önceki ifadeyle aynı satırda olmalıdır; satırın başındaki işleç ifadeyi bitirir ve yeni deyim olarak okunur (`+ b` E_SYNTAX, `- b` ifade deyim olamayacağı için E_SYNTAX verir).'},
+	ExprDoc{'1', 'a || b', 'Logical or; short-circuit. Only the left operand must be a bool (otherwise E_TYPE); the right operand is not checked, and the result is the value of the right operand if the left one is false.'},
+	ExprDoc{'2', 'a && b', 'Logical and; short-circuit. Only the left operand must be a bool (otherwise E_TYPE); the right operand is not checked, and the result is the value of the right operand if the left one is true.'},
+	ExprDoc{'3', 'a == b, a != b', 'Equality. An f64 and an i32 are compared numerically; other values of different types are not equal (no error).'},
+	ExprDoc{'4', 'a < b, a <= b, a > b, a >= b', 'Comparison; the result is a bool. Numbers only (an f64 and an i32 are compared numerically).'},
+	ExprDoc{'5', 'a + b, a - b', 'Addition, subtraction.'},
+	ExprDoc{'6', 'a * b, a / b, a % b', 'Multiplication, division, remainder. Two i32 operands stay i32 (they wrap at 32 bits; division by zero is an error); any f64 operand makes the result f64.'},
+	ExprDoc{'7', '-a, !a', 'Unary minus and not; their operand binds more tightly than `*`, `/` and `%`.'},
+	ExprDoc{'8', 'e.Component.field', 'Field access; binds the most tightly.'},
+	ExprDoc{'-', 'number', 'Number literal (f64).'},
+	ExprDoc{'-', 'true, false', 'Bool literals.'},
+	ExprDoc{'-', 'nil', 'Nil literal.'},
+	ExprDoc{'-', '(a + b)', 'Parentheses; override precedence.'},
+	ExprDoc{'-', 'x', 'Local variable or event parameter; E_UNDECLARED if it is not declared.'},
+	ExprDoc{'-', 'builtin(...)', 'Builtin call; returns a value.'},
+	ExprDoc{'-', 'end of line', 'Line rule: a binary operator (and `.`) must be on the same line as the preceding expression to continue it; an operator at the start of a line ends the expression and is read as a new statement (`+ b` gives E_SYNTAX, and `- b` gives E_SYNTAX because an expression cannot be a statement).'},
 ]
 
 pub const type_docs = [
-	TypeDoc{'sayı (f64)', 'Sayı literallerinin ve aritmetik sonuçların tipi. Her f64 sonucu NaN kanonikleştirilir.'},
-	TypeDoc{'bool', 'Karşılaştırma ve mantık sonuçları; `true` ve `false` literalleri.'},
-	TypeDoc{'i32', 'Tam sayı tipi; bileşen alanı tipi olarak kullanılır.'},
-	TypeDoc{'entity', 'Varlık değeri: `e`, `a`, `b` parametreleri ve `despawn`, `add`, `remove`, `has` argümanları.'},
-	TypeDoc{'symbol', 'Çalışma zamanı etiketi. M6a betik sözdizimi sembol literali içermez.'},
-	TypeDoc{'nil', 'Değer yok; `nil` literali ve komut yerleşiklerinin dönüşü.'},
-	TypeDoc{'bileşen alanı', 'Okurken alanın tipine göre kutulanır. Yazarken değer alan tipine dönüştürülür; dönüşemeyen değer (ör. `f32` alana `bool`) çalışma zamanı hatasıdır ve handler atomik olarak geri alınır.'},
+	TypeDoc{'number (f64)', 'Type of number literals and arithmetic results. NaN is canonicalized in every f64 result.'},
+	TypeDoc{'bool', 'Results of comparisons and logic; the `true` and `false` literals.'},
+	TypeDoc{'i32', 'Integer type; used as the type of a component field.'},
+	TypeDoc{'entity', 'Entity value: the `e`, `a` and `b` parameters, and the arguments of `despawn`, `add`, `remove` and `has`.'},
+	TypeDoc{'symbol', 'Runtime label. The M6a script syntax has no symbol literal.'},
+	TypeDoc{'nil', 'No value; the `nil` literal and the return value of command builtins.'},
+	TypeDoc{'component field', 'When read, the value is boxed according to the field type. When written, the value is converted to the field type; a value that cannot be converted (e.g. `bool` into an `f32` field) is a runtime error, and the handler is rolled back atomically.'},
 ]
 
 fn builtin_doc(name string) ?BuiltinDoc {
@@ -431,40 +431,40 @@ fn err_doc_line(d ErrDoc) string {
 	return '| `${d.code.name()}` | ${ts.join('<br>')} | ${d.desc} |\n'
 }
 
-// docs/vscript.md içindeki işaretli bölümün tam içeriği (başta ve sonda yeni satır dahil).
+// Full content of the marked section of docs/vscript.md (including the newlines at the start and end).
 pub fn render_reference_md() string {
 	mut sb := strings.new_builder(8192)
-	sb.write_string('## Başvuru\n\n')
-	sb.write_string('Bu bölüm `vscript/reference.v` tablolarından üretilir; elle düzenlemeyin.\n\n')
+	sb.write_string('## Reference\n\n')
+	sb.write_string('This section is generated from the `vscript/reference.v` tables; do not edit it by hand.\n\n')
 
-	sb.write_string('### Olaylar\n\n| Olay | Açıklama |\n|---|---|\n')
+	sb.write_string('### Events\n\n| Event | Description |\n|---|---|\n')
 	for e in event_docs {
 		sb.write_string('| `${e.name}(${e.params})` | ${e.desc} |\n')
 	}
-	sb.write_string('\n### Deyimler\n\n| Sözdizimi | Açıklama |\n|---|---|\n')
+	sb.write_string('\n### Statements\n\n| Syntax | Description |\n|---|---|\n')
 	for s in stmt_docs {
 		sb.write_string('| `${s.syntax}` | ${s.desc} |\n')
 	}
-	sb.write_string('\n### İfadeler ve öncelik\n\n| Öncelik | Sözdizimi | Açıklama |\n|---|---|---|\n')
+	sb.write_string('\n### Expressions and precedence\n\n| Precedence | Syntax | Description |\n|---|---|---|\n')
 	for e in expr_docs {
-		// Tablo hücresinde '|' ayırıcıdır; işleci kaçırarak yazarız.
+		// In a table cell '|' is a separator, so the operator is escaped when it is written.
 		sb.write_string('| ${e.prec} | `${e.syntax.replace('|', '\\|')}` | ${e.desc} |\n')
 	}
-	sb.write_string('\n### Tipler\n\n| Tip | Açıklama |\n|---|---|\n')
+	sb.write_string('\n### Types\n\n| Type | Description |\n|---|---|\n')
 	for t in type_docs {
 		sb.write_string('| ${t.name} | ${t.desc} |\n')
 	}
-	sb.write_string('\n### Yerleşikler\n\n| Id | Ad | Argümanlar | Dönüş | Açıklama |\n|---|---|---|---|---|\n')
+	sb.write_string('\n### Builtins\n\n| Id | Name | Arguments | Returns | Description |\n|---|---|---|---|---|\n')
 	for i, b in builtins {
 		d := builtin_doc(b.name) or { BuiltinDoc{} }
 		args := if d.args.len == 0 { '-' } else { d.args.join(', ') }
 		sb.write_string('| ${i} | `${b.name}` | ${args} | ${d.ret} | ${d.desc} |\n')
 	}
-	sb.write_string('\n### Hata kodları\n\n| Kod | Mesaj şablonu | Açıklama |\n|---|---|---|\n')
+	sb.write_string('\n### Error codes\n\n| Code | Message template | Description |\n|---|---|---|\n')
 	for d in error_docs {
 		sb.write_string(err_doc_line(d))
 	}
-	sb.write_string('\n### Bayt kodu\n\n| Ad | Hex | Biçim | Anlam |\n|---|---|---|---|\n')
+	sb.write_string('\n### Bytecode\n\n| Name | Hex | Format | Meaning |\n|---|---|---|---|\n')
 	for d in opcode_docs {
 		form := match d.op.format() {
 			.abc { 'iABC' }

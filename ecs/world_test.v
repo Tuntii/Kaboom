@@ -4,8 +4,8 @@ import memory
 import math
 
 fn new_world() World {
-	reg := core_registry() or { panic('registry basarisiz') }
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	reg := core_registry() or { panic('registry failed') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	return World.new(mut a, &reg, 8) or { panic('World.new none') }
 }
@@ -54,7 +54,7 @@ fn test_remove_component_status() {
 	assert w.remove_component(e, transform_id) == .dead_entity
 }
 
-// Yeniden kullanılan slot eski bileşenini ve eski alan değerini görmemeli.
+// A reused slot must not see its old component and old field value.
 fn test_reused_slot_starts_clean() {
 	mut w := new_world()
 	e := w.spawn()?
@@ -81,11 +81,11 @@ fn test_alive_count_and_entities() {
 	assert w.store_count() == 6
 }
 
-// Çalışma zamanı bileşeni için store eklenir; id ve store_count bileşen sayısıyla eşleşir.
+// A store is added for a runtime component; id and store_count match the component count.
 fn test_world_add_store() {
-	mut reg := core_registry() or { panic('registry basarisiz') }
+	mut reg := core_registry() or { panic('registry failed') }
 	reg.define('Health', [default_field('hp', .f32_), default_field('owner', .entity)]) or { panic(err) }
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	mut w := World.new(mut a, &reg, 8) or { panic('World.new none') }
 	assert w.store_count() == 6
@@ -98,27 +98,27 @@ fn test_world_add_store() {
 	assert w.get_field(e, id, 1)? == u64(null_entity)
 }
 
-// Kurulum başarısız olursa parent arena başlangıç imlecine dönmeli.
+// If setup fails, the parent arena must return to its start cursor.
 fn test_new_rewinds_parent_on_failure() {
-	reg := core_registry() or { panic('registry basarisiz') }
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
-	// 200 B: EntityAllocator (~136 B) sığar, ilk store sığmaz; hata store aşamasında çıkar.
+	reg := core_registry() or { panic('registry failed') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
+	// 200 B: EntityAllocator (~136 B) fits, the first store does not; the error comes out at the store stage.
 	mut a := memory.LinearArena.new(region, 200)
 	assert World.new(mut a, &reg, 8) == none
 	assert a.used() == 0
 }
 
 fn migrate_setup() (World, Registry, u16, EntityID, EntityID, EntityID, &u8) {
-	mut reg := core_registry() or { panic('registry basarisiz') }
+	mut reg := core_registry() or { panic('registry failed') }
 	id := reg.define('Health', [default_field('hp', .f32_), default_field('armor', .i32_)]) or { panic(err) }
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	mut w := World.new(mut a, &reg, 8) or { panic('World.new none') }
 	w.add_store(mut a, [FieldType.f32_, .i32_]) or { panic(err) }
 	e0 := w.spawn() or { panic('spawn none') }
 	e1 := w.spawn() or { panic('spawn none') }
 	e2 := w.spawn() or { panic('spawn none') }
-	// e1 bileşensiz kalır; e2 e0'dan önce eklenir (dense sırası ≠ entity sırası).
+	// e1 stays with no component; e2 is added before e0 (dense order ≠ entity order).
 	assert w.add_component(e2, id) == .ok
 	assert w.add_component(e0, id) == .ok
 	assert w.set_field(e2, id, 0, u64(math.f32_bits(f32(2.5)))) == .ok
@@ -134,7 +134,7 @@ fn test_migrate_keeps_matching_fields() {
 	defer { memory.release(region) }
 	mut nreg := reg.clone()
 	nreg.redefine(id, [default_field('hp', .f32_), default_field('shield', .f32_), default_field('armor', .f32_)])!
-	r2 := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	r2 := memory.reserve(1 << 20) or { panic('reserve failed') }
 	defer { memory.release(r2) }
 	mut a2 := memory.LinearArena.new(r2, 1 << 20)
 	old_rows := [w.store(id).index_at(0), w.store(id).index_at(1)]
@@ -145,8 +145,8 @@ fn test_migrate_keeps_matching_fields() {
 	assert w.has(e0, id) && w.has(e2, id) && !w.has(e1, id)
 	assert w.get_field(e0, id, 0)? == u64(math.f32_bits(f32(0.5)))
 	assert w.get_field(e2, id, 0)? == u64(math.f32_bits(f32(2.5)))
-	assert w.get_field(e0, id, 1)? == 0 // yeni alan
-	assert w.get_field(e0, id, 2)? == 0 // tipi değişen alan
+	assert w.get_field(e0, id, 1)? == 0 // new field
+	assert w.get_field(e0, id, 2)? == 0 // field whose type changed
 	assert w.get_field(e0, transform_id, 0)? == u64(math.f32_bits(f32(9.0)))
 }
 
@@ -155,7 +155,7 @@ fn test_migrate_entity_default() {
 	defer { memory.release(region) }
 	mut nreg := reg.clone()
 	nreg.redefine(id, [default_field('hp', .f32_), default_field('owner', .entity)])!
-	r2 := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	r2 := memory.reserve(1 << 20) or { panic('reserve failed') }
 	defer { memory.release(r2) }
 	mut a2 := memory.LinearArena.new(r2, 1 << 20)
 	w.migrate_script_stores(&reg, &nreg, mut a2)!
@@ -163,11 +163,11 @@ fn test_migrate_entity_default() {
 	assert w.get_field(e0, id, 0)? == u64(math.f32_bits(f32(0.5)))
 }
 
-// Korunan entity alanı 8 baytıyla kopyalanır; yanına eklenen yeni alan varsayılanında kalır.
+// The preserved entity field is copied with its 8 bytes; the new field added next to it stays at its default.
 fn test_migrate_keeps_entity_reference() {
-	mut reg := core_registry() or { panic('registry basarisiz') }
+	mut reg := core_registry() or { panic('registry failed') }
 	id := reg.define('Link', [default_field('owner', .entity), default_field('hp', .f32_)]) or { panic(err) }
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	mut w := World.new(mut a, &reg, 8) or { panic('World.new none') }
@@ -178,7 +178,7 @@ fn test_migrate_keeps_entity_reference() {
 	assert w.set_field(e, id, 0, u64(target)) == .ok
 	mut nreg := reg.clone()
 	nreg.redefine(id, [default_field('tag', .i32_), default_field('owner', .entity), default_field('hp', .f32_), default_field('target', .entity)])!
-	r2 := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	r2 := memory.reserve(1 << 20) or { panic('reserve failed') }
 	defer { memory.release(r2) }
 	mut a2 := memory.LinearArena.new(r2, 1 << 20)
 	w.migrate_script_stores(&reg, &nreg, mut a2)!
@@ -188,9 +188,9 @@ fn test_migrate_keeps_entity_reference() {
 }
 
 fn test_clone_copies_all_components() {
-	mut reg := core_registry() or { panic('registry basarisiz') }
+	mut reg := core_registry() or { panic('registry failed') }
 	reg.define('Chase', [default_field('speed', .f32_), default_field('target', .entity)]) or { panic(err) }
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	mut w := World.new(mut a, &reg, 8) or { panic('World.new none') }
 	cid := w.add_store(mut a, [FieldType.f32_, .entity])!
@@ -219,7 +219,7 @@ fn test_clone_copies_all_components() {
 			assert w.get_field(dup, c, f)? == w.get_field(src, c, f)?
 		}
 	}
-	// entity alanı olduğu gibi kopyalanır.
+	// entity field is copied as it is.
 	assert w.get_field(dup, cid, 1)? == u64(other)
 }
 
@@ -232,7 +232,7 @@ fn test_clone_dead_or_full_changes_nothing() {
 	before := w.snapshot()
 	assert w.clone_entity(dead) == none
 	assert w.snapshot() == before
-	// Kapasite dolu (8).
+	// Capacity full (8).
 	for _ in 0 .. 7 {
 		w.spawn()?
 	}

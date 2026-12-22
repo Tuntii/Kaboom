@@ -10,27 +10,28 @@ import kernels
 import protocol
 import bench.m5scene
 
-// M6c gösterim sahnesi: `v -gc none run bench/m6c_demo.v examples/health/health_demo.vscene`.
-// M5 gösterim sahnesi (5000 daire), her daireye Health{hp: start_hp} eklenir. Health, health.vs'in
-// @component bloğuyla aynı düzende tanımlanır; scene.load v2 şemasından tanımlar, script.load sonra no-op olur.
+// M6c demo scene: `v -gc none run bench/m6c_demo.v examples/health/health_demo.vscene`.
+// M5 demo scene (5000 discs); each disc gets Health{hp: start_hp} added. Health is defined with the same layout as the
+// @component block in health.vs;
+// scene.load defines it from the v2 schema, so script.load afterwards is a no-op.
 const start_hp = f32(100)
 
 fn main() {
 	if os.args.len != 2 {
-		eprintln('kullanim: m6c_demo <yol.vscene>')
+		eprintln('usage: m6c_demo <path.vscene>')
 		exit(2)
 	}
 	path := os.args[1]
-	reg := ecs.core_registry() or { panic('registry kurulamadi') }
+	reg := ecs.core_registry() or { panic('could not build registry') }
 	sc := m5scene.demo_scene()
 	cfg := m5scene.config(sc, kernels.Simd.auto)
 	need := cfg.bytes_needed(&reg)
-	region := memory.reserve(need) or { panic('bolge ayrilamadi') }
+	region := memory.reserve(need) or { panic('could not reserve region') }
 	defer {
 		memory.release(region)
 	}
 	mut arena := memory.LinearArena.new(region, need)
-	mut s := sim.Sim.new(mut arena, &reg, cfg) or { panic('sim kurulamadi') }
+	mut s := sim.Sim.new(mut arena, &reg, cfg) or { panic('could not build sim') }
 	m5scene.build_scene(mut s, &reg, sc)
 
 	mut hp_field := ecs.default_field('hp', .f32_)
@@ -38,10 +39,10 @@ fn main() {
 	hp_field.max = 100
 	hp_field.ranged = true
 	hp_field.unit = 'hp'
-	hid := s.define_component('Health', [hp_field]) or { panic('Health tanimlanamadi: ${err}') }
-	hp_idx := (s.registry().component(hid) or { panic('Health semasi yok') }).field_index('hp') or { panic('hp yok') }
+	hid := s.define_component('Health', [hp_field]) or { panic('could not define Health: ${err}') }
+	hp_idx := (s.registry().component(hid) or { panic('no Health schema') }).field_index('hp') or { panic('no hp') }
 
-	// İlk sc.discs varlık dairedir (build_scene sırası); kimlikler dünyadan okunur.
+	// The first sc.discs entities are discs (build_scene order); their ids are read from the world.
 	mut cmds := []cmd.Command{cap: sc.discs * 2}
 	alloc := s.world.entities()
 	mut n := 0
@@ -68,7 +69,7 @@ fn main() {
 	}
 	m5scene.push_batched(mut s, cmds)
 	os.mkdir_all(os.dir(path)) or {}
-	os.write_file(path, protocol.scene_text(&s.world, s.registry())) or { panic('sahne yazilamadi: ${err}') }
-	println('sahne yazildi: ${path} (${sc.discs} daire)')
+	os.write_file(path, protocol.scene_text(&s.world, s.registry())) or { panic('could not write scene: ${err}') }
+	println('scene written: ${path} (${sc.discs} discs)')
 	s.free()
 }

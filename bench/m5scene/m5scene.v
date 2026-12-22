@@ -6,7 +6,8 @@ import cmd
 import sim
 import kernels
 
-// M5 benchmark ve gösterim sahnesi kurucusu: m5_physics.v ve m5_scene.v ortak kullanır (protocol ve benchkit aynı programda cJSON çakışır).
+// M5 benchmark and demo scene builder: shared by m5_physics.v and m5_scene.v (protocol and benchkit clash on cJSON
+// when linked into the same program).
 pub const seed = u64(1234)
 const disc_count = 100_000
 const queue_capacity = u32(131_072)
@@ -15,7 +16,7 @@ const cols_bench = 250
 const spacing = f32(0.42)
 const box_w_bench = f32(106)
 const box_h_bench = f32(200)
-// --write-scene: gösterim sahnesi (aynı tarif, daha küçük).
+// --write-scene: the demo scene (same recipe, smaller).
 const disc_count_demo = 5000
 const cols_demo = 70
 const box_w_demo = f32(30)
@@ -34,7 +35,7 @@ fn (mut r Rng) next() u64 {
 	return z ^ (z >> 31)
 }
 
-// [lo, hi) aralığında f32; üst 24 bit.
+// f32 in [lo, hi); top 24 bits.
 fn (mut r Rng) f32_in(lo f32, hi f32) f32 {
 	x := r.next()
 	return lo + (hi - lo) * f32(u32(x >> 40)) / f32(1 << 24)
@@ -75,10 +76,10 @@ pub fn config(sc Scene, mode kernels.Simd) sim.Config {
 	}
 }
 
-// Bileşen alanının indeksi kayıt defterinden.
+// Index of a component field, from the registry.
 fn fidx(reg &ecs.Registry, comp u16, name string) u16 {
-	c := reg.component(comp) or { panic('bilesen yok') }
-	return c.field_index(name) or { panic('alan yok: ${name}') }
+	c := reg.component(comp) or { panic('no such component') }
+	return c.field_index(name) or { panic('no field: ${name}') }
 }
 
 fn set_cmd(comp u16, field u16, e ecs.EntityID, v f32) cmd.Command {
@@ -106,11 +107,11 @@ pub fn push_batched(mut s sim.Sim, cmds []cmd.Command) {
 		end := if start + int(queue_capacity) < cmds.len { start + int(queue_capacity) } else { cmds.len }
 		for i in start .. end {
 			if s.push(cmds[i]) != .ok {
-				panic('komut kuyruga sigmadi')
+				panic('command did not fit in the queue')
 			}
 		}
 		if s.flush() != u32(end - start) {
-			panic('komut batch: beklenenden az ok')
+			panic('command batch: fewer accepted than expected')
 		}
 	}
 }
@@ -121,16 +122,16 @@ fn spawn_all(mut s sim.Sim, n int) []ecs.EntityID {
 		end := if base + int(queue_capacity) < n { base + int(queue_capacity) } else { n }
 		for _ in base .. end {
 			if s.push(cmd.Command{ kind: .spawn, source: .editor }) != .ok {
-				panic('spawn kuyruga sigmadi')
+				panic('spawn did not fit in the queue')
 			}
 		}
 		if s.flush() != u32(end - base) {
-			panic('spawn: beklenenden az ok')
+			panic('spawn: fewer accepted than expected')
 		}
 		for i in base .. end {
 			r := s.queue.result(u32(i - base))
 			if r.status != .ok {
-				panic('spawn basarisiz')
+				panic('spawn failed')
 			}
 			ids[i] = r.entity
 		}
@@ -138,8 +139,8 @@ fn spawn_all(mut s sim.Sim, n int) []ecs.EntityID {
 	return ids
 }
 
-// Sahne: ızgara düzeninde daireler (yarıçap 0.05-0.2, küçük hız, yerçekimi, sekme 0.2, renkli daire sprite'ı) ve
-// iç ölçüsü box_w x box_h olan dört duvar (dikdörtgen sprite'lı). Duvarlar (0,0) köşeli kutuyu çevreler.
+// Scene: discs in a grid layout (radius 0.05-0.2, small velocity, gravity, bounce 0.2, colored disc sprite) and
+// four walls with inner size box_w x box_h (rectangle sprites). The walls enclose a box whose corner is at (0,0).
 pub fn build_scene(mut s sim.Sim, reg &ecs.Registry, sc Scene) {
 	ids := spawn_all(mut s, sc.discs + 4)
 	mut rng := Rng{
@@ -196,7 +197,7 @@ pub fn build_scene(mut s sim.Sim, reg &ecs.Registry, sc Scene) {
 		push_batched(mut s, cmds)
 	}
 
-	// Duvarlar: zemin, tavan, sol, sağ; 1 m kalınlık, iç yüzler kutuya bakar.
+	// Walls: floor, ceiling, left, right; 1 m thick, with the inner faces pointing toward the box.
 	hw := sc.box_w / 2
 	hh := sc.box_h / 2
 	wx := [hw, hw, f32(-0.5), sc.box_w + f32(0.5)]

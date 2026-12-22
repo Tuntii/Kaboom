@@ -5,7 +5,7 @@ module platform
 fn C.QueryPerformanceCounter(counter &u64) int
 fn C.vcore_qpc_freq() u64
 
-// Monoton duvar saati, ns cinsinden.
+// Monotonic wall clock, in ns.
 pub fn now_ns() u64 {
 	mut c := u64(0)
 	C.QueryPerformanceCounter(&c)
@@ -18,7 +18,7 @@ pub fn now_ns() u64 {
 fn C.timeBeginPeriod(period u32) u32
 fn C.timeEndPeriod(period u32) u32
 
-// Sistem zamanlayıcısını 1 ms'e çeker; yoksa time.sleep(1ms) ~15 ms'e yuvarlanır. Çağıran eşleşen end'i çağırmalı.
+// Raises the system timer resolution to 1 ms; otherwise time.sleep(1ms) rounds up to about 15 ms. The caller must call the matching end.
 pub fn begin_timer_period() {
 	C.timeBeginPeriod(1)
 }

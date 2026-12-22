@@ -2,7 +2,7 @@ module render
 
 import math
 
-// Ortografik kamera, metre cinsinden. Protokolden yönetilmez; y yukarı.
+// Orthographic camera, in meters. It is not managed by the protocol; y is up.
 pub struct Camera {
 pub:
 	cx     f32
@@ -10,8 +10,8 @@ pub:
 	view_h f32 = 220
 }
 
-// NDC ölçeği (sx, sy): görüntü yüksekliği view_h metreye karşılık gelir, genişlik en-boy oranına göre.
-// Boyut ≤ 0 ise none; view_h sonlu ve pozitif değilse de none (NaN karşılaştırması false döner).
+// NDC scale (sx, sy): the image height corresponds to view_h meters; the width follows the aspect ratio.
+// If the size is ≤ 0, returns none; if view_h is not finite and positive, also none (a NaN comparison is false).
 pub fn (c Camera) scale(width int, height int) ?(f32, f32) {
 	if width <= 0 || height <= 0 || !(c.view_h > 0 && c.view_h < f32(math.inf(1))) {
 		return none

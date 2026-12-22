@@ -4,10 +4,10 @@ import ecs
 import memory
 import math
 
-// Test dünyası: bölge ve dünya birlikte döner; çağıran bölgeyi defer ile serbest bırakır.
+// Test world: the region and the world are returned together; the caller releases the region with defer.
 fn new_world(capacity u32) (&u8, ecs.World) {
-	reg := ecs.core_registry() or { panic('registry basarisiz') }
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	reg := ecs.core_registry() or { panic('registry failed') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	w := ecs.World.new(mut a, &reg, capacity) or { panic('World.new none') }
 	return region, w

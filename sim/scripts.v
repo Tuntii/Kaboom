@@ -7,11 +7,11 @@ import vscript
 
 pub enum ScriptErrorKind as u8 {
 	error
-	info // log(değer) kaydı
+	info // log(value) record
 }
 
-// Çalışma zamanı hatası ya da log kaydı. message sabit şablondur, script yüklü betiğin adıdır:
-// halkaya yazmak tahsis yapmaz. value yalnız .info için anlamlıdır.
+// Runtime error or log record. message is a fixed template; script is the name of the loaded script:
+// writing to the ring does not allocate. value is meaningful only for .info.
 pub struct ScriptError {
 pub:
 	tick    u64
@@ -30,8 +30,9 @@ struct LoadedScript {
 	chunk vscript.Chunk
 }
 
-// Betik çalışma zamanı. scripts V heap'tedir (yükleme tick dışında); diğer tamponlar region'dadır (B2):
-// ilk load_script ayırır, Sim.free bırakır. Betik yüklemeyen Sim için hepsi sıfırdır ve bellek tutmaz.
+// Script runtime. scripts is on the V heap (loading happens outside the tick); the other buffers are in region (B2):
+// the first load_script allocates them, Sim.free releases them. For a Sim that loads no script, all of them are zero
+// and hold no memory.
 struct ScriptRt {
 mut:
 	region     &u8 = unsafe { nil }
@@ -40,35 +41,35 @@ mut:
 	has_coll   bool
 	vm         vscript.Vm
 	fuel       u32
-	args       []vscript.Value // 2 eleman, arena belleği; her çağrıda yerinde doldurulur
+	args       []vscript.Value // 2 elements, arena memory; filled in place on every call
 	events     &u64 = unsafe { nil }
 	ev_cap     u32
 	spawns     &u64 = unsafe { nil }
 	sp_cap     u32
-	sp_n       u32 // önceki adımın betik aşamasından beri uygulanan spawn'lar
+	sp_n       u32 // spawns applied since the previous step's script phase
 	sp_dropped u64
 	scratch    &u64        = unsafe { nil }
 	ring       &ScriptError = unsafe { nil }
 	ring_cap   u32
-	ring_head  u32 // en eski kayıt
+	ring_head  u32 // oldest record
 	ring_len   u32
 	dropped    u64
-	input_mask u8 // son betik aşamasının tuş maskesi (bit i = vscript.input_keys[i])
+	input_mask u8 // key mask of the last script phase (bit i = vscript.input_keys[i])
 }
 
 fn scratch_cap(c Config) u32 {
 	return if c.event_capacity > c.queue_capacity { c.event_capacity } else { c.queue_capacity }
 }
 
-// Betik bölgesinin boyutu: olay tamponu, spawn listesi, sıralama karalaması, args, hata halkası ve VM;
-// her tahsis 64 bayt payı.
+// Size of the script region: event buffer, spawn list, sort scratch, args, error ring and VM;
+// each allocation has a 64-byte pad.
 fn scripts_bytes_needed(c Config) u64 {
 	words := u64(c.event_capacity) + u64(c.queue_capacity) + u64(scratch_cap(c)) + 2
 	return words * 8 + u64(c.error_ring) * u64(sizeof(ScriptError)) +
 		vscript.Vm.bytes_needed(c.error_ring) + 5 * 64
 }
 
-// Betik bölgesinin ayrılmış bayt sayısı; çalışma zamanı kurulmadıysa 0.
+// Number of bytes reserved for the script region; 0 if the runtime was not set up.
 pub fn (s &Sim) script_region_bytes() u64 {
 	return if s.rt.ready() { scripts_bytes_needed(s.cfg) } else { 0 }
 }
@@ -78,7 +79,7 @@ fn take_u64(mut a memory.LinearArena, n u32) ?&u64 {
 	return unsafe { &u64(p) }
 }
 
-// Çağıran hata durumunda arenayı geri sarar.
+// On error, the caller rewinds the arena.
 fn ScriptRt.new(mut a memory.LinearArena, c Config) ?ScriptRt {
 	events := take_u64(mut a, c.event_capacity)?
 	spawns := take_u64(mut a, c.queue_capacity)?
@@ -111,7 +112,7 @@ fn (rt &ScriptRt) ready() bool {
 	return rt.region != unsafe { nil }
 }
 
-// Bölgeyi bırakır; tamponlar ve sayaçlar sıfırlanır, yüklü betik listesi korunur.
+// Releases the region; buffers and counters are reset, the loaded script list is kept.
 fn (mut rt ScriptRt) release() {
 	if !rt.ready() {
 		return
@@ -122,33 +123,34 @@ fn (mut rt ScriptRt) release() {
 	}
 }
 
-// load_script'in bölge ayıramama hatasının kodu (çağıran bunu iç hata olarak ayırır).
+// Error code for load_script's region allocation failure (the caller treats it as an internal error).
 pub const err_script_region = 1
-// define_component hata kodları: arena/üst sınır aşımı, farklı düzenle çakışma.
+// define_component error codes: arena or component limit exceeded, conflict with a different layout.
 pub const err_component_budget = 2
 pub const err_component_conflict = 3
-// migrate_components: kayıt açıkken düzen değişemez (protokolde 1008).
+// migrate_components: the layout cannot change while a recording is open (1008 in the protocol).
 pub const err_record_active = 4
 
-// Çalışma zamanını ilk kez kurar (B2). Tick dışında, yalnız load_script'ten çağrılır; zaten varsa bir şey yapmaz.
+// Sets up the script runtime for the first time (B2). Outside the tick, called only from load_script; does nothing if
+// it already exists.
 fn (mut s Sim) ensure_rt() ! {
 	if s.rt.ready() {
 		return
 	}
 	need := scripts_bytes_needed(s.cfg)
-	region := memory.reserve(need) or { return error_with_code('betik çalışma zamanı için ${need} bayt ayrılamadı', err_script_region) }
+	region := memory.reserve(need) or { return error_with_code('could not allocate ${need} bytes for the script runtime', err_script_region) }
 	mut a := memory.LinearArena.new(region, need)
 	mut rt := ScriptRt.new(mut a, s.cfg) or {
 		memory.release(region)
-		return error_with_code('betik çalışma zamanı kurulamadı (${need} bayt)', err_script_region)
+		return error_with_code('could not set up the script runtime (${need} bytes)', err_script_region)
 	}
 	rt.region = region
 	rt.scripts = s.rt.scripts
 	s.rt = rt
 }
 
-// Değiştirilen ya da kaldırılan chunk'ın dizilerini bırakır (tick dışında). keep ile aynı diziyi paylaşan
-// (aynı chunk ya da ortak dizili yeniden yükleme) dizi bırakılmaz. Ad bırakılmaz: halka kayıtları onu gösterir.
+// Releases the arrays of a chunk that is being replaced or removed (outside the tick). An array shared with keep (the
+// same chunk, or a reload with a shared array) is not released. The name is not released: ring records point to it.
 fn free_chunk(ch vscript.Chunk, keep vscript.Chunk) {
 	unsafe {
 		if ch.handlers.data != keep.handlers.data {
@@ -192,48 +194,50 @@ fn (mut rt ScriptRt) refresh_flags() {
 	}
 }
 
-// Chunk'ın reg'e göre yüklenebilirliğini denetler (bileşen id'leri, alan indeksi ve tipi); Sim'i değiştirmez.
-// Göç öncesi, önerilen kayıtla (proposed) çağrılır: yükleme hatası göçten sonraya kalmasın.
+// Checks whether the chunk can be loaded against reg (component ids, field index and type); does not change Sim.
+// Called before the migration with the proposed registry (proposed): a load error must not surface after the migration.
 pub fn (s &Sim) check_chunk(name string, chunk vscript.Chunk, reg &ecs.Registry) ! {
 	if name == '' {
-		return error('betik adı boş olamaz')
+		return error('script name cannot be empty')
 	}
 	n := reg.count()
 	for h in chunk.handlers {
 		for c in h.with {
 			if c >= n {
-				return error('betik ${name}: bileşen id ${c} dünyada yok')
+				return error('script ${name}: component id ${c} is not in the world')
 			}
 		}
 	}
 	for f in chunk.fields {
 		if f.comp >= n {
-			return error('betik ${name}: bileşen id ${f.comp} dünyada yok')
+			return error('script ${name}: component id ${f.comp} is not in the world')
 		}
 		schema := reg.component(f.comp) or {
-			return error('betik ${name}: bileşen id ${f.comp} registry\'de yok')
+			return error('script ${name}: component id ${f.comp} is not in the registry')
 		}
 		if int(f.field) >= schema.fields.len {
-			return error('betik ${name}: ${schema.name} bileşeninde alan ${f.field} yok')
+			return error('script ${name}: ${schema.name} has no field ${f.field}')
 		}
 		if schema.fields[f.field].typ != f.typ {
-			return error('betik ${name}: ${schema.name}.${schema.fields[f.field].name} tipi ${schema.fields[f.field].typ.name()}, chunk ${f.typ.name()} diyor')
+			return error('script ${name}: ${schema.name}.${schema.fields[f.field].name} type ${schema.fields[f.field].typ.name()}, chunk says ${f.typ.name()}')
 		}
 	}
 }
 
-// Betiği yükler; aynı ad varsa yerinde değiştirir (yükleme sırası korunur) ve eski chunk'ı bırakır. Tick dışında çağrılır.
-// Sim chunk'ın sahibi olur: bir chunk tek ad, tek Sim (başka adla ya da başka Sim'e yüklenirse çift bırakma olur). Chunk başka bir registry'ye göre derlenmişse
-// (bileşen id'si, alan indeksi ya da alan tipi uymuyorsa) reddedilir.
-// İlk yükleme betik bölgesini ayırır; spawn'lar ancak bundan sonraki flush'lardan toplanır (B2).
+// Loads the script; if the same name exists it is replaced in place (load order is kept) and the old chunk is released.
+// Called outside the tick. Sim owns the chunk: one chunk has one name and one Sim (loading it under another name or
+// into another Sim would double-release). If the chunk was compiled against another registry (component id, field index
+// or field type does not match), it is rejected. The first load allocates the script region; spawns are collected only
+// from the flushes after that (B2).
 pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
 	s.check_chunk(name, chunk, &s.reg)!
 	for sc in s.rt.scripts {
-		// Yalnız bileşen bildiren betiğin kodu boştur (data nil): iki boş chunk aynı diziyi paylaşmaz.
+		// A script that only declares components has empty code (data nil): two empty chunks do not count as sharing an
+		// array.
 		same_chunk := (chunk.code.data != unsafe { nil } && sc.chunk.code.data == chunk.code.data)
 			|| (chunk.redefined.data != unsafe { nil } && sc.chunk.redefined.data == chunk.redefined.data)
 		if sc.name != name && same_chunk {
-			return error('betik ${name}: chunk zaten ${sc.name} adıyla yüklü')
+			return error('script ${name}: chunk already loaded as ${sc.name}')
 		}
 	}
 	s.ensure_rt()!
@@ -253,8 +257,8 @@ pub fn (mut s Sim) load_script(name string, chunk vscript.Chunk) ! {
 	s.rt.refresh_flags()
 }
 
-// Betiği kaldırır ve chunk dizilerini bırakır; yoksa false. Tick dışında çağrılır.
-// Ad bırakılmaz: hata halkası kayıtları betik adını gösterir.
+// Removes the script and releases the chunk arrays; false if it is not loaded. Called outside the tick.
+// The name is not released: error ring records point to it.
 pub fn (mut s Sim) unload_script(name string) bool {
 	for i, sc in s.rt.scripts {
 		if sc.name == name {
@@ -268,12 +272,13 @@ pub fn (mut s Sim) unload_script(name string) bool {
 	return false
 }
 
-// Yüklü betik adları, yükleme sırasıyla.
+// Loaded script names, in load order.
 pub fn (s &Sim) scripts() []string {
 	return s.rt.scripts.map(it.name)
 }
 
-// Yüklü betik sayısı ve i. betiğin adı (yükleme sırası): scripts()'in dizi ayırmayan karşılığı (Sim'in sakladığı dize döner).
+// Number of loaded scripts and the name of the i-th script (load order): the allocation-free counterpart of scripts()
+// (returns the string Sim stored).
 pub fn (s &Sim) script_count() int {
 	return s.rt.scripts.len
 }
@@ -282,8 +287,8 @@ pub fn (s &Sim) script_name_at(i int) string {
 	return s.rt.scripts[i].name
 }
 
-// Yüklü betiğin chunk'ı (V heap'te; Sim.free'den sonra da geçerli, unload ya da aynı adla yeniden yüklemeden sonra değil).
-// sim.reset yeni motora yeniden yüklemek için kullanır.
+// The chunk of the loaded script (on the V heap; valid after Sim.free too, but not after unload or a reload under the
+// same name). sim.reset uses it to reload into the new engine.
 pub fn (s &Sim) script_chunk(name string) ?vscript.Chunk {
 	for sc in s.rt.scripts {
 		if sc.name == name {
@@ -293,9 +298,9 @@ pub fn (s &Sim) script_chunk(name string) ?vscript.Chunk {
 	return none
 }
 
-// tick >= since_tick olan halka kayıtları, eskiden yeniye. Kopyalar; tick dışında çağrılır.
+// Ring records with tick >= since_tick, from oldest to newest. Copies; called outside the tick.
 pub fn (s &Sim) runtime_errors(since_tick u64) []ScriptError {
-	// Tam kapasite: büyüyen dizi -gc none altında her adımda bir tamponu sızdırırdı.
+	// Full capacity: a growing array would leak one buffer per step under -gc none.
 	mut out := []ScriptError{cap: int(s.rt.ring_len)}
 	for i in 0 .. s.rt.ring_len {
 		r := unsafe { s.rt.ring[(s.rt.ring_head + i) % s.rt.ring_cap] }
@@ -306,17 +311,17 @@ pub fn (s &Sim) runtime_errors(since_tick u64) []ScriptError {
 	return out
 }
 
-// Halka taşması ve VM log taşmasıyla düşen kayıt sayısı (toplam).
+// Number of records dropped by ring overflow and VM log overflow (total).
 pub fn (s &Sim) runtime_errors_dropped() u64 {
 	return s.rt.dropped
 }
 
-// Bariyerde reddedilen script komutu sayısı (ör. despawn'dan sonra aynı varlığa yazma).
+// Number of script commands rejected at the barrier (e.g. a write to the same entity after despawn).
 pub fn (s &Sim) script_rejected() u64 {
 	return s.queue.script_rejected()
 }
 
-// Halka doluysa en eskinin üstüne yazar ve düşeni sayar.
+// If the ring is full, overwrites the oldest and counts the dropped one.
 fn (mut rt ScriptRt) push_error(r ScriptError) {
 	if rt.ring_cap == 0 {
 		rt.dropped++
@@ -336,7 +341,8 @@ fn (mut rt ScriptRt) push_error(r ScriptError) {
 	rt.dropped++
 }
 
-// Son flush'ın uygulanan spawn'larını biriktirir; anahtar index << 16 | nesil. Tampon doluysa düşer ve sayılır.
+// Accumulates the spawns applied by the last flush; key is index << 16 | generation. If the buffer is full, the spawn
+// is dropped and counted.
 fn (mut s Sim) note_spawns() {
 	for i in 0 .. s.queue.len() {
 		k := s.queue.command(i).kind
@@ -359,7 +365,8 @@ fn (mut s Sim) note_spawns() {
 	}
 }
 
-// Reddedilen script clone'unu (ölü şablon, dolu dünya) hata tamponuna yazar; script_rejected sayacı kuyrukta zaten arttı.
+// Writes the rejected script clone (dead template, full world) to the error buffer; the script_rejected counter was
+// already incremented in the queue.
 fn (mut s Sim) note_clone_rejected(i u32, st ecs.Status) {
 	c := s.queue.command(i)
 	if c.source != .script || c.kind != .clone {
@@ -376,13 +383,13 @@ fn (mut s Sim) note_clone_rejected(i u32, st ecs.Status) {
 	})
 }
 
-// Birikmiş spawn'lar indeks sırasıyla (P8); step sonunda sp_n sıfırlanır.
+// Accumulated spawns in index order (P8); sp_n is reset at the end of the step.
 fn (mut s Sim) sorted_spawns() u32 {
 	physics.radix_sort_u64(s.rt.spawns, s.rt.scratch, s.rt.sp_n)
 	return s.rt.sp_n
 }
 
-// Tampon (queue_capacity) dolduğu için on_spawn'ı kaçıran spawn sayısı (toplam).
+// Number of spawns that missed on_spawn because the buffer (queue_capacity) was full (total).
 pub fn (s &Sim) spawn_events_dropped() u64 {
 	return s.rt.sp_dropped
 }
@@ -396,7 +403,7 @@ fn passes(w &ecs.World, e ecs.EntityID, with []u16) bool {
 	return true
 }
 
-// Tek handler çağrısı; hata ve log kayıtları halkaya yazılır.
+// A single handler call; error and log records are written to the ring.
 fn (mut s Sim) call(si int, h &vscript.Handler) {
 	sc := &s.rt.scripts[si]
 	r := s.rt.vm.run(&sc.chunk, h, s.rt.args, &s.world, mut s.queue, s.rt.fuel)
@@ -431,8 +438,8 @@ fn (mut s Sim) call(si int, h &vscript.Handler) {
 	}
 }
 
-// Betik aşaması (spec §7 adım 4): yükleme sırasıyla betikler, betik içinde dosya sırasıyla handler'lar.
-// Okumalar tick başı durumu görür; yazmalar kuyruğa gider (sonraki tick'in bariyeri).
+// Script phase (spec §7 step 4): scripts in load order, handlers in file order within each script.
+// Reads see the state at the start of the tick; writes go to the queue (the barrier of the next tick).
 fn (mut s Sim) run_scripts(nsp u32, nev u32) {
 	s.rt.input_mask = s.build_input_mask()
 	s.rt.vm.input_mask = s.rt.input_mask
@@ -447,7 +454,7 @@ fn (mut s Sim) run_scripts(nsp u32, nev u32) {
 					for k in 0 .. nsp {
 						key := unsafe { s.rt.spawns[k] }
 						e := ecs.make_entity(u32(key >> 16), u16(key & 0xFFFF))
-						// Aynı flush'ta doğup ölen (indeksi yeniden kullanılan) varlık atlanır.
+						// An entity born and dead in the same flush (its index reused) is skipped.
 						if !s.world.is_alive(e) || !passes(&s.world, e, h.with) {
 							continue
 						}
@@ -460,7 +467,7 @@ fn (mut s Sim) run_scripts(nsp u32, nev u32) {
 						key := unsafe { s.rt.events[k] }
 						a := alloc.handle_at(u32(key >> 32)) or { continue }
 						b := alloc.handle_at(u32(key & 0xFFFFFFFF)) or { continue }
-						// P3: (a, b) sonra (b, a); filtre her yönde ilk parametreye.
+						// P3: (a, b) then (b, a); the filter applies to the first parameter in each direction.
 						if passes(&s.world, a, h.with) {
 							s.rt.args[0] = vscript.val_entity(a)
 							s.rt.args[1] = vscript.val_entity(b)
@@ -475,7 +482,7 @@ fn (mut s Sim) run_scripts(nsp u32, nev u32) {
 				}
 				.on_tick {
 					if h.with.len == 0 {
-						// Boş with: bütün canlı varlıklar, indeks sırasıyla.
+						// Empty with: all live entities, in index order.
 						for idx in 0 .. alloc.high_water() {
 							e := alloc.handle_at(idx) or { continue }
 							s.rt.args[0] = vscript.val_entity(e)
@@ -498,20 +505,21 @@ fn (mut s Sim) run_scripts(nsp u32, nev u32) {
 	}
 }
 
-// Girdi bileşenini tanımlar (yoksa) ve kimliğini döner; aynı düzenle tanımlıysa o kimliği, farklıysa err_component_conflict verir.
-// Input çekirdek değildir (kimlikler kaymasın): betik bileşeni olarak dünyaya eklenir. Betik yeniden yükleme/kaldırma ve
-// göç bileşenleri silmez, derleyici de Input düzenini yeniden tanımlamaz; bu yüzden id ve değerler yerinde kalır. Tick dışında.
+// Defines the input component (if not defined yet) and returns its id; with the same layout it returns that id, with a
+// different one err_component_conflict. Input is not a core component (so ids do not shift): it is added to the world
+// as a script component. Script reload/unload and migration never delete components, and the compiler does not redefine
+// the Input layout; so its id and values stay in place. Outside the tick.
 pub fn (mut s Sim) ensure_input() !u16 {
 	return s.define_component(ecs.input_name, ecs.input_fields())
 }
 
-// Son betik aşamasında key() için kullanılan maske (bit i = vscript.input_keys[i]); testler içindir.
+// Mask used by key() in the last script phase (bit i = vscript.input_keys[i]); for tests.
 pub fn (s &Sim) input_mask() u8 {
 	return s.rt.input_mask
 }
 
-// Girdi varlığı = Input taşıyan canlı varlıklardan en küçük indeksli; tuş alanları tick başı durumdan okunur.
-// Tahsis yapmaz; Input tanımsızsa ya da düzeni beklenenden farklıysa 0.
+// Input entity = the lowest-indexed live entity carrying Input; key fields are read from the state at the start of the
+// tick. Does not allocate; 0 if Input is undefined or its layout differs from what is expected.
 fn (s &Sim) build_input_mask() u8 {
 	id := s.reg.find(ecs.input_name) or { return 0 }
 	if id >= s.world.store_count() {

@@ -1,7 +1,7 @@
 module ui
 
-// Vitrin: tasarım sisteminin görsel kanıtı. Motor bağlantısı yok; veri sabit ve sahte.
-// Kare başına tahsis yok: etiketler literal ya da const dizilerdir.
+// Showcase: the visual proof of the design system. No engine connection; the data is fixed and fake.
+// No allocation per frame: the labels are literals or const arrays.
 
 pub enum ShowcasePage {
 	editor
@@ -46,9 +46,9 @@ pub fn ShowcaseState.new() ShowcaseState {
 		check_a:  true
 		num_demo: 3.5
 	}
-	st.name.set('Işık')
-	st.text_full.set('Kaydedilmemiş değişiklikler')
-	st.text_focus.set('Odakta')
+	st.name.set('Light')
+	st.text_full.set('Unsaved changes')
+	st.text_focus.set('In focus')
 	return st
 }
 
@@ -56,8 +56,8 @@ const hier_names = ['#0', '#1', '#2', '#3', '#4', '#5', '#6', '#7', '#8', '#9', 
 const hier_badges = ['T S', 'T B S', 'T S', 'T S', 'T B S', 'T S', 'T S', 'T B S', 'T S', 'T S', 'T B S', 'T S']
 const showcase_icons = [Icon.play, .pause, .step, .undo, .redo, .plus, .trash, .save, .folder, .chevron_right,
 	.chevron_down, .move, .eye, .warning, .close, .check, .refresh, .copy]
-const icon_labels = ['Oynat', 'Duraklat', 'Adım', 'Geri al', 'Yinele', 'Ekle', 'Sil', 'Kaydet', 'Klasör', 'Sağ ok',
-	'Aşağı ok', 'Taşı', 'Göz', 'Uyarı', 'Kapat', 'Onay', 'Yenile', 'Çoğalt']
+const icon_labels = ['Play', 'Pause', 'Step', 'Undo', 'Redo', 'Add', 'Delete', 'Save', 'Folder', 'Right arrow',
+	'Down arrow', 'Move', 'Eye', 'Warning', 'Close', 'Check', 'Refresh', 'Duplicate']
 const role_names = ['caption', 'label', 'body', 'body_strong', 'title', 'heading', 'mono']
 const showcase_roles = [TextRole.caption, .label, .body, .body_strong, .title, .heading, .mono]
 const token_names = ['surface_0', 'surface_1', 'surface_2', 'surface_hover', 'border', 'border_strong', 'text_primary',
@@ -65,8 +65,8 @@ const token_names = ['surface_0', 'surface_1', 'surface_2', 'surface_hover', 'bo
 const token_colors = [surface_0, surface_1, surface_2, surface_hover, border, border_strong, text_primary,
 	text_secondary, text_muted, accent, danger, warning]
 
-// Sahne görünümü için ayrılan orta alanın mantıksal dikdörtgeni; widgets sayfasında sıfır.
-// Dikdörtgen bir önceki karenin düzeninden okunur (düzen end()'de hesaplanır).
+// Logical rectangle of the middle area reserved for the scene view; zero on the widgets page.
+// The rectangle is read from the previous frame's layout (the layout is computed in end()).
 pub fn showcase(mut c Context, mut st ShowcaseState, page ShowcasePage) Rect {
 	if page == .editor {
 		showcase_editor(mut c, mut st)
@@ -78,21 +78,21 @@ pub fn showcase(mut c Context, mut st ShowcaseState, page ShowcasePage) Rect {
 
 fn showcase_editor(mut c Context, mut st ShowcaseState) {
 	c.toolbar_begin()
-	if c.icon_button('Oynat', .play, st.playing) {
+	if c.icon_button('Play', .play, st.playing) {
 		st.playing = true
 	}
-	c.tooltip('Oynat')
-	if c.icon_button('Duraklat', .pause, !st.playing) {
+	c.tooltip('Play')
+	if c.icon_button('Pause', .pause, !st.playing) {
 		st.playing = false
 	}
-	c.icon_button('Adım', .step, false)
-	c.icon_button('Geri al', .undo, false)
-	c.icon_button('Yinele', .redo, false)
+	c.icon_button('Step', .step, false)
+	c.icon_button('Undo', .undo, false)
+	c.icon_button('Redo', .redo, false)
 	c.spacer()
-	c.text('sahne.vscene •', .body_strong, text_primary)
+	c.text('scene.vscene •', .body_strong, text_primary)
 	c.spacer()
-	c.button('Aç', .secondary)
-	c.button('Kaydet', .primary)
+	c.button('Open', .secondary)
+	c.button('Save', .primary)
 	c.toolbar_end()
 
 	c.open('body', Box{
@@ -114,9 +114,9 @@ fn showcase_editor(mut c Context, mut st ShowcaseState) {
 		gap:         space_1
 		align_cross: .center
 	})
-	c.text('Hiyerarşi', .body_strong, text_primary)
+	c.text('Hierarchy', .body_strong, text_primary)
 	c.spacer()
-	c.icon_button('Ekle', .plus, false)
+	c.icon_button('Add', .plus, false)
 	c.close()
 	hl := c.virtual_list_begin('hier_list', hier_names.len, row_h, Box{
 		dir:    .column
@@ -164,16 +164,16 @@ fn showcase_editor(mut c Context, mut st ShowcaseState) {
 		prop_num(mut c, 'b', mut &st.b, '', 2, 0.01, 0, 1)
 		c.checkbox('visible', mut &st.visible)
 	}
-	// Bölümden space_4 ayrık: kutu aralığı space_2 + üst dolgu space_2.
+	// Separated from the section by space_4: box gap space_2 + top padding space_2.
 	c.open('add_row', Box{
 		width:   grow()
 		height:  fit()
 		padding: pad_xy(0, space_2)
 	})
-	if c.menu_button_ex('add_component', 'Bileşen ekle', grow(), Icon.plus) {
+	if c.menu_button_ex('add_component', 'Add component', grow(), Icon.plus) {
 		c.menu_item('Collider')
 		c.menu_item('Body')
-		c.menu_item('Etiket')
+		c.menu_item('Label')
 		c.menu_end()
 	}
 	c.close()
@@ -182,18 +182,18 @@ fn showcase_editor(mut c Context, mut st ShowcaseState) {
 	c.close()
 
 	c.statusbar_begin()
-	c.statusbar_text('tick 1204 · 12 varlık · duraklatıldı · 120 fps')
+	c.statusbar_text('tick 1204 · 12 entities · paused · 120 fps')
 	c.statusbar_end()
 }
 
-// Özellik satırı: etiket sütunu ve ayarlı ondalıklı sayı alanı.
+// Property row: label column and a number field with a given number of decimals.
 fn prop_num(mut c Context, label string, mut value &f32, unit string, decimals int, step f32, min f32, max f32) {
 	c.property_row_begin(label)
 	c.number_field(label, mut value, unit, decimals, step, min, max)
 	c.property_row_end()
 }
 
-// Kalan dikey alanı doldurur: sonraki öğeleri alt kenara iter.
+// Fills the remaining vertical space: pushes the following items to the bottom edge.
 fn fill_v(mut c Context) {
 	c.open('fill_v', Box{
 		width:  grow()
@@ -210,9 +210,9 @@ fn showcase_widgets(mut c Context, mut st ShowcaseState) {
 			c.states[h].set_flag(off_collapsed, true)
 		}
 	}
-	// Odak yoksa odaklı örnek alana verilir; böylece odak durumu sayfada görünür.
+	// If nothing has focus, the focus goes to the focus sample so the focus state is visible on the page.
 	if c.focused_id() == 0 {
-		c.focus = c.id('w_tf_odak')
+		c.focus = c.id('w_tf_focus')
 	}
 	c.open('wpage', Box{
 		dir:     .row
@@ -234,16 +234,16 @@ fn showcase_col1(mut c Context, mut st ShowcaseState) {
 		height: fit()
 		gap:    space_3
 	})
-	c.text('Buton', .title, text_primary)
+	c.text('Button', .title, text_primary)
 	c.open('w_btn_row', Box{
 		dir:    .row
 		width:  fit()
 		height: fit()
 		gap:    space_2
 	})
-	c.button('Birincil', .primary)
-	c.button('İkincil', .secondary)
-	c.button('Hayalet', .ghost)
+	c.button('Primary', .primary)
+	c.button('Secondary', .secondary)
+	c.button('Ghost', .ghost)
 	c.close()
 	c.open('w_btn_dis', Box{
 		dir:    .row
@@ -252,12 +252,12 @@ fn showcase_col1(mut c Context, mut st ShowcaseState) {
 		gap:    space_2
 	})
 	c.push_id(1)
-	c.button_ex('Birincil', .primary, false)
-	c.button_ex('İkincil', .secondary, false)
-	c.button_ex('Hayalet', .ghost, false)
+	c.button_ex('Primary', .primary, false)
+	c.button_ex('Secondary', .secondary, false)
+	c.button_ex('Ghost', .ghost, false)
 	c.pop_id()
 	c.close()
-	c.text('İkon düğmesi', .title, text_primary)
+	c.text('Icon button', .title, text_primary)
 	for half in 0 .. 2 {
 		c.push_id(half)
 		c.open('w_icon_row', Box{
@@ -273,16 +273,16 @@ fn showcase_col1(mut c Context, mut st ShowcaseState) {
 		c.close()
 		c.pop_id()
 	}
-	c.text('Onay kutusu', .title, text_primary)
-	c.checkbox('Açık', mut &st.check_a)
-	c.checkbox('Kapalı', mut &st.check_b)
-	c.text('Metin alanı', .title, text_primary)
-	c.text('Boş', .caption, text_muted)
+	c.text('Checkbox', .title, text_primary)
+	c.checkbox('On', mut &st.check_a)
+	c.checkbox('Off', mut &st.check_b)
+	c.text('Text field', .title, text_primary)
+	c.text('Empty', .caption, text_muted)
 	c.text_field('w_tf_bos', mut st.text_empty, 220)
-	c.text('Dolu', .caption, text_muted)
-	c.text_field('w_tf_dolu', mut st.text_full, 220)
-	c.text('Odaklı', .caption, text_muted)
-	c.text_field('w_tf_odak', mut st.text_focus, 220)
+	c.text('Filled', .caption, text_muted)
+	c.text_field('w_tf_filled', mut st.text_full, 220)
+	c.text('Focused', .caption, text_muted)
+	c.text_field('w_tf_focus', mut st.text_focus, 220)
 	c.close()
 }
 
@@ -293,23 +293,23 @@ fn showcase_col2(mut c Context, mut st ShowcaseState) {
 		height: fit()
 		gap:    space_3
 	})
-	c.text('Bölüm', .title, text_primary)
-	if c.section('w_sec_a', 'Açık bölüm') {
-		c.text('Bölüm içeriği görünür.', .body, text_secondary)
+	c.text('Section', .title, text_primary)
+	if c.section('w_sec_a', 'Open section') {
+		c.text('Section content is visible.', .body, text_secondary)
 	}
-	if c.section('w_sec_b', 'Kapalı bölüm') {
-		c.text('Bu içerik kapalı başlar.', .body, text_secondary)
+	if c.section('w_sec_b', 'Closed section') {
+		c.text('This content starts closed.', .body, text_secondary)
 	}
-	c.text('Liste satırı', .title, text_primary)
-	c.list_row('w_row_n', 'Normal satır', false)
-	c.list_row('w_row_s', 'Seçili satır', true)
+	c.text('List row', .title, text_primary)
+	c.list_row('w_row_n', 'Normal row', false)
+	c.list_row('w_row_s', 'Selected row', true)
 	c.separator()
-	c.text('Sayı alanı', .title, text_primary)
+	c.text('Number field', .title, text_primary)
 	c.number_field('w_num', mut &st.num_demo, '', 1, 0.1, 0, 10)
-	c.text('Açılır menü', .title, text_primary)
-	if c.menu_button('w_menu', 'Menü') {
-		c.menu_item('Birinci')
-		c.menu_item('İkinci')
+	c.text('Dropdown menu', .title, text_primary)
+	if c.menu_button('w_menu', 'Menu') {
+		c.menu_item('First')
+		c.menu_item('Second')
 		c.menu_end()
 	}
 	c.close()
@@ -322,12 +322,12 @@ fn showcase_col3(mut c Context) {
 		height: fit()
 		gap:    space_3
 	})
-	c.text('Tipografi', .title, text_primary)
+	c.text('Typography', .title, text_primary)
 	for i, role in showcase_roles {
 		c.text(role_names[i], .caption, text_muted)
-		c.text('Kaydedilmemiş değişiklikler — Işık, Ğ, Ş, İ', role, text_primary)
+		c.text('Unsaved changes — Işık, Ğ, Ş, İ', role, text_primary)
 	}
-	c.text("Renk token'ları", .title, text_primary)
+	c.text("Color tokens", .title, text_primary)
 	for r in 0 .. 3 {
 		c.push_id(r)
 		c.open('sw_row', Box{

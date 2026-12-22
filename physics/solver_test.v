@@ -2,7 +2,7 @@ module physics
 
 import memory
 
-// Test sahipleri: diziler burada yaşar; Bodies/Statics yalnızca bu dizilere işaretçi tutar.
+// Test owners: arrays live here; Bodies/Statics only hold pointers to these arrays.
 struct BodyArrays {
 mut:
 	px      []f32
@@ -19,7 +19,7 @@ mut:
 	ent     []u32
 }
 
-// Varsayılan: kütle 1 (inv_m 1), yarıçap 0.1, collide 1; konum/hız/e testte ayarlanır.
+// Default: mass 1 (inv_m 1), radius 0.1, collide 1; position/velocity/e are set in the test.
 fn new_body_arrays(n int) BodyArrays {
 	return BodyArrays{
 		px:      []f32{len: n}
@@ -82,7 +82,7 @@ fn (a &StaticArrays) statics() Statics {
 			wy:        &f32(a.wy.data)
 			whx:       &f32(a.whx.data)
 			why:       &f32(a.why.data)
-			sent:      nil // olay üretimi bu testlerde kullanılmaz
+			sent:      nil // event generation is not used in these tests
 			went:      nil
 		}
 	}
@@ -93,16 +93,16 @@ fn near(a f32, b f32) bool {
 	return d < 1e-6 && d > -1e-6
 }
 
-// Izgara için bellek (grid_test.v'deki open_grid ile aynı; test dosyaları ayrı derlenir).
+// Memory for the grid (same as open_grid in grid_test.v; test files are compiled separately).
 fn solver_open_grid(cap u32) (Grid, &u8) {
 	need := Grid.bytes_needed(cap)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, need)
 	g := Grid.new(mut a, cap) or { panic('Grid.new none') }
 	return g, region
 }
 
-// Izgarayı kurar ve temasları üretir; yalnızca yazılanları döndürür.
+// Builds the grid and generates contacts; returns only the ones written.
 fn gen_contacts(b Bodies, st Statics, cap u32) ([]Contact, u32, u32) {
 	mut s := f32(0)
 	for i in 0 .. int(b.n) {
@@ -154,7 +154,7 @@ fn test_resting_contact_no_bounce() {
 	cs, _, _ := gen_contacts(b, st, 8)
 	assert cs.len == 1
 	solve_velocity(&b, &st, contact_ptr(cs), u32(cs.len), unsafe { nil }, 0, 1)
-	// vn = -0.5 > -1: e = 0, dürtü vn'i sıfırlar, zıplama yok.
+	// vn = -0.5 > -1: e = 0, the impulse zeroes vn, no bounce.
 	assert near(a.vx[0], 0)
 	assert near(a.vx[1], 0)
 }
@@ -192,12 +192,12 @@ fn test_inside_box_exit_axis() {
 	st := w.statics()
 	cs, _, _ := gen_contacts(b, st, 8)
 	assert cs.len == 1
-	// Merkez +y yüzüne (y=0) en yakın: n kutunun içine, -y yönünde.
+	// The center is nearest to the +y face (y=0): n points into the box, in the -y direction.
 	assert cs[0].nx == 0
 	assert cs[0].ny == -1
 	assert cs[0].qy == 0
 	correct_positions(&b, &st, contact_ptr(cs), u32(cs.len), 1)
-	// δ = 0.1 + 0.1 = 0.2; p_corr = 0.19 · 0.8 · n = 0.152 · n; A +y'ye itilir.
+	// δ = 0.1 + 0.1 = 0.2; p_corr = 0.19 · 0.8 · n = 0.152 · n; A is pushed in +y.
 	assert near(a.py[0], 0.052)
 }
 
@@ -213,7 +213,7 @@ fn test_inside_tie_order_minus_x() {
 	st := w.statics()
 	cs, _, _ := gen_contacts(b, st, 8)
 	assert cs.len == 1
-	// Dört yüz eşit uzaklıkta: sıra −x, +x, −y, +y; −x seçilir, n = (+1, 0).
+	// Four faces at equal distance: order −x, +x, −y, +y; −x is chosen, n = (+1, 0).
 	assert cs[0].nx == 1
 	assert cs[0].ny == 0
 	assert cs[0].qx == -1
@@ -229,7 +229,7 @@ fn test_coincident_centers_normal() {
 	assert cs[0].nx == 1
 	assert cs[0].ny == 0
 	correct_positions(&b, &st, contact_ptr(cs), u32(cs.len), 1)
-	// δ = R = 0.2; her biri (0.2 − 0.01)/2 · 0.8 = 0.076 ayrılır.
+	// δ = R = 0.2; each body moves apart by (0.2 − 0.01)/2 · 0.8 = 0.076.
 	assert near(a.px[0], -0.076)
 	assert near(a.px[1], 0.076)
 }
@@ -284,7 +284,7 @@ fn test_contact_order_deterministic() {
 		assert first[k].nx == second[k].nx
 		assert first[k].ny == second[k].ny
 	}
-	// Kaba kuvvet: her çakışan çift tam bir kez, a < b ile bulunmalı.
+	// Brute force: each overlapping pair must be found exactly once, with a < b.
 	mut expected := 0
 	for i in 0 .. n {
 		for j in i + 1 .. n {
@@ -312,7 +312,7 @@ fn test_contact_order_deterministic() {
 fn test_contact_cap_drops_tail() {
 	mut a := new_body_arrays(1)
 	b := a.bodies()
-	// Tek dinamik disk, merkezde 5 çakışan statik daire.
+	// One dynamic disk, 5 overlapping static circles at the center.
 	s := StaticArrays{
 		sx:    []f32{len: 5}
 		sy:    []f32{len: 5}
@@ -330,7 +330,8 @@ fn test_contact_cap_drops_tail() {
 	}
 }
 
-// Zemine oturan daire: önceki tick'in birikmiş dürtüsü yeni tick'in ön adımında yeniden uygulanır (R9).
+// The circle resting on the ground: the accumulated impulse of the previous tick is re-applied in the pre-pass of the
+// new tick (R9).
 fn test_warm_start_carries_acc() {
 	mut a := new_body_arrays(1)
 	a.py[0] = 0.09
@@ -347,13 +348,13 @@ fn test_warm_start_carries_acc() {
 	solve_velocity(&b, &st, contact_ptr(cs1), u32(cs1.len), unsafe { nil }, 0, 4)
 	acc1 := cs1[0].acc
 	assert acc1 > 0
-	// İkinci tick: aynı geometri, hız yeniden -2; iterations 0 ile yalnız ön adım ölçülür.
+	// Second tick: same geometry, velocity again -2; with iterations 0 only the pre-pass is measured.
 	a.vy[0] = -2
 	mut cs2, _, _ := gen_contacts(b, st, 8)
 	solve_velocity(&b, &st, contact_ptr(cs2), u32(cs2.len), contact_ptr(cs1), u32(cs1.len), 0)
 	assert near(cs2[0].acc, acc1)
 	assert near(a.vy[0], -2 + acc1)
-	// Eşleşmeyen önceki temas (farklı ea): ısıtma yok, acc 0.
+	// Non-matching previous contact (different ea): no warm start, acc 0.
 	mut pv := cs1.clone()
 	pv[0].ea = 77
 	a.vy[0] = -2

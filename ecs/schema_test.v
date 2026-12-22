@@ -23,14 +23,14 @@ fn test_core_registry_layout() {
 
 struct Ranged {
 pub mut:
-	v f32 @[desc: 'aralik'; max: '5'; min: '-5']
+	v f32 @[desc: 'range'; max: '5'; min: '-5']
 }
 
 fn test_attr_parsing() {
 	mut r := Registry{}
 	id := r.register[Ranged]()!
 	f := r.component(id)?.fields[0]
-	assert f.min == -5.0 && f.max == 5.0 && f.desc == 'aralik'
+	assert f.min == -5.0 && f.max == 5.0 && f.desc == 'range'
 }
 
 fn test_attr_defaults_are_f32_range() {
@@ -113,9 +113,9 @@ fn test_define_rejects() {
 	if _ := r.define('Inverted', [inverted]) {
 		assert false
 	}
-	// Sınır tip aralığı dışında ya da sonsuz.
+	// Boundary outside the type range or infinite.
 	for typ in [FieldType.f32_, FieldType.i32_] {
-		// f32 için 1e10 geçerlidir; yalnız f32 aralığını aşan değerler reddedilir.
+		// 1e10 is valid for f32; only values exceeding the f32 range are rejected.
 		for bound in [1e39, -1e39, 1e400, -1e400, 1e10, -1e10] {
 			if typ == .f32_ && (bound == 1e10 || bound == -1e10) {
 				continue
@@ -228,7 +228,7 @@ pub mut:
 	speed f32 @[unt: 'm']
 }
 
-// Bilinmeyen öznitelik anahtarı sessizce atılmaz: hata anahtarı ve alanı adlandırmalı.
+// An unknown attribute key is not silently dropped: the error must name the key and the field.
 fn test_unknown_attr_key_fails_fast() {
 	mut r := Registry{}
 	r.register[BadAttrKey]() or {
@@ -246,17 +246,17 @@ fn test_redefine_replaces_fields() {
 	c := r.component(id)?
 	assert c.id == id && c.name == 'Health' && c.script
 	assert c.fields.len == 2 && c.fields[1].name == 'shield'
-	// Statik bileşen değiştirilemez.
+	// Static component cannot be changed.
 	if _ := r.redefine(transform_id, [default_field('x', .f32_)]) {
 		assert false
 	}
-	// Geçersiz alan adı şemayı değiştirmez.
+	// An invalid field name does not change the schema.
 	if _ := r.redefine(id, [default_field('1bad', .f32_)]) {
 		assert false
 	}
 	c2 := r.component(id)?
 	assert c2.fields.len == 2 && c2.fields[1].name == 'shield'
-	// Bilinmeyen id.
+	// Unknown id.
 	if _ := r.redefine(60, [default_field('x', .f32_)]) {
 		assert false
 	}

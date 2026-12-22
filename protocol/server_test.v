@@ -15,13 +15,14 @@ fn new_server() Server {
 	}
 }
 
-// Yanıt satırını Val olarak çözer; yanıt yoksa test düşer. Değer bir sonraki handle çağrısına kadar geçerlidir.
+// Parses the response line into a Val; if there is no response, the test fails. The value stays valid until the next
+// handle call.
 fn call(mut s Server, line string) Val {
-	out := s.handle(line) or { panic('yanıt yok: ${line}') }
-	return parse(out) or { panic('yanıt JSON degil: ${out}') }
+	out := s.handle(line) or { panic('no response: ${line}') }
+	return parse(out) or { panic('response is not JSON: ${out}') }
 }
 
-// Anahtar yoksa null döner.
+// Returns null if the key is missing.
 fn pick(v Val, key string) Val {
 	return v.get(key) or { null_val() }
 }
@@ -34,12 +35,12 @@ fn has(v Val, key string) bool {
 	return v.get(key) != none
 }
 
-// Metin değeri; arena sıfırlanınca bozulmaması için kopyalanır.
+// Text value; it is copied so that it survives an arena reset.
 fn str_of(v Val) string {
 	return v.str().clone()
 }
 
-// Dizi ya da nesnenin alt düğümleri (dizi öğeleri için).
+// Child nodes of an array or object (for array elements).
 fn items(v Val) []Val {
 	mut out := []Val{}
 	mut c := v.first()
@@ -50,7 +51,7 @@ fn items(v Val) []Val {
 	return out
 }
 
-// Hata kodu; yanıt hata içermiyorsa -1.
+// Error code; -1 if the response has no error.
 fn error_code(v Val) int {
 	e := v.get('error') or { return -1 }
 	return int(pick(e, 'code').f64())
@@ -82,11 +83,11 @@ fn test_errors_are_structured() {
 	defer {
 		s.close()
 	}
-	bad := call(mut s, '{bozuk')
+	bad := call(mut s, '{broken')
 	assert error_code(bad) == -32700
 	assert at(bad, 'id').is_null()
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"nope"}')) == -32601
-	// Dünya bos: entity 0 henüz yok.
+	// World empty: entity 0 does not exist yet.
 	assert error_code(call(mut s,
 		'{"jsonrpc":"2.0","id":4,"method":"component.set","params":{"entity":0,"component":"Transform","field":"x","value":1}}')) == 1001
 	assert error_code(call(mut s,
@@ -99,11 +100,11 @@ fn test_errors_are_structured() {
 		'{"jsonrpc":"2.0","id":7,"method":"entity.spawn","params":{"components":{"Transform":{"x":"a"}}}}')) == -32602
 	assert s.engine.world.alive_count() == 0
 	assert error_code(call(mut s, '[1,2]')) == -32600
-	// Gercek bir varlık olustur; readonly kontrolu bu varlık uzerinde.
+	// Create a real entity; the readonly check runs on this entity.
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":8,"method":"entity.spawn","params":{}}')) == -1
 	assert error_code(call(mut s,
 		'{"jsonrpc":"2.0","id":9,"method":"component.set","params":{"entity":0,"component":"Transform","field":"prev_x","value":1}}')) == 1009
-	// Hata yanıti data alaninda component, field ve hint taşır.
+	// The error response carries the component, field and hint in its data field.
 	data := at(at(call(mut s,
 		'{"jsonrpc":"2.0","id":10,"method":"component.set","params":{"entity":0,"component":"Transform","field":"prev_x","value":1}}'),
 		'error'), 'data')
@@ -122,7 +123,7 @@ fn test_blank_and_crlf_lines() {
 	r := call(mut s, '{"jsonrpc":"2.0","id":5,"method":"sim.state_hash"}\r')
 	assert at(r, 'id').f64() == 5
 	assert has(r, 'result')
-	// id'siz istek bildirimdir: yanıt yok, ama yürütülür.
+	// A request without an id is a notification: it gets no response, but it is executed.
 	assert s.handle('{"jsonrpc":"2.0","method":"sim.step","params":{"n":1}}') == none
 	assert s.engine.tick() == 1
 }
@@ -155,7 +156,7 @@ fn test_malformed_input_never_panics() {
 	]
 	for line in lines {
 		out := s.handle(line) or { continue }
-		parse(out) or { panic('yanıt JSON degil: ${out}') }
+		parse(out) or { panic('response is not JSON: ${out}') }
 	}
 }
 
@@ -188,11 +189,11 @@ fn test_queue_full_spawn_with_components() {
 	defer {
 		s.close()
 	}
-	// 1 spawn + 2 komut (Transform + x) + 2 komut (Body + vx) = 5 > 2.
+	// 1 spawn + 2 commands (Transform + x) + 2 commands (Body + vx) = 5 > 2.
 	assert error_code(call(mut s,
 		'{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1},"Body":{"vx":1}}}}')) == 1007
 	assert s.engine.world.alive_count() == 0
-	// 1 spawn + 1 komut (Body) = 2 <= 2.
+	// 1 spawn + 1 command (Body) = 2 <= 2.
 	assert has(call(mut s,
 		'{"jsonrpc":"2.0","id":2,"method":"entity.spawn","params":{"components":{"Body":{}}}}'), 'result')
 }
@@ -259,7 +260,7 @@ fn test_sim_reset_and_scene_load_refused_while_recording() {
 	assert has(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"entity.get","params":{"entity":0}}'), 'result')
 }
 
-// Yüklenmiş sahne, birkaç tick ve düzenlemeden sonra kaydedilir; replay hash canlı hash ile aynıdır.
+// The loaded scene is saved after a few ticks and edits; the replay hash is the same as the live hash.
 fn test_record_from_loaded_scene_replays() {
 	mut s := new_server()
 	defer {
@@ -297,7 +298,7 @@ fn test_record_from_loaded_scene_replays() {
 	assert str_of(pick(replay, 'hash')) == live_hash
 }
 
-// Sürüm 2 gövdesinde tek bayt bozulursa sağlama reddeder; hata replay.run'da io_error (1010) olarak döner.
+// If one byte of the version 2 body is corrupted, the checksum rejects it; the error is returned from replay.run as io_error (1010).
 fn test_replay_corrupted_v2_checksum_is_io_error() {
 	mut s := new_server()
 	defer {
@@ -323,7 +324,7 @@ fn test_record_roundtrip_and_replay_run() {
 	defer {
 		s.close()
 	}
-	// JSON metninde ters eğik çizgi kaçış ister; yol ileri eğik çizgiyle verilir.
+	// The JSON text requires backslash escapes; the path is given with forward slashes.
 	path := os.join_path(os.temp_dir(), 'vcore_protocol_${os.getpid()}.vrec').replace('\\', '/')
 	defer {
 		os.rm(path) or {}
@@ -336,7 +337,7 @@ fn test_record_roundtrip_and_replay_run() {
 	_ = call(mut s, '{"jsonrpc":"2.0","id":4,"method":"sim.step","params":{"n":100}}')
 	stop := result_of(call(mut s,
 		'{"jsonrpc":"2.0","id":5,"method":"record.stop","params":{"path":"${path}"}}'))
-	// spawn Transform {x} iki prev_* iç yazımı ekler (spawn, add T, set x, set prev_x, set prev_y, add B, set vx, set vx).
+	// spawn Transform {x} adds two inner prev_* writes (spawn, add T, set x, set prev_x, set prev_y, add B, set vx, set vx).
 	assert pick(stop, 'commands').f64() == 8
 	assert pick(stop, 'end_tick').f64() == 100
 	stop_hash := str_of(pick(stop, 'hash'))
@@ -464,7 +465,7 @@ fn test_f32_overflow_is_emitted_as_string_not_inf() {
 	_ = call(mut s,
 		'{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":3.4028234663852886e38},"Body":{"vx":3.4028234663852886e38}}}}')
 	_ = call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.step","params":{"n":1}}')
-	// Hareket x'i tasirir; cikti gecerli JSON kalmali ve inf metin olmali.
+	// The movement overflows x; the output must remain valid JSON, with inf written as a string.
 	g := result_of(call(mut s,
 		'{"jsonrpc":"2.0","id":3,"method":"entity.get","params":{"entity":0}}'))
 	tr := pick(pick(g, 'components'), 'Transform')
@@ -488,7 +489,8 @@ fn test_f32_input_out_of_range_is_rejected_unchanged() {
 	assert pick(pick(pick(g, 'components'), 'Transform'), 'x').f64() == 2
 }
 
-// Sprite.r [0, 1] dışındayken set reddedilir, değer değişmez; içindeyken kabul edilir.
+// A set that would put Sprite.r outside [0, 1] is rejected and the value does not change; a value inside the range is
+// accepted.
 fn test_range_violation_on_set_is_rejected_unchanged() {
 	mut s := new_server()
 	defer {
@@ -510,7 +512,7 @@ fn test_range_violation_on_set_is_rejected_unchanged() {
 	assert pick(pick(pick(g, 'components'), 'Sprite'), 'r').f64() == 0.5
 }
 
-// Spawn'da aralık dışı değer hata döner ve hiçbir varlık oluşmaz.
+// An out-of-range value on spawn returns an error, and no entity is created.
 fn test_range_violation_on_spawn_creates_nothing() {
 	mut s := new_server()
 	defer {
@@ -531,24 +533,24 @@ fn test_jsonrpc_member_must_be_2_0() {
 	defer {
 		s.close()
 	}
-	// Surum uyesi yok: istek calismaz, id yansitilir.
+	// No version member: the request does not run, and the id is echoed back.
 	r := call(mut s, '{"id":1,"method":"sim.step","params":{"n":1}}')
 	assert error_code(r) == -32600
 	assert at(r, 'id').f64() == 1
-	// Surum "1.0": yine calismaz.
+	// Version "1.0": still does not run.
 	r2 := call(mut s, '{"jsonrpc":"1.0","id":2,"method":"sim.step","params":{"n":1}}')
 	assert error_code(r2) == -32600
 	assert at(r2, 'id').f64() == 2
-	// Bildirim (id yok) ve yanlis surum: yanit yok, yurutulmez.
+	// Notification (no id) with a wrong version: no response, not executed.
 	assert s.handle('{"method":"sim.step","params":{"n":1}}') == none
 	assert s.handle('{"jsonrpc":"1.0","method":"sim.step","params":{"n":1}}') == none
 	h := result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"sim.state_hash"}'))
 	assert pick(h, 'tick').f64() == 0
 }
 
-// Kayıt dosyasını doğrudan yazar; girdiler sunucu üzerinden üretilemeyen bozuk kayıtlar için kullanılır.
+// Writes the record file directly; the inputs are used for broken records that cannot be produced through the server.
 fn write_recording(path string, entity ecs.EntityID, world_capacity u32) {
-	region := memory.reserve(1 << 16) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 16) or { panic('reserve failed') }
 	defer {
 		memory.release(region)
 	}
@@ -588,7 +590,7 @@ fn test_replay_divergence_maps_to_1011() {
 	defer {
 		os.rm(path) or {}
 	}
-	// Hiç doğmamış bir varlığa set_field: yükleme geçer, replay ayrışır.
+	// set_field on an entity that was never spawned: loading passes, but replay diverges.
 	write_recording(path, ecs.make_entity(9999, 0), 64)
 	bad := call(mut s, '{"jsonrpc":"2.0","id":1,"method":"replay.run","params":{"path":"${path}"}}')
 	assert error_code(bad) == 1011
@@ -604,7 +606,7 @@ fn test_replay_capacity_too_large_is_1010() {
 	defer {
 		os.rm(path) or {}
 	}
-	write_recording(path, ecs.make_entity(0, 0), 128) // sunucu kapasitesi 64
+	write_recording(path, ecs.make_entity(0, 0), 128) // server capacity 64
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"replay.run","params":{"path":"${path}"}}')) == 1010
 }
 
@@ -615,25 +617,25 @@ fn test_deep_nesting_is_rejected_without_crash() {
 	}
 	deep := '['.repeat(10000) + ']'.repeat(10000)
 	assert error_code(call(mut s, deep)) == -32700
-	// 10 derinlik sınırın altındadır ve çalışmaya devam eder.
+	// Depth 10 is below the limit and keeps running.
 	ok := '{"jsonrpc":"2.0","id":1,"method":"sim.state_hash","params":{"x":' + '['.repeat(10) + ']'.repeat(10) + '}}'
 	assert has(call(mut s, ok), 'result')
 }
 
-// Büyük tamsayılar (ör. 2^32) tamsayı olarak yazılmalı; "4.294967296e+09" biçimi kabul edilmez.
+// Large integers (e.g. 2^32) must be written as integers; the "4.294967296e+09" form is not accepted.
 fn test_large_integer_ids_print_as_integers() {
 	mut s := new_server()
 	defer {
 		s.close()
 	}
 	out := s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.get","params":{"entity":4294967296}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
 	assert out.contains('"entity":4294967296'), out
 	assert !out.contains('e+'), out
 }
 
-// Arena dolduğunda yanıt, arenaya ihtiyaç duymayan sabit -32600 satırıdır.
+// When the arena is full, the response is the fixed -32600 line, which needs no arena.
 fn test_arena_exhaustion_returns_static_error() {
 	mut s := new_server()
 	defer {
@@ -648,7 +650,7 @@ fn test_arena_exhaustion_returns_static_error() {
 	assert has(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.state_hash"}'), 'result')
 }
 
-// Tırnak içi \u0000 kaçışı NUL olarak kabul edilmez: metin strlen ile kesilirdi.
+// A \u0000 escape inside quotes is not accepted as NUL: the text would be cut at strlen.
 fn test_escaped_nul_is_parse_error() {
 	mut s := new_server()
 	defer {
@@ -658,7 +660,7 @@ fn test_escaped_nul_is_parse_error() {
 	assert error_code(call(mut s, r'{"jsonrpc":"2.0","id":1,"me\u0000thod":"sim.step"}')) == -32700
 }
 
-// Ham NUL baytı satırın herhangi bir yerinde reddedilir.
+// A raw NUL byte is rejected anywhere in the line.
 fn test_raw_nul_byte_is_parse_error() {
 	mut s := new_server()
 	defer {
@@ -668,7 +670,7 @@ fn test_raw_nul_byte_is_parse_error() {
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"sim.step"}\x00')) == -32700
 }
 
-// Kaçışlı ters eğik çizgiden sonra gelen u0000 metni NUL değildir: istek çalışır.
+// The u0000 text after an escaped backslash is not NUL: the request runs.
 fn test_escaped_backslash_u0000_is_not_nul() {
 	mut s := new_server()
 	defer {
@@ -679,7 +681,7 @@ fn test_escaped_backslash_u0000_is_not_nul() {
 	assert !has(r, 'error')
 }
 
-// Kapatılmış sunucu sabit hata yanıtı verir; arenaya dokunmaz.
+// A closed server gives a fixed error response; it does not touch the arena.
 fn test_request_after_close_reports_closed() {
 	mut s := new_server()
 	s.close()
@@ -713,7 +715,7 @@ fn test_advance_is_noop_while_paused() {
 	call(mut s, '{"jsonrpc":"2.0","id":1,"method":"sim.pause"}')
 	s.advance(5)
 	assert s.engine.tick() == 2
-	// sim.step protokolle duraklatılmışken de çalışır.
+	// sim.step also works while paused by the protocol.
 	r := call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.step","params":{"n":3}}')
 	assert pick(result_of(r), 'tick').f64() == 5
 }
@@ -728,9 +730,9 @@ fn test_screenshot_without_hook_is_no_renderer() {
 	assert str_of(pick(pick(pick(r, 'error'), 'data'), 'hint')) == 'screenshots need a window: start vcore run'
 }
 
-// Adlandırılmış kanca: fonksiyon değişmezi closure üretmez (V closure kodu cJSON makrolarıyla çakışır).
+// Named hook: a function value does not produce a closure (V closure code clashes with the cJSON macros).
 fn hook_disk_full(path string) !(int, int) {
-	return error('disk dolu')
+	return error('disk full')
 }
 
 fn hook_64x32(path string) !(int, int) {
@@ -745,7 +747,7 @@ fn test_screenshot_hook_error_is_io_error() {
 	s.set_capture(hook_disk_full)
 	r := call(mut s, '{"jsonrpc":"2.0","id":1,"method":"capture.screenshot","params":{"path":"a.png"}}')
 	assert error_code(r) == 1010
-	assert str_of(pick(pick(pick(r, 'error'), 'data'), 'hint')).contains('disk dolu')
+	assert str_of(pick(pick(pick(r, 'error'), 'data'), 'hint')).contains('disk full')
 }
 
 fn test_screenshot_hook_result() {
@@ -761,7 +763,7 @@ fn test_screenshot_hook_result() {
 	assert str_of(pick(res, 'path')) == 'shots/a.png'
 }
 
-// 100k varlık: sorgu yanıtı istek arenasına sığmalı; kullanılan bayt 256 B/varlık bütçesinin altında kalır.
+// 100k entities: the query response must fit in the request arena; the bytes used stay below the 256 B/entity budget.
 fn test_query_entities_at_100k_scale() {
 	mut s := Server.new(sim.Config{ capacity: 100_000 }) or { panic(err) }
 	defer {
@@ -769,20 +771,20 @@ fn test_query_entities_at_100k_scale() {
 	}
 	for i in 0 .. 100_000 {
 		r := call(mut s, '{"jsonrpc":"2.0","id":${i + 1},"method":"entity.spawn","params":{"components":{"Transform":{"x":1}}}}')
-		assert has(r, 'result'), 'spawn ${i} basarisiz'
+		assert has(r, 'result'), 'spawn ${i} failed'
 	}
 	out := s.handle('{"jsonrpc":"2.0","id":7,"method":"query.entities","params":{"with":["Transform"]}}') or { panic('no response') }
-	// Ölçüm ayrıştırmadan önce: yalnız yanıt ağacının kullandığı bayt sayılır.
+	// Measured before parsing: only the bytes used by the response tree are counted.
 	used := arena_used()
-	assert used <= u64(100_000) * 256, 'sorgu yanıtı ${used} bayt kullandı; bütçe 256 B/varlık'
-	r := parse(out) or { panic('yanıt JSON degil') }
-	assert !has(r, 'error'), 'sorgu hata dondu'
+	assert used <= u64(100_000) * 256, 'query response used ${used} bytes; budget 256 B/entity'
+	r := parse(out) or { panic('response is not JSON') }
+	assert !has(r, 'error'), 'query returned an error'
 	res := result_of(r)
 	assert pick(res, 'count').f64() == 100_000
 	assert items(pick(res, 'entities')).len == 100_000
 }
 
-// Yanıt arenaya sığmazsa hata yanıtı gerçek istek id'sini taşır ve sınır ipucunu verir.
+// If the response does not fit in the arena, the error response carries the real request id and gives the limit hint.
 fn test_too_large_response_keeps_request_id() {
 	mut s := Server.new(sim.Config{ capacity: 256 }) or { panic(err) }
 	defer {
@@ -793,16 +795,17 @@ fn test_too_large_response_keeps_request_id() {
 	}
 	arena_set(s.req_region, 8192)
 	out := s.handle('{"jsonrpc":"2.0","id":42,"method":"query.entities","params":{"with":["Transform"]}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
-	r := parse(out) or { panic('yanıt JSON degil: ${out}') }
+	r := parse(out) or { panic('response is not JSON: ${out}') }
 	assert error_code(r) == -32600, out
 	assert pick(r, 'id').f64() == 42, out
 	assert str_of(at(at(at(r, 'error'), 'data'), 'hint')) == 'response too large; use the limit parameter', out
 	arena_set(s.req_region, request_arena_bytes(s.cfg))
 }
 
-// Metin id'si 64 bayttan uzunsa dönüş yanıtında kırpılır; bellek güvenliği için yeterli, id kaybolmaz.
+// If a text id is longer than 64 bytes, it is truncated in the response; enough for memory safety, and the id is not
+// lost.
 fn test_too_large_response_truncates_long_string_id() {
 	mut s := Server.new(sim.Config{ capacity: 256 }) or { panic(err) }
 	defer {
@@ -814,15 +817,15 @@ fn test_too_large_response_truncates_long_string_id() {
 	arena_set(s.req_region, 8192)
 	long_id := 'x'.repeat(80)
 	out := s.handle('{"jsonrpc":"2.0","id":"${long_id}","method":"query.entities","params":{"with":["Transform"]}}') or {
-		panic('yanıt yok')
+		panic('no response')
 	}
-	r := parse(out) or { panic('yanıt JSON degil: ${out}') }
+	r := parse(out) or { panic('response is not JSON: ${out}') }
 	assert error_code(r) == -32600, out
 	assert str_of(pick(r, 'id')) == 'x'.repeat(64), out
 	arena_set(s.req_region, request_arena_bytes(s.cfg))
 }
 
-// Yanıt istek satırına referans tutmaz: satır serbest bırakılıp üzerine yazıldıktan sonra da yanıt doğrudur.
+// The response holds no reference to the request line: even after the line is freed and overwritten, the response is correct.
 fn test_response_does_not_reference_request_line() {
 	mut s := new_server()
 	defer {
@@ -833,12 +836,12 @@ fn test_response_does_not_reference_request_line() {
 	unsafe { line.free() }
 	mut junk := []u8{len: 64, init: u8(0x41)}
 	assert junk.len == 64
-	r := parse(out) or { panic('yanıt JSON degil: ${out}') }
+	r := parse(out) or { panic('response is not JSON: ${out}') }
 	assert str_of(pick(r, 'id')) == 'req-1', out
 	assert has(r, 'result')
 }
 
-// Kaynak parametresi kayda yazılır: handle_from(.editor) girdileri editor olarak kaydeder.
+// The source parameter is written to the record: handle_from(.editor) records its inputs as editor.
 fn test_handle_from_editor_source_recorded() {
 	mut s := new_server()
 	defer {
@@ -877,7 +880,7 @@ fn test_handle_defaults_to_agent() {
 	}
 }
 
-// entity.spawn Transform {x, y} verince prev_x/prev_y aynı değerlerle tohumlanır.
+// entity.spawn with Transform {x, y} seeds prev_x/prev_y with the same values.
 fn test_spawn_seeds_prev() {
 	mut s := new_server()
 	defer {
@@ -922,7 +925,7 @@ fn t_fnv32(body []u8) u32 {
 	return u32(h)
 }
 
-// Görüntünün şeması (Transform x alan boyutu) değiştirilip iki sağlama yeniden mühürlenir: 1010 beklenir.
+// The snapshot's schema (Transform x field size) is changed and both checksums are re-sealed: 1010 is expected.
 fn test_replay_rejects_snapshot_with_different_schema_as_1010() {
 	mut s := new_server()
 	defer {
@@ -935,7 +938,8 @@ fn test_replay_rejects_snapshot_with_different_schema_as_1010() {
 	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"record.start"}')
 	_ = call(mut s, '{"jsonrpc":"2.0","id":2,"method":"record.stop","params":{"path":"${path}"}}')
 	mut data := os.read_bytes(path) or { panic(err) }
-	// Kayıt: başlık 32, start_tick 32, snapshot_len 40, görüntü 48. Boş dünyada görüntü: başlık 36, store 0 alan sayısı 36, ilk alan boyutu 40.
+	// Recording: header 32 bytes, start_tick at 32, snapshot_len at 40, snapshot at 48. Snapshot of an empty world:
+	// header 36 bytes, store 0 field count at 36, first field size at 40.
 	snap := 48
 	snap_len := int(t_get_u64(data, 40))
 	assert t_get_u32(data, snap + 12) == 6
@@ -947,7 +951,7 @@ fn test_replay_rejects_snapshot_with_different_schema_as_1010() {
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"replay.run","params":{"path":"${path}"}}')) == 1010
 }
 
-// Editör ve düzen için sunucu sayaçları: change_count dünya değişince ve simülasyon adımında artar.
+// Server counters for the editor and layout: change_count increases when the world changes and on a simulation step.
 fn test_change_count_tick_and_history_lens() {
 	mut s := new_server()
 	defer {
@@ -959,7 +963,7 @@ fn test_change_count_tick_and_history_lens() {
 	assert spawned > 0
 	call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.step","params":{"n":3}}')
 	assert s.tick() == 3
-	assert s.change_count() == spawned + 3, 'sim.step her adımda sayılır (R6)'
+	assert s.change_count() == spawned + 3, 'sim.step is counted on every step (R6)'
 	undo, redo := s.history_lens()
 	assert undo == 1 && redo == 0
 	call(mut s, '{"jsonrpc":"2.0","id":3,"method":"history.undo"}')
@@ -968,7 +972,7 @@ fn test_change_count_tick_and_history_lens() {
 	assert undo2 == 0 && redo2 == 1
 }
 
-// Başarisiz istek sayaci değiştirmez.
+// A failed request does not change the counter.
 fn test_failed_request_leaves_change_count() {
 	mut s := new_server()
 	defer {
@@ -979,7 +983,7 @@ fn test_failed_request_leaves_change_count() {
 	assert s.change_count() == before
 }
 
-// Kismi toplu iş: kuyruk her komutu uygular; sayaç yalniz başarili komutlari sayar, hata ilk hatali komuttur.
+// Partial batch: the queue applies every command; the counter counts only the successful commands, and the error is the first failing command.
 fn test_partial_batch_counts_ok_commands() {
 	mut s := new_server()
 	defer {
@@ -998,13 +1002,13 @@ fn test_partial_batch_counts_ok_commands() {
 		},
 	]
 	s.commit(cmds) or {
-		assert s.change_count() == before + 1, 'kismi toplu iş: ${s.change_count()} - ${before}'
+		assert s.change_count() == before + 1, 'partial batch: ${s.change_count()} - ${before}'
 		return
 	}
-	assert false, 'hatali komut hata döndürmeli'
+	assert false, 'a failing command must return an error'
 }
 
-// scene.load ve sim.reset dünyayi değiştirir: sayaç artar.
+// scene.load and sim.reset change the world: the counter increases.
 fn test_scene_load_and_reset_change_count() {
 	dir := os.temp_dir().replace('\\', '/')
 	path := '${dir}/vcore_m4c5_cc_${os.getpid()}.vscene'
@@ -1022,10 +1026,10 @@ fn test_scene_load_and_reset_change_count() {
 	assert s.change_count() > before_reset, 'sim.reset counted'
 	before_load := s.change_count()
 	call(mut s, '{"jsonrpc":"2.0","id":4,"method":"scene.load","params":{"path":"${path}"}}')
-	assert s.change_count() > before_load, 'scene.load sayilir'
+	assert s.change_count() > before_load, 'scene.load is counted'
 }
 
-// sim.step ve advance(1) (duraklatilmamiş) sayaci artirir; advance(0) ve duraklatma artirmaz.
+// sim.step and advance(1) (not paused) increase the counter; advance(0) and pausing do not.
 fn test_sim_step_and_advance_change_count() {
 	mut s := new_server()
 	defer {
@@ -1040,27 +1044,27 @@ fn test_sim_step_and_advance_change_count() {
 	assert s.change_count() == before + 2
 	call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.pause"}')
 	s.advance(5)
-	assert s.change_count() == before + 2, 'duraklatilmiş ilerleme sayilmaz'
+	assert s.change_count() == before + 2, 'paused advance is not counted'
 }
 
-// Yanit yardimcilari: başari, hata ve hata iletisi (ipucu öncelikli).
+// Response helpers: success, error and error message (hint takes priority).
 fn test_response_helpers() {
 	mut s := new_server()
 	defer {
 		s.close()
 	}
-	ok_line := s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn"}') or { panic('yanit yok') }
+	ok_line := s.handle('{"jsonrpc":"2.0","id":1,"method":"entity.spawn"}') or { panic('no response') }
 	assert response_ok(ok_line)
 	assert (response_entity(ok_line) or { ecs.EntityID(u64(999)) }) == ecs.EntityID(u64(0))
-	err_line := s.handle('{"jsonrpc":"2.0","id":2,"method":"scene.load","params":{"path":"yok_dosya.vscene"}}') or {
-		panic('yanit yok')
+	err_line := s.handle('{"jsonrpc":"2.0","id":2,"method":"scene.load","params":{"path":"missing_file.vscene"}}') or {
+		panic('no response')
 	}
 	assert !response_ok(err_line)
 	assert response_error_message(err_line).contains('could not read file')
 	assert response_entity(err_line) == none
 }
 
-// Dünya kuruluş sayısı sim.reset ve scene.load'da artar; yüklenen yol son yol olarak tutulur. Uzun yol reddedilir.
+// The world generation increases on sim.reset and scene.load; the loaded path is kept as the last path. A long path is rejected.
 fn test_world_generation_and_last_load_path() {
 	dir := os.temp_dir().replace('\\', '/')
 	path := '${dir}/vcore_m4c_fix_gen_${os.getpid()}.vscene'
@@ -1073,18 +1077,18 @@ fn test_world_generation_and_last_load_path() {
 	}
 	call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn"}')
 	call(mut s, '{"jsonrpc":"2.0","id":2,"method":"scene.save","params":{"path":"${path}"}}')
-	assert s.last_load_path().len == 0, 'başta yol yok'
+	assert s.last_load_path().len == 0, 'no path at the start'
 	g0 := s.world_generation()
 	call(mut s, '{"jsonrpc":"2.0","id":3,"method":"sim.reset"}')
 	g1 := s.world_generation()
-	assert g1 > g0, 'sim.reset kuruluşu artırmalı'
+	assert g1 > g0, 'sim.reset must increase the world generation'
 	call(mut s, '{"jsonrpc":"2.0","id":4,"method":"scene.load","params":{"path":"${path}"}}')
-	assert s.world_generation() > g1, 'scene.load kuruluşu artırmalı'
-	assert s.last_load_path() == path, 'son yol: ${s.last_load_path()}'
+	assert s.world_generation() > g1, 'scene.load must increase the world generation'
+	assert s.last_load_path() == path, 'last path: ${s.last_load_path()}'
 	long := 'x'.repeat(last_path_cap + 1)
-	resp := s.handle('{"jsonrpc":"2.0","id":5,"method":"scene.load","params":{"path":"${long}"}}') or { panic('yanit yok') }
-	assert resp.contains('"error"'), 'uzun yol reddedilmeli: ${resp}'
-	assert s.last_load_path() == path, 'reddedilen yol son yolu değiştirmemeli'
+	resp := s.handle('{"jsonrpc":"2.0","id":5,"method":"scene.load","params":{"path":"${long}"}}') or { panic('no response') }
+	assert resp.contains('"error"'), 'long path must be rejected: ${resp}'
+	assert s.last_load_path() == path, 'a rejected path must not change the last path'
 }
 
 fn test_physics_stats_method() {
@@ -1118,7 +1122,7 @@ fn test_physics_stats_method() {
 	assert found
 }
 
-// Betik yüklüyken adım kuyrukta script komutu bırakır; entity.spawn yine de yeni varlığın id'sini dönmeli.
+// While a script is loaded, the step leaves a script command in the queue; entity.spawn must still return the new entity's id.
 fn test_spawn_returns_new_id_with_script_pending() {
 	mut s := new_server()
 	defer {
@@ -1128,7 +1132,7 @@ fn test_spawn_returns_new_id_with_script_pending() {
 		'{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Sprite":{}}}}')
 	res := vscript.compile('r', '@event on_tick(e) with Sprite {\n\te.Sprite.r = e.Sprite.r + 1\n}\n',
 		s.reg())
-	ch := res.chunk or { panic('derleme hatasi') }
+	ch := res.chunk or { panic('compile error') }
 	s.engine.load_script('r', ch) or { panic(err) }
 	_ = call(mut s, '{"jsonrpc":"2.0","id":2,"method":"sim.step","params":{"n":1}}')
 	r := call(mut s,
@@ -1140,7 +1144,7 @@ fn test_spawn_returns_new_id_with_script_pending() {
 }
 
 fn script_load_call(mut s Server, name string, src string) Val {
-	// src JSON metni olarak elle kaçırılır (testte yalnız \n ve " kullanılır).
+	// src is escaped by hand as JSON text (the test uses only \n and ").
 	esc := src.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
 	return result_of(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"${name}","source":"${esc}"}}'))
 }
@@ -1165,7 +1169,7 @@ fn test_failed_reload_keeps_old() {
 	assert str_of(at(lst[0], 'source_hash')) == h1
 	assert int(at(lst[0], 'script_id').f64()) == id
 	assert items(at(lst[0], 'handlers')).map(str_of(it)) == ['on_tick']
-	// Eski sürüm çalışmaya devam eder.
+	// The old version keeps running.
 	call(mut s, '{"jsonrpc":"2.0","id":4,"method":"entity.spawn","params":{"components":{"Transform":{},"Body":{},"Sprite":{"size":1}}}}')
 	call(mut s, '{"jsonrpc":"2.0","id":5,"method":"sim.step","params":{"n":2}}')
 	g := at(at(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"entity.get","params":{"entity":0}}')),
@@ -1173,7 +1177,7 @@ fn test_failed_reload_keeps_old() {
 	assert g == 0.5
 }
 
-// Geçerli yeniden yükleme yerinde değiştirir: aynı script_id, liste uzunluğu değişmez.
+// A valid reload replaces the script in place: the same script_id, and the list length does not change.
 fn test_same_name_reload_keeps_id() {
 	mut s := new_server()
 	defer {
@@ -1194,7 +1198,7 @@ fn test_script_path_follows_scene_load_rule() {
 	defer {
 		s.close()
 	}
-	// scene.load ile aynı yol kuralı: kök kısıtı yok; okunamayan yol io_error (1010), aşırı uzun yol -32602.
+	// Same path rule as scene.load: no root restriction; an unreadable path gives io_error (1010), a path that is too long gives -32602.
 	missing := os.join_path(os.temp_dir(), 'vcore_no_such_dir', '..', '..', 'nope.vs').replace('\\', '/')
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":1,"method":"script.load","params":{"name":"x","path":"${missing}"}}')) == 1010
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"scene.load","params":{"path":"${missing}"}}')) == 1010
@@ -1229,7 +1233,7 @@ fn test_schema_script_and_unload_and_errors() {
 	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":7,"method":"script.list"}')), 'scripts')).len == 0
 }
 
-// Betikler kuyruğu doldursa da protokol yazmaları (ajan spawn'ı) bekleyen script komutlarını önce uygular.
+// Even if scripts fill the queue, protocol writes (agent spawn) apply the pending script commands first.
 fn test_script_full_queue_does_not_lock_writes() {
 	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 4, record_capacity: 1024 }) or {
 		panic(err)
@@ -1248,7 +1252,7 @@ fn test_script_full_queue_does_not_lock_writes() {
 	assert error_code(r) == -1
 }
 
-// --- Task 3: yol kökü, ön flush, değişim sayacı, B6 ---
+// --- Task 3: path root, pre-flush, change counter, B6 ---
 
 fn root_dir() string {
 	return os.join_path(os.temp_dir(), 'vcore_root_test').replace('\\', '/')
@@ -1258,25 +1262,25 @@ fn test_resolve_in_root_rules() {
 	r := os.join_path(os.temp_dir(), 'vcore_rt_a')
 	assert resolve_in_root(r, os.join_path(r, 'x.vscene')) != none
 	assert resolve_in_root(r, r) != none
-	assert resolve_in_root(r, r + 'b/x.vscene') == none, 'önek hilesi'
+	assert resolve_in_root(r, r + 'b/x.vscene') == none, 'prefix trick'
 	assert resolve_in_root(r, os.join_path(r, '..', 'x.vscene')) == none
 	assert resolve_in_root(r, os.join_path(r, 'sub', '..', 'x.vscene')) != none
-	// Dönen yol normal ve mutlaktır (.. çözülmüş): açılan yol denetlenen yoldur.
+	// The returned path is normalized and absolute (.. resolved): the path that is opened is the path that was checked.
 	got := resolve_in_root(r, os.join_path(r, 'sub', '..', 'x.vscene')) or { '' }
 	assert !got.contains('..')
 	$if windows {
 		assert resolve_in_root(r.to_upper(), os.join_path(r.to_lower(), 'X.vscene')) != none
 		drive := os.getwd()[..2]
-		assert resolve_in_root(r, drive + '..\\x') == none, 'sürücüye göreli'
+		assert resolve_in_root(r, drive + '..\\x') == none, 'drive-relative'
 		assert resolve_in_root(r, drive + 'x') == none
 		assert resolve_in_root(r, drive) == none
-		assert resolve_in_root(r, '\\x') == none, 'sürücüsüz kök-göreli kökün dışına düşer'
+		assert resolve_in_root(r, '\\x') == none, 'driveless root-relative path falls outside the root'
 		for bad in ['CON', 'nul.txt', 'sub\\COM1', 'x/Lpt9.log', 'aux. ', 'PRN..'] {
 			assert resolve_in_root(r, os.join_path(r, bad)) == none, bad
 		}
 		assert resolve_in_root(r, os.join_path(r, 'com10.txt')) != none
 		assert resolve_in_root(r, os.join_path(r, 'console.vscene')) != none
-		assert resolve_in_root(r, os.join_path(r, 'a.txt:stream')) == none, 'alternatif veri akışı'
+		assert resolve_in_root(r, os.join_path(r, 'a.txt:stream')) == none, 'alternate data stream'
 	}
 }
 
@@ -1287,14 +1291,14 @@ fn test_set_root_rejects_bad_roots() {
 	}
 	s.set_root('') or { panic(err) }
 	if _ := s.set_root(os.join_path(os.temp_dir(), 'vcore_no_such_root_dir')) {
-		assert false, 'var olmayan dizin kök olamaz'
+		assert false, 'a non-existent directory cannot be the root'
 	}
 	assert s.root == ''
 	$if windows {
 		drive := os.getwd()[..2]
 		for bad in [drive, drive + 'x', drive + '..\\x'] {
 			if _ := s.set_root(bad) {
-				assert false, 'sürücüye göreli kök: ${bad}'
+				assert false, 'drive-relative root: ${bad}'
 			}
 		}
 	}
@@ -1345,7 +1349,7 @@ fn test_root_confines_scene_and_script_paths() {
 		assert error_code(call(mut s, '{"jsonrpc":"2.0","id":6,"method":"script.load","params":{"name":"b","path":"${esc}"}}')) == 1014
 	}
 	assert error_code(call(mut s, '{"jsonrpc":"2.0","id":7,"method":"script.load","params":{"name":"b","path":"${dir}b/a.vs"}}')) == 1014
-	// Her yol alan metot kökü uygular (capture.screenshot denetimi pencere kancasından önce yapılır).
+	// Every path-taking method applies the root (the capture.screenshot check runs before the window hook).
 	for m in ['record.stop', 'replay.run', 'capture.screenshot'] {
 		assert error_code(call(mut s, '{"jsonrpc":"2.0","id":9,"method":"${m}","params":{"path":"${dir}/out.bin"}}')) == 1014, m
 	}
@@ -1361,7 +1365,7 @@ fn test_root_confines_scene_and_script_paths() {
 	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":8,"method":"script.list"}')), 'scripts')).len == 1
 }
 
-// Script komutlarıyla dolu kuyruk: commit_one (component.set) ve history.undo (apply_blocks) kilitlenmez.
+// A queue full of script commands: commit_one (component.set) and history.undo (apply_blocks) do not deadlock.
 fn test_script_filled_queue_does_not_lock_commit_one_and_undo() {
 	mut s := Server.new(sim.Config{ capacity: 64, queue_capacity: 4, record_capacity: 1024 }) or {
 		panic(err)
@@ -1383,7 +1387,7 @@ fn test_script_filled_queue_does_not_lock_commit_one_and_undo() {
 	assert at(u, 'applied').as_bool()
 }
 
-// Ön flush script komutlarını uyguladıysa istek sonradan hata verse bile değişim sayacı artar.
+// If the pre-flush applied script commands, the change counter increases even if the request fails later.
 fn test_commit_counts_flushed_script_changes() {
 	mut s := new_server()
 	defer {
@@ -1398,7 +1402,7 @@ fn test_commit_counts_flushed_script_changes() {
 	assert s.change_count() > before
 }
 
-// B6: sonlu olmayan f64 log değeri "inf", "-inf", "nan" metni olur; nil null kalır.
+// B6: a non-finite f64 log value becomes the text "inf", "-inf", "nan"; nil stays null.
 fn test_script_errors_nonfinite_values() {
 	mut s := new_server()
 	defer {
@@ -1445,14 +1449,14 @@ fn test_component_define() {
 		assert pick(fs[i], 'min').is_null()
 		assert pick(fs[i], 'max').is_null()
 	}
-	// Aynı düzenle yeniden tanım no-op: aynı id.
+	// Redefining with the same layout is a no-op: same id.
 	r2 := call(mut s, health_def)
 	assert pick(result_of(r2), 'id').f64() == f64(n)
 	assert s.reg().count() == u16(n + 1)
-	// hp i32 olursa farklı düzen: 1016.
+	// If hp is i32, a different layout: 1016.
 	r3 := rpc(mut s, 'component.define', '{"name":"Health","fields":[{"name":"hp","type":"i32"}]}')
 	assert error_code(r3) == code_component_conflict
-	// Statik ad da 1016.
+	// A static name is also 1016.
 	r4 := rpc(mut s, 'component.define', '{"name":"Transform","fields":[{"name":"x","type":"f32"}]}')
 	assert error_code(r4) == code_component_conflict
 }
@@ -1484,7 +1488,7 @@ fn test_component_define_errors() {
 		assert error_code(rpc(mut s, 'component.define', params)) == code_invalid_params, params
 	}
 	assert int(s.reg().count()) == 6
-	// Kayıt açıkken 1008.
+	// With recording active: 1008.
 	_ = call(mut s, '{"jsonrpc":"2.0","id":3,"method":"record.start"}')
 	assert error_code(call(mut s, health_def)) == code_record_state
 	s.engine.recorder.stop()
@@ -1525,14 +1529,14 @@ fn test_field_json_all_types() {
 	assert pick(g, 'alive').is_bool() && pick(g, 'alive').as_bool()
 	assert pick(g, 'target').is_null()
 	assert pick(g, 'kind').f64() == 7
-	// entity alanı id'yi gidiş dönüş taşır.
+	// The entity field carries the id through a round trip.
 	assert error_code(rpc(mut s, 'component.set', '{"entity":1,"component":"Health","field":"target","value":0}')) == -1
 	g2 := pick(pick(result_of(rpc(mut s, 'entity.get', '{"entity":1}')), 'components'), 'Health')
 	assert pick(g2, 'target').f64() == 0
 	assert error_code(rpc(mut s, 'component.set', '{"entity":1,"component":"Health","field":"target","value":null}')) == -1
 	g3 := pick(pick(result_of(rpc(mut s, 'entity.get', '{"entity":1}')), 'components'), 'Health')
 	assert pick(g3, 'target').is_null()
-	// Varsayılanlar: component.add değersiz; entity alanı null.
+	// Defaults: component.add without a value; the entity field is null.
 	_ = call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn"}')
 	assert error_code(rpc(mut s, 'component.add', '{"entity":2,"component":"Health"}')) == -1
 	g4 := pick(pick(result_of(rpc(mut s, 'entity.get', '{"entity":2}')), 'components'), 'Health')
@@ -1587,7 +1591,7 @@ fn test_reset_keeps_script_components() {
 	g := pick(pick(result_of(rpc(mut s, 'entity.get', '{"entity":0}')), 'components'), 'Health')
 	assert pick(g, 'armor').f64() == 9
 	assert pick(g, 'hp').f64() == 0
-	// Tekrar tanım sıfırlamadan sonra da aynı id.
+	// After a reset, a redefinition still gives the same id.
 	assert pick(result_of(call(mut s, health_def)), 'id').f64() == 6
 }
 
@@ -1606,12 +1610,12 @@ fn test_command_docs_mention_define() {
 			r := str_of(pick(c, 'result'))
 			assert r.contains('1008') && r.contains('1015') && r.contains('1016')
 		}
-		// Değer alan komutları sayı değil tip başına değer biçimini belgeler.
+		// Commands that take a field value document the value format per type, not just "number".
 		if m in ['entity.spawn', 'component.add', 'component.set', 'entity.get'] {
 			d := str_of(pick(c, 'params')) + str_of(pick(c, 'result'))
 			assert d.contains('"<field>": value') || d.contains('"value": value'), m
 			assert !d.contains('": number'), m
-			assert d.contains('"inf", "-inf", "nan"') && d.contains('bool true/false') && d.contains('entity tamsayı id ya da null') && d.contains('0..4294967295'), m
+			assert d.contains('"inf", "-inf", "nan"') && d.contains('bool true/false') && d.contains('entity integer id or null') && d.contains('0..4294967295'), m
 		}
 		if m == 'sim.reset' {
 			assert str_of(pick(c, 'result')).contains('1015')
@@ -1620,7 +1624,7 @@ fn test_command_docs_mention_define() {
 			assert str_of(pick(c, 'result')).contains('recording has N components')
 		}
 		if m == 'scene.save' {
-			assert str_of(pick(c, 'result')).contains('bayt bayt aynı değildir')
+			assert str_of(pick(c, 'result')).contains('not byte for byte identical')
 		}
 	}
 	assert found
@@ -1631,7 +1635,7 @@ fn test_i32_bounds_never_truncate() {
 	defer {
 		s.close()
 	}
-	// Tip aralığı dışı sınırlar tanım hatasıdır.
+	// Limits outside the type range are a definition error.
 	for b in ['1e10', '-1e10', '1e400'] {
 		r := rpc(mut s, 'component.define', '{"name":"W","fields":[{"name":"a","type":"i32","min":-1e10,"max":${b}}]}')
 		assert error_code(r) == code_invalid_params, b
@@ -1651,7 +1655,7 @@ fn test_i32_bounds_never_truncate() {
 	assert print(pick(result_of(rpc(mut s, 'entity.get', '{"entity":0}')), 'components')) == before
 }
 
-// ---- M6b Görev 5: script.load ile @component ----
+// ---- M6b Task 5: script.load with @component ----
 
 const comp_script = "@component Mana { mp f32 @[min: 0, max: 50, unit: 'mp'] }\n@event on_tick(e) with Mana {\n e.Mana.mp = e.Mana.mp + 1\n}\n"
 
@@ -1664,20 +1668,20 @@ fn test_same_component_reload_is_noop() {
 	r := script_load_call(mut s, 'a', comp_script)
 	assert at(r, 'ok').as_bool(), print(r)
 	assert s.reg().count() == u16(n + 1)
-	id := s.reg().find('Mana') or { panic('Mana yok') }
+	id := s.reg().find('Mana') or { panic('Mana not found') }
 	assert int(id) == n
-	// aynı ad, aynı betik: kayıt değişmez
+	// same name, same script: the registry does not change
 	assert at(script_load_call(mut s, 'a', comp_script), 'ok').as_bool()
-	// başka betik, aynı blok: aynı id, yeni bileşen yok
+	// another script, same block: same id, no new component
 	assert at(script_load_call(mut s, 'b', comp_script), 'ok').as_bool()
 	assert s.reg().count() == u16(n + 1)
 	assert (s.reg().find('Mana') or { panic('') }) == id
-	// yalnız bileşen içeren betik geçerli
+	// a script that contains only a component is valid
 	assert at(script_load_call(mut s, 'c', '@component Armor { ar i32 }'), 'ok').as_bool()
 	assert s.reg().count() == u16(n + 2)
 }
 
-// M6c: betik bileşeni düzen değişikliği artık çakışma değil göçtür; çekirdek ad ve aynı dosyadaki çelişen bildirim hâlâ derleme hatasıdır.
+// M6c: a layout change of a script component is now a migration, not a conflict; a core name and a conflicting declaration in the same file are still a compile error.
 fn test_script_load_component_conflict_loads_nothing() {
 	mut s := new_server()
 	defer {
@@ -1685,7 +1689,7 @@ fn test_script_load_component_conflict_loads_nothing() {
 	}
 	assert at(script_load_call(mut s, 'a', '@component Mana { mp f32 }'), 'ok').as_bool()
 	n := s.reg().count()
-	// aynı dosyada çelişen iki bildirim: hiçbiri tanımlanmaz, betik yüklenmez
+	// two conflicting declarations in the same file: neither is defined, and the script is not loaded
 	bad := script_load_call(mut s, 'x', '@component Fresh { v f32 }\n@component Fresh { v i32 }\n')
 	assert !at(bad, 'ok').as_bool()
 	errs := items(at(bad, 'errors'))
@@ -1695,15 +1699,15 @@ fn test_script_load_component_conflict_loads_nothing() {
 	assert s.reg().count() == n
 	assert s.reg().find('Fresh') == none
 	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"script.list"}')), 'scripts')).len == 1
-	// çekirdek ad
+	// core name
 	core := script_load_call(mut s, 'y', '@component Transform { x f32 }')
 	assert str_of(at(items(at(core, 'errors'))[0], 'code')) == 'E_COMPONENT_CONFLICT'
-	// YENİ ad başka betiğin bileşenini yeniden tanımlayamaz (C1: yalnız aynı adla yüklü betiğin yeniden yüklenmesi göçtür)
+	// a NEW name cannot redefine another script's component (C1: only reloading a script loaded under the same name is a migration)
 	other := script_load_call(mut s, 'x', '@component Mana { mp i32 }')
 	assert !at(other, 'ok').as_bool()
 	assert str_of(at(items(at(other, 'errors'))[0], 'code')) == 'E_COMPONENT_CONFLICT'
 	assert s.layout_generation() == 0
-	// aynı adla yeniden yükleme göçtür: yeni bileşen de tanımlanır, betik yerinde yüklenir
+	// reloading under the same name is a migration: the new component is also defined, and the script is loaded in place
 	ok := script_load_call(mut s, 'a', '@component Fresh { v f32 }\n@component Mana { mp i32 }\n')
 	assert at(ok, 'ok').as_bool(), print(ok)
 	assert rl_names(at(ok, 'migrated')) == ['Mana']
@@ -1724,7 +1728,7 @@ fn test_script_load_new_component_refused_while_recording() {
 	assert items(at(result_of(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"script.list"}')), 'scripts')).len == 0
 }
 
-// ---- M6b son inceleme: replay ve bileşen sayısı ----
+// ---- M6b final review: replay and component count ----
 
 fn define_health_for_replay(mut s Server) {
 	assert error_code(rpc(mut s, 'component.define', '{"name":"Health","fields":[{"name":"hp","type":"f32"}]}')) == -1
@@ -1771,7 +1775,7 @@ fn test_replay_after_define_gives_component_count_hint() {
 	assert hint.contains('same component definitions in the same order'), hint
 }
 
-// ---- M6c Görev 3: script.reload ve atomik yeniden yükleme ----
+// ---- M6c Task 3: script.reload and atomic reload ----
 
 const rl_v1 = "@component Health { hp f32 @[min: 0, max: 100] }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 1\n}\n"
 const rl_v1_rule2 = "@component Health { hp f32 @[min: 0, max: 100] }\n@event on_tick(e) with Health {\n e.Health.hp = e.Health.hp + 2\n}\n"
@@ -1828,7 +1832,7 @@ fn test_reload_code_only_keeps_hash() {
 	assert rl_hash(mut s) == h1
 	hp0 := rl_comp(mut s, 0, 'Health', 'hp')
 	rl_step(mut s, 2)
-	// ilk adımda bekleyen eski kural komutu uygulanır (+1), yeni kural (+2) ikinci adımda görünür.
+	// in the first step, the pending old rule command is applied (+1); the new rule (+2) is seen in the second step.
 	assert rl_comp(mut s, 0, 'Health', 'hp') == hp0 + 1 + 2
 }
 
@@ -1864,7 +1868,7 @@ fn test_reload_migrates_layout() {
 	assert u1 == 0 && r1 == 0
 	assert s.layout_generation() == gen0 + 1
 	assert s.world_generation() == wg0
-	// Yeni düzenle yüklü betik çalışır.
+	// The script loaded with the new layout runs.
 	rl_step(mut s, 3)
 	assert rl_comp(mut s, 0, 'Health', 'hp') > hp_before[0]
 }
@@ -1899,11 +1903,11 @@ fn test_reload_refused_when_other_script_breaks() {
 	assert str_of(at(errs[0], 'file')) == pb
 	assert rl_hash(mut s) == h1
 	assert script_hashes(mut s) == hashes1
-	// Yeni bileşen de tanımlanmadı: hiçbir şey değişmedi.
+	// The new component was not defined either: nothing changed.
 	assert s.reg().count() == n
 	assert s.reg().find('Fresh') == none
 	assert s.layout_generation() == 0
-	// Neden, yeniden yüklenen betiğin listesinde (başka betiğin file'ıyla) görünür.
+	// The reason appears in the list of the reloaded script (with another script's file name).
 	la := items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts'))[0]
 	lce := items(at(la, 'compile_errors'))
 	assert lce.len >= 1 && str_of(at(lce[0], 'file')) == pb
@@ -1915,7 +1919,8 @@ fn script_hashes(mut s Server) []string {
 	return items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts')).map(str_of(at(it, 'source_hash')))
 }
 
-// Yalnız bileşen bildiren (alanlarına hiç başvurmayan) başka betik de yeniden derlenir: eski düzendeki bildirimi reddeder.
+// Another script that only declares a component (and never references its fields) is also recompiled: its declaration
+// still has the old layout, so the reload is rejected.
 fn test_reload_refused_when_declare_only_script_has_old_layout() {
 	mut s := new_server()
 	pa := rl_path('da')
@@ -1938,7 +1943,7 @@ fn test_reload_refused_when_declare_only_script_has_old_layout() {
 	assert s.layout_generation() == 0
 }
 
-// Göç bütçeye sığmazsa 1015 ve dünya değişmez: bekleyen script komutları da uygulanmaz (hash aynı).
+// If the migration does not fit the budget, 1015 is returned and the world does not change: pending script commands are not applied either (same hash).
 fn test_reload_budget_refusal_keeps_hash() {
 	mut s := Server.new(sim.Config{
 		capacity:               64
@@ -1972,7 +1977,7 @@ fn test_reload_from_source_refused() {
 	assert at(script_load_call(mut s, 'src', rl_v1), 'ok').as_bool()
 	r := rpc(mut s, 'script.reload', '{"name":"src"}')
 	assert error_code(r) == code_invalid_params
-	assert str_of(pick(pick(pick(r, 'error'), 'data'), 'hint')) == 'kaynakla yüklendi; script.load ile yeniden gönder'
+	assert str_of(pick(pick(pick(r, 'error'), 'data'), 'hint')) == 'loaded from source; resend with script.load'
 	assert error_code(rpc(mut s, 'script.reload', '{"name":"nope"}')) == code_invalid_params
 }
 
@@ -2007,7 +2012,7 @@ fn test_reload_code_while_recording_ok() {
 	r := rpc(mut s, 'script.reload', '{"name":"hp"}')
 	assert error_code(r) == -1
 	assert at(result_of(r), 'ok').as_bool()
-	// Belirlenimcilik: kayıt sürerken kod-only yeniden yükleme sonrası kayıt yeniden oynatılınca hash aynıdır.
+	// Determinism: after a code-only reload during a recording, replaying that recording gives the same hash.
 	_ = call(mut s, '{"jsonrpc":"2.0","id":3,"method":"entity.spawn","params":{"components":{"Transform":{"x":1},"Body":{"vx":3}}}}')
 	_ = call(mut s, '{"jsonrpc":"2.0","id":4,"method":"sim.step","params":{"n":5}}')
 	rec := rl_path('rec2_out') + '.vrec'
@@ -2034,9 +2039,9 @@ fn test_reload_while_group_open_1017() {
 	s.history_begin_group()
 	r := rpc(mut s, 'script.reload', '{"name":"hp"}')
 	assert error_code(r) == 1017
-	assert str_of(pick(pick(pick(r, 'error'), 'data'), 'hint')) == 'editör düzenlemesi sürüyor'
+	assert str_of(pick(pick(pick(r, 'error'), 'data'), 'hint')) == 'editor edit in progress'
 	assert s.layout_generation() == 0
-	// Kod-only yeniden yükleme açık grupta serbest.
+	// A code-only reload is allowed while a group is open.
 	os.write_file(path, rl_v1_rule2) or { panic(err) }
 	assert at(result_of(rpc(mut s, 'script.reload', '{"name":"hp"}')), 'ok').as_bool()
 	s.history_end_group()
@@ -2090,7 +2095,7 @@ fn test_compile_errors_listed() {
 	e2 := items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts'))[0]
 	assert items(at(e2, 'compile_errors')).len == 0
 	assert s.script_infos()[0].ok
-	// Kaynakla yüklenen betiğin yolu null.
+	// The path of a script loaded from source is null.
 	assert at(script_load_call(mut s, 'src', rl_v1_rule2), 'ok').as_bool()
 	e3 := items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts'))[1]
 	assert at(e3, 'path').is_null()
@@ -2112,9 +2117,9 @@ fn test_command_names_matches_docs() {
 	}
 }
 
-// --- Dosya izleyici (poll_scripts) ---
+// --- File watcher (poll_scripts) ---
 
-// Yazım zamanı kesin değişsin diye (dosya sistemi çözünürlüğü) yazmadan önce bekler.
+// Waits before writing so that the write time changes for sure (file system resolution).
 fn watch_write(path string, src string) {
 	time.sleep(30 * time.millisecond)
 	os.write_file(path, src) or { panic(err) }
@@ -2129,7 +2134,7 @@ fn watch_setup(tag string) (Server, string) {
 }
 
 fn watch_hash(s &Server) string {
-	m := s.script_meta['hp'] or { panic('meta yok') }
+	m := s.script_meta['hp'] or { panic('meta not found') }
 	return m.hash
 }
 
@@ -2141,7 +2146,7 @@ fn test_poll_reloads_after_debounce() {
 	}
 	h0 := watch_hash(&s)
 	watch_write(path, rl_v1_rule2)
-	// Değişiklik görüldü ama aynı damga bir yoklama daha görülmeden yüklenmez.
+	// The change was seen, but the same stamp is not loaded until one more poll sees it.
 	assert s.poll_scripts(250_000_000) == 0
 	assert watch_hash(&s) == h0
 	assert s.poll_scripts(500_000_000) == 1
@@ -2159,7 +2164,7 @@ fn test_poll_rate_limited() {
 	h0 := watch_hash(&s)
 	watch_write(path, rl_v1_rule2)
 	assert s.poll_scripts(250_000_000) == 0
-	// 250 ms dolmadan yoklama hiçbir şey yapmaz (yüklemeyi de yapmaz).
+	// Before 250 ms pass, a poll does nothing (it does not load either).
 	assert s.poll_scripts(400_000_000) == 0
 	assert watch_hash(&s) == h0
 	assert s.poll_scripts(500_000_000) == 1
@@ -2176,8 +2181,8 @@ fn test_poll_same_content_no_reload() {
 	assert s.poll_scripts(250_000_000) == 0
 	assert s.poll_scripts(500_000_000) == 0
 	assert watch_hash(&s) == h0
-	m := s.script_meta['hp'] or { panic('meta yok') }
-	assert m.stamp == (winfile.file_stamp(path) or { panic('damga yok') })
+	m := s.script_meta['hp'] or { panic('meta not found') }
+	assert m.stamp == (winfile.file_stamp(path) or { panic('stamp not found') })
 }
 
 fn test_poll_compile_error_no_retry() {
@@ -2192,11 +2197,11 @@ fn test_poll_compile_error_no_retry() {
 	assert s.poll_scripts(500_000_000) == 1
 	assert s.script_compile_errors('hp').len == 1
 	assert watch_hash(&s) == h0
-	// Damga değişene dek yeniden denenmez.
+	// Not retried until the stamp changes.
 	assert s.poll_scripts(750_000_000) == 0
 	assert s.poll_scripts(1_000_000_000) == 0
 	assert s.script_compile_errors('hp').len == 1
-	// Düzeltilince yeniden denenir ve hata temizlenir.
+	// Retried when fixed, and the error is cleared.
 	watch_write(path, rl_v1_rule2)
 	assert s.poll_scripts(1_250_000_000) == 0
 	assert s.poll_scripts(1_500_000_000) == 1
@@ -2214,7 +2219,7 @@ fn test_poll_revert_clears_stale_errors() {
 	_ = s.poll_scripts(250_000_000)
 	assert s.poll_scripts(500_000_000) == 1
 	assert s.script_compile_errors('hp').len == 1
-	// Yüklü kaynağa dönüş: yeniden yükleme gerekmez, eski hatalar da kalmaz.
+	// Back to the source that is already loaded: no reload is needed, and the old errors are cleared too.
 	watch_write(path, rl_v1)
 	assert s.poll_scripts(750_000_000) == 0
 	assert s.poll_scripts(1_000_000_000) == 0
@@ -2231,7 +2236,7 @@ fn test_poll_busy_retries() {
 	watch_write(path, rl_v2)
 	s.history_begin_group()
 	assert s.poll_scripts(250_000_000) == 0
-	// Grup açıkken 1017: hash değişmez, sonraki yoklamalarda yeniden denenir.
+	// 1017 while a group is open: the hash does not change; it is retried on later polls.
 	assert s.poll_scripts(500_000_000) == 1
 	assert watch_hash(&s) == h0
 	assert s.script_info_at(0).refusal == refusal_busy
@@ -2244,7 +2249,7 @@ fn test_poll_busy_retries() {
 	assert s.poll_scripts(1_250_000_000) == 0
 }
 
-// Dosyayı okumaya karşı kilitler (paylaşım yok): stamp okunur, içerik okunamaz. Dönüş fclose edilecek tutamak.
+// Locks the file against reads (no sharing): the stamp can be read, the content cannot. The return value is a handle to fclose.
 #include <stdio.h>
 #include <share.h>
 
@@ -2257,10 +2262,11 @@ fn srv_lock_file(path string) voidptr {
 	return f
 }
 
-// Var olan ama okunamayan dosya (okumaya karşı kilitli): sonsuza dek yeniden denenmez, durum görünür, damga değişince yeniden denenir.
+// An existing but unreadable file (locked against reads): it is not retried forever, its state is visible, and it is
+// retried when the stamp changes.
 fn test_poll_unreadable_file_stops_retrying() {
 	mut s, path := watch_setup('unread')
-	// Damga değişmeden deneme olmaz: önce yeni içerik yazılır, sonra kilitlenir.
+	// No retry without a stamp change: first the new content is written, then the file is locked.
 	watch_write(path, rl_v1_rule2)
 	lk := srv_lock_file(path)
 	mut locked := true
@@ -2276,11 +2282,11 @@ fn test_poll_unreadable_file_stops_retrying() {
 		now += 250_000_000
 		assert s.poll_scripts(now) == 0
 	}
-	m := s.script_meta['hp'] or { panic('meta yok') }
-	assert !m.retry, 'okunamayan dosya sonsuz yeniden denenmemeli'
+	m := s.script_meta['hp'] or { panic('meta not found') }
+	assert !m.retry, 'an unreadable file must not be retried forever'
 	assert s.script_info_at(0).refusal == refusal_unreadable
 	assert !s.script_info_at(0).missing
-	// Dosya geri gelince (damga değişir) yeniden denenir ve durum silinir.
+	// When the file comes back (the stamp changes), it is retried and the state is cleared.
 	C.fclose(lk)
 	locked = false
 	watch_write(path, rl_v1_rule2 + '\n')
@@ -2306,7 +2312,7 @@ fn test_poll_missing_file() {
 	list := items(at(result_of(rpc(mut s, 'script.list', '{}')), 'scripts'))
 	assert at(list[0], 'missing').as_bool()
 	assert watch_hash(&s) == h0
-	// Dosya geri gelince izleme sürer.
+	// When the file comes back, watching continues.
 	watch_write(path, rl_v1_rule2)
 	assert s.poll_scripts(750_000_000) == 0
 	assert s.poll_scripts(1_000_000_000) == 1
@@ -2328,7 +2334,7 @@ fn test_poll_retry_keeps_debounce() {
 	s.history_begin_group()
 	assert s.poll_scripts(250_000_000) == 0
 	assert s.poll_scripts(500_000_000) == 1
-	// retry açıkken dosya yeniden yazılır: damga bir yoklama kararlı görülmeden denenmez.
+	// While retry is on, the file is rewritten: it is not retried until the stamp has been seen stable for one poll.
 	watch_write(path, watch_v2b)
 	assert s.poll_scripts(750_000_000) == 0
 	s.history_end_group()
@@ -2379,7 +2385,7 @@ fn test_poll_recording_1008_retried_after_stop() {
 	assert s.script_info_at(0).refusal == refusal_none
 }
 
-// A, B yüzünden reddedilir; B düzeltilip yüklenince A bir kez yeniden denenir.
+// A is rejected because of B; when B is fixed and loaded, A is retried once.
 fn test_poll_blocked_script_retried_after_other_fixed() {
 	mut s := new_server()
 	pa := rl_path('wa')
@@ -2401,12 +2407,12 @@ fn test_poll_blocked_script_retried_after_other_fixed() {
 	assert s.poll_scripts(500_000_000) == 1
 	assert s.script_compile_errors('a').len >= 1
 	assert (s.script_meta['a'] or { panic('') }).hash == ha
-	// A'nın damgası değişmedi: B düzelene dek yeniden denenmez.
+	// A's stamp did not change: not retried until B is fixed.
 	assert s.poll_scripts(750_000_000) == 0
 	watch_write(pb, '@event on_tick(e) with Health {\n e.Health.hp = 5\n}\n')
 	assert s.poll_scripts(1_000_000_000) == 0
 	assert s.poll_scripts(1_250_000_000) == 1
-	// A bir sonraki yoklamada yeniden denenir (tek deneme).
+	// A is retried on the next poll (a single attempt).
 	assert s.poll_scripts(1_500_000_000) == 1
 	assert (s.script_meta['a'] or { panic('') }).hash != ha
 	assert s.script_compile_errors('a').len == 0
@@ -2414,7 +2420,7 @@ fn test_poll_blocked_script_retried_after_other_fixed() {
 	assert s.poll_scripts(1_750_000_000) == 0
 }
 
-// ---- Arena Görev 1: Input ve key() ----
+// ---- Arena Task 1: Input and key() ----
 
 const key_script = "@event on_tick(e) with Body, Input {\n if key('left') {\n  e.Body.vx = 1\n } else {\n  e.Body.vx = -1\n }\n}\n"
 
@@ -2424,18 +2430,18 @@ fn test_script_with_key_defines_input_and_ensure_is_idempotent() {
 		s.close()
 	}
 	assert s.registry().find('Input') == none
-	// Input tanımsızken key() kullanan betik derlenmeden önce Input tanımlanır.
+	// When a script uses key() while Input is undefined, Input is defined before the script is compiled.
 	r := script_load_call(mut s, 'k', "@event on_tick(e) with Body {\n if key('up') {\n  e.Body.vy = 1\n }\n}\n")
 	assert at(r, 'ok').as_bool(), print(r)
-	id := s.registry().find('Input') or { panic('Input tanımlanmadı') }
+	id := s.registry().find('Input') or { panic('Input is not defined') }
 	assert id == 6
 	assert (s.ensure_input() or { panic(err) }) == id
 	assert (s.ensure_input() or { panic(err) }) == id
-	// Düzen farklıysa betik reddedilir.
+	// If the layout differs, the script is rejected.
 	bad := script_load_call(mut s, 'bad', '@component Input {\n left f32\n}\n')
 	assert !at(bad, 'ok').as_bool()
 	assert str_of(at(items(at(bad, 'errors'))[0], 'code')) == 'E_COMPONENT_CONFLICT'
-	// Betik kaldırılınca Input yerinde kalır.
+	// When the script is removed, Input stays in place.
 	_ = rpc(mut s, 'script.unload', '{"name":"k"}')
 	assert (s.registry().find('Input') or { 0xFFFF }) == id
 }
@@ -2462,7 +2468,7 @@ fn test_key_input_is_deterministic_in_replay() {
 		seen_pos = seen_pos || vx == 1
 		seen_neg = seen_neg || vx == -1
 	}
-	// Canlı çalışmada key() iki yöne de etki etti; yoksa eşitlik anlamsız olurdu.
+	// In live play key() affected both directions; otherwise the equality would be meaningless.
 	assert seen_pos && seen_neg
 	_ = rpc(mut s, 'record.stop', '{"path":"${path}"}')
 	live := rl_hash(mut s)
@@ -2483,10 +2489,10 @@ fn test_key_script_refused_when_input_layout_differs() {
 	assert (s.ensure_input() or { 0xFFFF }) == 0xFFFF
 }
 
-// entity.get yanıtının "components" kısmı; iki varlığın bileşen değerlerini metin olarak karşılaştırır.
+// The "components" part of the entity.get response; compares the component values of two entities as text.
 fn comps_text(mut s Server, id i64) string {
-	out := s.handle('{"jsonrpc":"2.0","id":9,"method":"entity.get","params":{"entity":${id}}}') or { panic('yanıt yok') }
-	i := out.index('"components":') or { panic('components yok: ${out}') }
+	out := s.handle('{"jsonrpc":"2.0","id":9,"method":"entity.get","params":{"entity":${id}}}') or { panic('no response') }
+	i := out.index('"components":') or { panic('components not found: ${out}') }
 	return out[i..]
 }
 
@@ -2505,7 +2511,7 @@ fn test_entity_clone_copies_and_undoes() {
 	assert s.world().alive_count() == 1
 	assert pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":4,"method":"history.redo"}')), 'applied').as_bool()
 	assert s.world().alive_count() == 2
-	// Redo kopyayı yeni nesille kurabilir: canlı kimlik sorgudan okunur.
+	// Redo can build the copy with the new generation: the live id is read from the query.
 	q := result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"query.entities","params":{"with":["Transform"]}}'))
 	live := items(pick(q, 'entities'))
 	assert live.len == 2

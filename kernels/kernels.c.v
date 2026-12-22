@@ -1,6 +1,6 @@
 module kernels
 
-// Fizik çekirdekleri: skaler ve AVX2 yolları aynı sonucu bit-eşit üretir. FMA kapalı.
+// Physics kernels: the scalar and AVX2 paths produce the same result, bit-equal. FMA disabled.
 #flag -ffp-contract=off
 #include "@VMODROOT/kernels/physics_kernels.c"
 
@@ -23,7 +23,7 @@ pub fn has_avx2() bool {
 	return C.pk_has_avx2() != 0
 }
 
-// .avx2 ya da .auto istenip CPU'da AVX2 yoksa skaler döner.
+// With .avx2 or .auto requested and no AVX2 on the CPU, the scalar path is returned.
 pub fn resolve(mode Simd) Simd {
 	if mode == .scalar || !has_avx2() {
 		return .scalar
@@ -49,7 +49,7 @@ pub fn integrate_position(mode Simd, px &f32, py &f32, vx &f32, vy &f32, n u32, 
 	}
 }
 
-// cx = floor(px/s), cy = floor(py/s); aralık dışı veya NaN -> i32.min
+// cx = floor(px/s), cy = floor(py/s); out-of-range or NaN -> i32.min
 pub fn cell_coords(mode Simd, px &f32, py &f32, n u32, s f32, cx &i32, cy &i32) {
 	if resolve(mode) == .avx2 {
 		C.pk_cell_coords_avx2(px, py, n, s, cx, cy)

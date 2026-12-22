@@ -1,7 +1,7 @@
 module platform
 
-// Pencere yapılandırması. width/height istemci alanıdır: dpi_aware true ise mantıksal piksel
-// (sistem DPI'ı ile fiziksel piksele ölçeklenir), false ise doğrudan fiziksel (framebuffer) piksel.
+// Window configuration. width/height are client-area sizes: with dpi_aware true they are logical pixels
+// (scaled to physical pixels by the system DPI); with false they are physical (framebuffer) pixels directly.
 pub struct WindowConfig {
 pub:
 	title     string = 'V-Core'
@@ -11,8 +11,8 @@ pub:
 	dpi_aware bool   = true
 }
 
-// Saf fonksiyon: sayaç tiklerini ns'ye çevirir. Tam ve kesir kısımlar ayrı hesaplanır.
-// shortcut: (kalan)*1e9 çarpımı freq <= 1.8e10 için taşmaz; QPC tipik 10 MHz, üst sınır gerekirse düzeltilir.
+// Pure function: converts counter ticks to ns. The whole and fractional parts are computed separately.
+// shortcut: the (remainder)*1e9 product does not overflow for freq <= 1.8e10; QPC is typically 10 MHz, fix this if a higher limit is needed.
 pub fn qpc_to_ns(counter u64, freq u64) u64 {
 	return (counter / freq) * 1_000_000_000 + (counter % freq) * 1_000_000_000 / freq
 }

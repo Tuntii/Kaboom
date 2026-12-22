@@ -3,15 +3,15 @@ module ecs
 import memory
 
 fn snapshot_world(reg &Registry, capacity u32) World {
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	return World.new(mut a, reg, capacity) or { panic('World.new none') }
 }
 
-// Bosluklar, emekli bir slot ve nesli 0'dan buyuk slotlar iceren dunya.
+// A world with gaps, a retired slot and slots with generation above 0.
 fn busy_world(reg &Registry) World {
 	mut w := snapshot_world(reg, 8)
-	// Ayni slotu max nesile kadar dondur: son yikim slotu emekli eder.
+	// Cycle the same slot up to max generation: the last destruction retires the slot.
 	for _ in 0 .. 0x10000 {
 		e := w.spawn() or { panic('spawn none') }
 		assert w.despawn(e)
@@ -37,7 +37,7 @@ fn restore_fails(mut w World, data []u8) bool {
 }
 
 fn test_snapshot_roundtrip_keeps_ids_and_generations() {
-	reg := core_registry() or { panic('registry basarisiz') }
+	reg := core_registry() or { panic('registry failed') }
 	mut src := busy_world(&reg)
 	assert src.entities().retired_count() == 1
 	data := src.snapshot()
@@ -46,7 +46,7 @@ fn test_snapshot_roundtrip_keeps_ids_and_generations() {
 	assert dst.snapshot() == data
 	assert dst.alive_count() == src.alive_count()
 	assert dst.entities().high_water() == src.entities().high_water()
-	// Son yikilan slot (indeks 3) nesil 1 ile bos listenin basinda: iki dunyada ayni id.
+	// The last destroyed slot (index 3) with generation 1 is at the head of the free list: the same id in both worlds.
 	for e in [make_entity(3, 1), make_entity(1, 0)] {
 		assert dst.is_alive(e) == src.is_alive(e)
 	}
@@ -57,7 +57,7 @@ fn test_snapshot_roundtrip_keeps_ids_and_generations() {
 }
 
 fn test_restore_rejects_wrong_capacity_without_touching_world() {
-	reg := core_registry() or { panic('registry basarisiz') }
+	reg := core_registry() or { panic('registry failed') }
 	mut src := busy_world(&reg)
 	data := src.snapshot()
 	mut dst := snapshot_world(&reg, 16)
@@ -68,11 +68,11 @@ fn test_restore_rejects_wrong_capacity_without_touching_world() {
 }
 
 fn test_restore_rejects_schema_mismatch_without_touching_world() {
-	reg := core_registry() or { panic('registry basarisiz') }
+	reg := core_registry() or { panic('registry failed') }
 	mut src := busy_world(&reg)
 	data := src.snapshot()
 	mut small := Registry{}
-	_ = small.register[Transform]() or { panic('register basarisiz') }
+	_ = small.register[Transform]() or { panic('register failed') }
 	mut dst := snapshot_world(&small, 8)
 	before := dst.snapshot()
 	assert restore_fails(mut dst, data)
@@ -80,7 +80,7 @@ fn test_restore_rejects_schema_mismatch_without_touching_world() {
 }
 
 fn test_restore_rejects_truncated_and_corrupted_without_touching_world() {
-	reg := core_registry() or { panic('registry basarisiz') }
+	reg := core_registry() or { panic('registry failed') }
 	mut src := busy_world(&reg)
 	data := src.snapshot()
 	mut dst := snapshot_world(&reg, 8)
@@ -101,7 +101,7 @@ fn test_restore_rejects_truncated_and_corrupted_without_touching_world() {
 	assert dst.snapshot() == before
 }
 
-// 0xFFFF yıkım: slot nesil 0xFFFF ile serbest listede kalır, emekli değildir.
+// After 0xFFFF despawns the slot stays in the free list with generation 0xFFFF; it is not retired.
 fn cycled_world(reg &Registry, n int) World {
 	mut w := snapshot_world(reg, 8)
 	for _ in 0 .. n {
@@ -112,7 +112,7 @@ fn cycled_world(reg &Registry, n int) World {
 }
 
 fn test_snapshot_roundtrip_with_free_slot_at_max_generation() {
-	reg := core_registry() or { panic('registry basarisiz') }
+	reg := core_registry() or { panic('registry failed') }
 	mut src := cycled_world(&reg, 0xFFFF)
 	assert src.entities().retired_count() == 0
 	data := src.snapshot()
@@ -125,16 +125,17 @@ fn test_snapshot_roundtrip_with_free_slot_at_max_generation() {
 	assert a == b
 }
 
-// Dense listesinde tekrarlı satır: sağlama yeniden mühürlenir, yine de reddedilir.
+// A duplicated row in the dense list: the checksum is re-sealed, but it is still rejected.
 fn test_restore_rejects_duplicate_dense_row() {
-	reg := core_registry() or { panic('registry basarisiz') }
+	reg := core_registry() or { panic('registry failed') }
 	mut src := snapshot_world(&reg, 8)
 	e0 := src.spawn() or { panic('spawn none') }
 	e1 := src.spawn() or { panic('spawn none') }
 	assert src.add_component(e0, transform_id) == .ok
 	assert src.add_component(e1, transform_id) == .ok
 	mut data := src.snapshot()
-	// Başlık 36 + 2 slot × 7 = 50; store 0: alan sayısı 4 + 4 boyut × 4 = 70'te satır sayısı; dense satır 0 = 74, satır 1 = 78.
+	// Header 36 + 2 slots × 7 = 50; store 0: row count at offset 70 (field count 4 + 4 sizes × 4); dense row 0 = 74, row 1
+	// = 78.
 	assert get_le(data, 70, 4) == 2
 	assert data[74] == 0 && data[78] == 1
 	for k in 0 .. 4 {

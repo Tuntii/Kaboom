@@ -1,6 +1,6 @@
-// Her iki yol da aynı f32 işlem sırasını kullanır (çarpım ve toplam ayrı, FMA yok).
-// Derleme -ffp-contract=off ile yapılır; AVX2 gövdeleri yalnızca target("avx2") ile derlenir.
-// tcc <immintrin.h> ve target("avx2") desteklemez: tcc derlemesinde AVX2 girişleri skalere iletilir.
+// Both paths use the same f32 operation order (multiply and sum separate, no FMA). Compiled with -ffp-contract=off;
+// AVX2 bodies are compiled only with target("avx2"). tcc does not support <immintrin.h> or target("avx2"): in a tcc
+// build AVX2 entry points are forwarded to the scalar path.
 #include "physics_kernels.h"
 #include <math.h>
 #if !defined(__TINYC__)
@@ -21,7 +21,8 @@ int pk_has_avx2(void) {
 }
 
 void pk_integrate_velocity_scalar(float *vx, float *vy, const float *ax, const float *ay, const float *damp, uint32_t n, float dt) {
-	// Bit-eşitlik kanonik NaN girdisi varsayar: iki farklı NaN payload'u çarpışırsa yollar farklı sonuç verebilir.
+	// Bit-equality assumes canonical NaN inputs: if two different NaN payloads meet in one operation, the paths may
+	// give different results.
 	for (uint32_t i = 0; i < n; i++) {
 		vx[i] = (vx[i] + ax[i] * dt) * damp[i];
 		vy[i] = (vy[i] + ay[i] * dt) * damp[i];
@@ -74,7 +75,7 @@ void pk_integrate_position_avx2(float *px, float *py, const float *vx, const flo
 }
 #endif
 
-// floor(p/s) i32'ye; aralık dışı veya NaN -> INT32_MIN (_mm256_cvttps_epi32 ile aynı).
+// floor(p/s) into i32; out-of-range or NaN -> INT32_MIN (same as _mm256_cvttps_epi32).
 static int32_t pk_floor_to_i32(float q) {
 	float f = floorf(q);
 	if (!(f >= -2147483648.0f && f < 2147483648.0f)) {

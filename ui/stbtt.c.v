@@ -1,10 +1,10 @@
 module ui
 
-// stb_truetype 1.28 tek çeviri biriminde derlenir; yalnızca bu dosya include eder.
+// stb_truetype 1.28 is compiled in a single translation unit; only this file includes it.
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "@VMODROOT/third_party/stb/stb_truetype.h"
 
-// Opak tutamaç; atlas.v içinde bayt dizisi olarak taşınır, boyutu atlas_test.v doğrular.
+// Opaque handle; carried in atlas.v as a byte array, its size is verified by atlas_test.v.
 @[typedef]
 pub struct C.stbtt_fontinfo {}
 

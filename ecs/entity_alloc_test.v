@@ -3,7 +3,7 @@ module ecs
 import memory
 
 fn test_create_sequential() {
-	base := memory.reserve(65536) or { panic('reserve basarisiz') }
+	base := memory.reserve(65536) or { panic('reserve failed') }
 	defer { memory.release(base) }
 	mut arena := memory.LinearArena.new(base, 65536)
 	mut ea := EntityAllocator.new(mut arena, 8) or { panic('new none') }
@@ -16,7 +16,7 @@ fn test_create_sequential() {
 }
 
 fn test_reuse_bumps_generation() {
-	base := memory.reserve(65536) or { panic('reserve basarisiz') }
+	base := memory.reserve(65536) or { panic('reserve failed') }
 	defer { memory.release(base) }
 	mut arena := memory.LinearArena.new(base, 65536)
 	mut ea := EntityAllocator.new(mut arena, 8) or { panic('new none') }
@@ -34,7 +34,7 @@ fn test_reuse_bumps_generation() {
 }
 
 fn test_untrusted_handles() {
-	base := memory.reserve(65536) or { panic('reserve basarisiz') }
+	base := memory.reserve(65536) or { panic('reserve failed') }
 	defer { memory.release(base) }
 	mut arena := memory.LinearArena.new(base, 65536)
 	mut ea := EntityAllocator.new(mut arena, 8) or { panic('new none') }
@@ -44,7 +44,7 @@ fn test_untrusted_handles() {
 	}
 	b := ids[1]
 	assert ea.destroy(b)
-	// Slot 1 bos, nesli 1: alive biti 0 oldugu icin bu handle canli sayilmamali.
+	// Slot 1 is free, generation 1: since the alive bit is 0, this handle must not count as alive.
 	assert !ea.is_alive(make_entity(1, 1))
 	assert !ea.destroy(make_entity(1, 1))
 	assert !ea.destroy(b)
@@ -52,7 +52,7 @@ fn test_untrusted_handles() {
 	assert !ea.is_alive(make_entity(5, 0))
 	assert !ea.is_alive(null_entity)
 	assert !ea.destroy(make_entity(7, 0))
-	// Canli handle'a bit 48..63 eklenmis sahte kopya: kanonik degil, reddedilmeli.
+	// A fake copy of a live handle with bits 48..63 added: not canonical, must be rejected.
 	live := ids[0]
 	forged := EntityID(u64(live) | (u64(1) << 60))
 	assert !ea.is_alive(forged)
@@ -62,7 +62,7 @@ fn test_untrusted_handles() {
 }
 
 fn test_capacity_exhausted() {
-	base := memory.reserve(65536) or { panic('reserve basarisiz') }
+	base := memory.reserve(65536) or { panic('reserve failed') }
 	defer { memory.release(base) }
 	mut arena := memory.LinearArena.new(base, 65536)
 	mut ea := EntityAllocator.new(mut arena, 2) or { panic('new none') }
@@ -74,7 +74,7 @@ fn test_capacity_exhausted() {
 }
 
 fn test_new_rejects_null_index_capacity() {
-	base := memory.reserve(65536) or { panic('reserve basarisiz') }
+	base := memory.reserve(65536) or { panic('reserve failed') }
 	defer { memory.release(base) }
 	mut arena := memory.LinearArena.new(base, 65536)
 	if _ := EntityAllocator.new(mut arena, null_index) {
@@ -83,7 +83,7 @@ fn test_new_rejects_null_index_capacity() {
 }
 
 fn test_generation_retire() {
-	base := memory.reserve(65536) or { panic('reserve basarisiz') }
+	base := memory.reserve(65536) or { panic('reserve failed') }
 	defer { memory.release(base) }
 	mut arena := memory.LinearArena.new(base, 65536)
 	mut ea := EntityAllocator.new(mut arena, 2) or { panic('new none') }
@@ -96,7 +96,7 @@ fn test_generation_retire() {
 	assert e.generation() == max_generation
 	assert ea.destroy(e)
 	assert ea.retired_count() == 1
-	// Emekli slot: alive biti 0, nesil max_generation; bu handle hicbir sekilde canli olmamali.
+	// Retired slot: alive bit 0, generation max_generation; this handle must not be alive in any way.
 	assert !ea.is_alive(make_entity(0, max_generation))
 	assert !ea.destroy(make_entity(0, max_generation))
 	f := ea.create() or { panic('create none after retire') }
@@ -108,7 +108,7 @@ fn test_generation_retire() {
 }
 
 fn test_handle_at_and_high_water() {
-	base := memory.reserve(65536) or { panic('reserve basarisiz') }
+	base := memory.reserve(65536) or { panic('reserve failed') }
 	defer { memory.release(base) }
 	mut arena := memory.LinearArena.new(base, 65536)
 	mut ea := EntityAllocator.new(mut arena, 8) or { panic('new none') }
@@ -118,21 +118,21 @@ fn test_handle_at_and_high_water() {
 	assert ea.high_water() == 3
 	assert ea.destroy(make_entity(1, 0))
 	assert (ea.handle_at(0) or { panic('handle_at(0) none') }) == e0
-	// Olu slot ve high_water disi: none.
+	// Dead slot and beyond high_water: none.
 	assert ea.handle_at(1) == none
 	assert ea.handle_at(7) == none
 }
 
-// Dizi tahsisi sigar, bitmap sigmaz: parent geri sarilmali.
+// Array allocation fits, the bitmap does not: the parent must be rolled back.
 fn test_new_rolls_back_on_bitmap_failure() {
-	base := memory.reserve(65536) or { panic('reserve basarisiz') }
+	base := memory.reserve(65536) or { panic('reserve failed') }
 	defer { memory.release(base) }
 	mut arena := memory.LinearArena.new(base, 180)
 	// Offset 8: gens 64..80, next 128..160, bits 192..200 (> 180).
 	arena.alloc_aligned(8, 1) or { panic('prealloc none') }
 	before := arena.used()
 	if _ := EntityAllocator.new(mut arena, 8) {
-		assert false, 'bitmap sigmiyor, none donmeli'
+		assert false, 'bitmap does not fit, none must be returned'
 	}
 	assert arena.used() == before
 }

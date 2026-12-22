@@ -4,7 +4,7 @@ import os
 import time
 import json
 
-// Test icin ortak rapor kurucu. Sonuc tek satirlik, sadece alanlari dolu.
+// Shared report builder for tests. The result is a single line with only its fields filled in.
 fn sample_report(suite string, date string, label string) Report {
 	return Report{
 		suite:     suite
@@ -34,7 +34,7 @@ fn test_summarize() {
 	for i in 1 .. 101 {
 		s << u64(i)
 	}
-	st := summarize(s) or { panic('1..100 icin Stats bekleniyordu') }
+	st := summarize(s) or { panic('expected Stats for 1..100') }
 	assert st.min_ns == 1
 	assert st.median_ns == 50
 	assert st.p99_ns == 99
@@ -42,7 +42,7 @@ fn test_summarize() {
 }
 
 fn test_summarize_single() {
-	st := summarize([u64(7)]) or { panic('tek ornek icin Stats bekleniyordu') }
+	st := summarize([u64(7)]) or { panic('expected Stats for a single sample') }
 	assert st.min_ns == 7
 	assert st.median_ns == 7
 	assert st.p99_ns == 7
@@ -51,7 +51,7 @@ fn test_summarize_single() {
 
 fn test_summarize_empty() {
 	summarize([]u64{}) or { return }
-	assert false, 'bos ornekte none bekleniyordu'
+	assert false, 'expected none for an empty sample'
 }
 
 fn test_write_and_read_report() {
@@ -59,24 +59,24 @@ fn test_write_and_read_report() {
 	defer {
 		os.rmdir_all(base) or {}
 	}
-	// Olmayan alt klasor: write_report onu olusturmali.
+	// Missing subfolder: write_report must create it.
 	dir := os.join_path(base, 'x', 'y')
 
 	r1 := sample_report('x', '2026-11-20-100000', 'm1')
-	p1 := write_report(r1, dir) or { panic('write_report basarisiz: ${err}') }
+	p1 := write_report(r1, dir) or { panic('write_report failed: ${err}') }
 	assert os.exists(p1)
 
-	text := os.read_file(p1) or { panic('okunamadi: ${err}') }
-	got := json.decode(Report, text) or { panic('decode basarisiz: ${err}') }
+	text := os.read_file(p1) or { panic('could not read: ${err}') }
+	got := json.decode(Report, text) or { panic('decode failed: ${err}') }
 	assert json.encode(got) == json.encode(r1)
 
 	r2 := sample_report('x', '2026-11-20-100001', 'm1')
-	p2 := write_report(r2, dir) or { panic('ikinci write_report basarisiz: ${err}') }
+	p2 := write_report(r2, dir) or { panic('second write_report failed: ${err}') }
 
-	newest := latest_report(dir, 'x', '') or { panic('latest_report none dondu') }
+	newest := latest_report(dir, 'x', '') or { panic('latest_report returned none') }
 	assert newest.date == '2026-11-20-100001'
 
-	prev := latest_report(dir, 'x', p2) or { panic('exclude ile latest_report none dondu') }
+	prev := latest_report(dir, 'x', p2) or { panic('latest_report with exclude returned none') }
 	assert prev.date == '2026-11-20-100000'
 }
 
@@ -86,13 +86,13 @@ fn test_latest_report_skips_other_suite() {
 		os.rmdir_all(base) or {}
 	}
 	old := sample_report('x', '2026-11-20-100000', 'm1')
-	os.mkdir_all(base) or { panic('klasor olusturulamadi: ${err}') }
-	write_report(old, base) or { panic('write_report basarisiz: ${err}') }
-	// Daha yeni ama farkli suite'li rapor atlanmali.
+	os.mkdir_all(base) or { panic('could not create folder: ${err}') }
+	write_report(old, base) or { panic('write_report failed: ${err}') }
+	// A newer report from a different suite must be skipped.
 	newer := sample_report('y', '2026-11-20-100001', 'm1')
-	write_report(newer, base) or { panic('write_report basarisiz: ${err}') }
+	write_report(newer, base) or { panic('write_report failed: ${err}') }
 
-	got := latest_report(base, 'x', '') or { panic('suite x icin rapor none dondu') }
+	got := latest_report(base, 'x', '') or { panic('latest_report returned none for suite x') }
 	assert got.suite == 'x'
 	assert got.date == '2026-11-20-100000'
 }
@@ -103,7 +103,7 @@ fn test_write_report_filename_has_suite() {
 		os.rmdir_all(base) or {}
 	}
 	r := sample_report('m2_tick', '2026-11-20-100000', 'm2')
-	p := write_report(r, base) or { panic('write_report basarisiz: ${err}') }
+	p := write_report(r, base) or { panic('write_report failed: ${err}') }
 	assert p.ends_with('-m2_tick-m2.json')
 }
 
@@ -151,10 +151,10 @@ fn test_compare() {
 	out := compare(prev, cur)
 	assert out.contains('arena_alloc_64b')
 	assert out.contains('+20.0%')
-	assert out.contains('YAVASLADI')
+	assert out.contains('SLOWER')
 	assert out.contains('pool_acquire_release')
-	assert out.contains('YENI')
-	assert out.contains('b: KAYIP')
+	assert out.contains('NEW')
+	assert out.contains('b: MISSING')
 }
 
 fn test_compare_small_change_not_slower() {
@@ -182,9 +182,9 @@ fn test_compare_small_change_not_slower() {
 	}
 	out := compare(prev, cur)
 	assert out.contains('+5.0%')
-	assert !out.contains('YAVASLADI')
-	assert !out.contains('YENI')
-	assert !out.contains('KAYIP')
+	assert !out.contains('SLOWER')
+	assert !out.contains('NEW')
+	assert !out.contains('MISSING')
 }
 
 fn test_compare_state_hash() {
@@ -245,9 +245,9 @@ fn test_compare_state_hash() {
 		]
 	}
 	out := compare(prev, cur)
-	// Farkli hash: satir uretilmeli.
-	assert out.contains('tick_motion_100k: HASH DEGISTI (0xaa -> 0xbb)')
-	// Esit hash ve bos hash: satir uretilmemeli.
-	assert !out.contains('same: HASH DEGISTI')
-	assert !out.contains('empty: HASH DEGISTI')
+	// Different hash: a line must be produced.
+	assert out.contains('tick_motion_100k: HASH CHANGED (0xaa -> 0xbb)')
+	// Equal hash and empty hash: no line must be produced.
+	assert !out.contains('same: HASH CHANGED')
+	assert !out.contains('empty: HASH CHANGED')
 }

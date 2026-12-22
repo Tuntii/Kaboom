@@ -10,7 +10,7 @@ import vscript
 fn open_sim(cfg Config) (Sim, &u8) {
 	reg := ecs.core_registry() or { panic(err) }
 	need := cfg.bytes_needed(&reg)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, need)
 	s := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
 	return s, region
@@ -27,7 +27,7 @@ fn small_cfg() Config {
 fn load(mut s Sim, name string, src string) {
 	reg := ecs.core_registry() or { panic(err) }
 	res := vscript.compile(name, src, &reg)
-	ch := res.chunk or { panic('derleme hatasi: ${res.errors}') }
+	ch := res.chunk or { panic('compile error: ${res.errors}') }
 	s.load_script(name, ch) or { panic(err) }
 }
 
@@ -64,7 +64,7 @@ fn add_wall(mut s Sim, cx f32, cy f32, hx f32, hy f32) ecs.EntityID {
 	return e
 }
 
-// Betiğin log(varlık) kayıtlarının indeksleri, ring sırasıyla.
+// Indices of the script's log (entity) records, in ring order.
 fn logged(s &Sim, script string, since u64) []u32 {
 	mut out := []u32{}
 	for r in s.runtime_errors(since) {
@@ -79,7 +79,7 @@ fn error_count(s &Sim) int {
 	return s.runtime_errors(0).filter(it.kind == .error).len
 }
 
-// Sprite.r: alan 1 (size, r, g, b, h, shape).
+// Sprite.r: field 1 (size, r, g, b, h, shape).
 fn test_tick_rule_applies_next_tick() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -113,7 +113,7 @@ fn test_spawn_event_once() {
 	assert logged(&s, 'sp', 0) == [u32(0), 1, 2]
 	s.step()
 	assert logged(&s, 'sp', 1).len == 0
-	// LIFO boş liste: 0 sonra 2 silinir; yeni spawn'lar 2, 0 sırasıyla gelir, olay 0, 2 sırasıyla.
+	// LIFO free list: 0 is deleted, then 2; new spawns come in the order 2, 0; events come in the order 0, 2.
 	s.world.despawn(ecs.make_entity(0, 0))
 	s.world.despawn(ecs.make_entity(2, 0))
 	s.push(cmd.Command{ kind: .spawn, source: .agent })
@@ -125,8 +125,8 @@ fn test_spawn_event_once() {
 	assert logged(&s, 'sp', t + 1).len == 0
 }
 
-// Betik içinde handler'lar dosya sırasıyla çalışır (olay türüne göre gruplanmaz): on_tick önce yazılmışsa
-// on_spawn'dan önce çalışır, bariyerde son yazan dosya sırasındaki sonuncu olur.
+// Inside a script, handlers run in file order (not grouped by event type): if on_tick is written first
+// it runs before on_spawn; at the barrier the last writer in file order wins.
 fn test_handlers_run_in_file_order() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -143,7 +143,7 @@ fn test_handlers_run_in_file_order() {
 	assert read_f32(&s, e, ecs.sprite_id, 1) == 2
 }
 
-// Varlıklar: 0, 1 disk; 2 duvar (statik dizin 0 → varlık 2, P1). Olaylar (0,1), (0,2), (1,2).
+// Entities: 0, 1 discs; 2 a wall (static index 0 → entity 2, P1). Events (0,1), (0,2), (1,2).
 fn test_collision_both_orders() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -158,7 +158,7 @@ fn test_collision_both_orders() {
 	s.step()
 	assert logged(&s, 'all', 0) == [u32(0), 1, 1, 0, 0, 2, 2, 0, 1, 2, 2, 1]
 	assert logged(&s, 'col', 0) == [u32(0), 1, 1, 0, 0, 2, 1, 2]
-	// Yükleme sırası: 'all' kayıtlarının hepsi 'col'dan önce.
+	// Load order: all 'all' records come before 'col'.
 	all := s.runtime_errors(0)
 	assert all[0].script == 'all' && all[all.len - 1].script == 'col'
 	assert s.physics_stats().dropped_events == 0
@@ -184,7 +184,8 @@ fn overflow_logs() ([]u32, u32, u32) {
 	return logged(&s, 'c', 0), st.dropped_events, st.contacts
 }
 
-// 10 iç içe disk, olay kapasitesi 2: ilk 2 temas tutulur, kalanı düşer ve sayılır; iki yönde 4 çağrı.
+// 10 overlapping discs, event capacity 2: the first 2 contacts are kept, the rest are dropped and counted; 4 calls in
+// both directions.
 fn test_event_overflow_counted() {
 	l1, d1, c1 := overflow_logs()
 	l2, d2, _ := overflow_logs()
@@ -223,7 +224,7 @@ const det_src = '@event on_collision(a, b) with Body {
 }
 '
 
-// İç ölçü 4 × 6 m kutu ve n disk (sabit yerleşim).
+// Inner size 4 × 6 m box and n discs (fixed placement).
 fn build_scene(mut s Sim, n int) {
 	add_wall(mut s, 0, -0.5, 2.5, 0.5)
 	add_wall(mut s, 0, 6.5, 2.5, 0.5)
@@ -260,7 +261,7 @@ fn test_script_determinism() {
 	h1 := scene_hash(true, 300)
 	h2 := scene_hash(true, 300)
 	assert h1 == h2
-	// Betik gerçekten etkili olmalı.
+	// The script must really have an effect.
 	assert h1 != scene_hash(false, 300)
 }
 
@@ -295,7 +296,8 @@ fn test_replay_without_scripts_matches() {
 	assert r.hash == s.state_hash()
 }
 
-// M2 senaryosu: betik yüklenip kaldırılınca hash değişmez. Etkisiz on_collision fizik hash'ini değiştirmez.
+// M2 scenario: loading and unloading the script leaves the hash unchanged. An inert on_collision does not change the
+// physics hash.
 fn test_goldens_unchanged_without_scripts() {
 	mut s, region := open_sim(Config{
 		capacity:        16
@@ -350,7 +352,7 @@ fn test_goldens_unchanged_without_scripts() {
 	assert a.physics_stats().contacts == b.physics_stats().contacts
 }
 
-// Aynı adla yükleme yerinde değiştirir (sıra korunur).
+// Loading under the same name replaces in place (order is kept).
 fn test_load_replaces_in_place() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -363,7 +365,7 @@ fn test_load_replaces_in_place() {
 	assert s.scripts() == ['a', 'b']
 }
 
-// Hiçbir handler çalışmayan tick'te kuyruk 'applied' kalır; sonraki tick aynı spawn'ları yeniden toplamamalı.
+// On a tick where no handler runs the queue stays 'applied'; the next tick must not collect the same spawns again.
 fn test_spawn_event_not_repeated_after_idle_tick() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -379,7 +381,8 @@ fn test_spawn_event_not_repeated_after_idle_tick() {
 	assert logged(&s, 'sp', 0).len == 0
 }
 
-// Betikli adımdan sonra kuyrukta o tick'in script komutları bekler; dış çağıran sonuçları mark() tabanından okur.
+// After a scripted step, the queue holds the tick's script commands; the outside caller reads the results from the
+// mark() base.
 fn test_result_index_after_scripted_step() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -398,11 +401,11 @@ fn test_result_index_after_scripted_step() {
 	r := s.queue.result(base)
 	assert r.status == .ok
 	assert r.entity.index() == 1
-	// Bekleyen script yazımı da bu flush'ta uygulandı.
+	// The pending script write was also applied in this flush.
 	assert read_f32(&s, e, ecs.sprite_id, 1) == 1
 }
 
-// (a) Betik yokken uygulanan spawn, sonradan yüklenen on_spawn'a sızmaz.
+// (a) A spawn applied with no script does not leak into an on_spawn loaded later.
 fn test_spawn_event_no_stale_pickup() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -416,7 +419,7 @@ fn test_spawn_event_no_stale_pickup() {
 	assert logged(&s, 'sp', 0).len == 0
 }
 
-// (b) Tick'ler arası birden çok flush: spawn'dan sonraki push sonuçları silse de on_spawn bir kez gelir.
+// (b) Multiple flushes between ticks: even if a push after the spawn clears the results, on_spawn still comes one time.
 fn test_spawn_event_survives_later_flush() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -435,7 +438,8 @@ fn test_spawn_event_survives_later_flush() {
 	assert logged(&s, 'sp', 0).len == 1
 }
 
-// Tick'ler arası dış flush bekleyen script komutlarını o tick'le uygular ve kaydeder; replay yine canlı hash'i verir.
+// An outside flush between ticks applies and records the pending script commands with that tick; the replay still gives
+// the live hash.
 fn test_replay_matches_with_flush_between_ticks() {
 	reg := ecs.core_registry() or { panic(err) }
 	path := os.join_path(os.temp_dir(), 'vcore_sim_scripts_replay_flush.vcrc')
@@ -465,7 +469,7 @@ fn test_replay_matches_with_flush_between_ticks() {
 			assert s.queue.result(base).status == .ok
 		}
 	}
-	// Dış flush gerçekten bekleyen script komutlarını uygulamış olmalı.
+	// The outside flush must really have applied the pending script commands.
 	assert pending > 0
 	s.recorder.save(path, cfg.capacity, s.tick()) or { panic(err) }
 	s.recorder.stop()
@@ -475,7 +479,7 @@ fn test_replay_matches_with_flush_between_ticks() {
 	assert error_count(&s) == 0
 }
 
-// B2: betik tamponları Sim arenasına girmez; betik yüklemeyen Sim için bölge yoktur.
+// B2: script buffers do not go into the Sim arena; a Sim that loads no script has no region.
 fn test_script_runtime_is_lazy() {
 	reg := ecs.core_registry() or { panic(err) }
 	cfg := small_cfg()
@@ -487,13 +491,13 @@ fn test_script_runtime_is_lazy() {
 	}
 	assert cfg.bytes_needed(&reg) == bare.bytes_needed(&reg)
 	need := cfg.bytes_needed(&reg)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, need)
 	mut s := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
 	used := a.used()
 	assert !s.rt.ready()
-	// Çalışma zamanı yokken sayaçlar ve halka boş; spawn'lar toplanmaz.
+	// With no runtime, the counters and the ring are empty; spawns are not collected.
 	s.push(cmd.Command{ kind: .spawn, source: .agent })
 	s.step()
 	assert s.spawn_events_dropped() == 0 && s.runtime_errors_dropped() == 0
@@ -505,12 +509,12 @@ fn test_script_runtime_is_lazy() {
 	assert logged(&s, 'lg', 0).len == 1
 	s.free()
 	assert !s.rt.ready()
-	s.free() // ikinci free bölgeyi yeniden bırakmaz
+	s.free() // a second free does not release the region again
 	assert s.runtime_errors(0).len == 0
 	assert s.scripts() == ['lg']
 }
 
-// load_script her FieldRef'i registry'ye karşı doğrular: bileşen, alan indeksi ve tip.
+// load_script validates each FieldRef against the registry: component, field index and type.
 fn test_load_script_validates_fields() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -519,7 +523,7 @@ fn test_load_script_validates_fields() {
 	}
 	reg := ecs.core_registry() or { panic(err) }
 	res := vscript.compile('f', '@event on_tick(e) {\n\te.Transform.x = 1\n}\n', &reg)
-	good := res.chunk or { panic('derleme hatasi') }
+	good := res.chunk or { panic('compile error') }
 	f0 := good.fields[0]
 	bad_idx := vscript.Chunk{
 		...good
@@ -527,14 +531,14 @@ fn test_load_script_validates_fields() {
 	}
 	mut m_bad_idx := ''
 	s.load_script('f', bad_idx) or { m_bad_idx = err.msg() }
-	assert m_bad_idx.contains('alan 200'), m_bad_idx
+	assert m_bad_idx.contains('field 200'), m_bad_idx
 	bad_typ := vscript.Chunk{
 		...good
 		fields: [vscript.FieldRef{ comp: f0.comp, field: f0.field, typ: .entity }]
 	}
 	mut m_bad_typ := ''
 	s.load_script('f', bad_typ) or { m_bad_typ = err.msg() }
-	assert m_bad_typ.contains('tipi'), m_bad_typ
+	assert m_bad_typ.contains('type'), m_bad_typ
 	bad_comp := vscript.Chunk{
 		...good
 		fields: [vscript.FieldRef{ comp: 999, field: 0, typ: .f32_ }]
@@ -543,13 +547,13 @@ fn test_load_script_validates_fields() {
 	s.load_script('f', bad_comp) or { m_bad_comp = err.msg() }
 	assert m_bad_comp.contains('999'), m_bad_comp
 	assert s.scripts().len == 0
-	// Reddedilen yükleme çalışma zamanını kurmaz.
+	// A rejected load does not set up the runtime.
 	assert !s.rt.ready()
 	s.load_script('f', good) or { panic(err) }
 	assert s.scripts() == ['f']
 }
 
-// Betik çalışma zamanı kurulmadan itilen spawn sonradan yüklenen betiğe olay olmaz; sonraki spawn olur.
+// A spawn pushed before the script runtime is set up gives no event to a script loaded later; the next spawn does.
 fn test_spawn_before_first_load() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -567,7 +571,8 @@ fn test_spawn_before_first_load() {
 	assert logged(&s, 'sp', 0).len == 1
 }
 
-// Bir chunk tek ad, tek Sim: başka adla yüklenen aynı chunk reddedilir; ortak diziler çift bırakılmaz.
+// One chunk, one name, one Sim: the same chunk loaded under another name is rejected; shared arrays are not released
+// twice.
 fn test_load_script_rejects_shared_chunk() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -576,31 +581,31 @@ fn test_load_script_rejects_shared_chunk() {
 	}
 	reg := ecs.core_registry() or { panic(err) }
 	res := vscript.compile('a', '@event on_tick(e) {\n\tlog(1)\n}\n', &reg)
-	ch := res.chunk or { panic('derleme hatasi') }
+	ch := res.chunk or { panic('compile error') }
 	s.load_script('a', ch) or { panic(err) }
 	mut msg := ''
 	s.load_script('b', ch) or { msg = err.msg() }
-	assert msg.contains('zaten'), msg
+	assert msg.contains('already'), msg
 	assert s.scripts() == ['a']
-	// Aynı adla aynı chunk: yerinde değiştirme, hiçbir şey bırakılmaz (çift bırakma olmaz).
+	// The same chunk with the same name: replaced in place; nothing is released (no double release).
 	s.load_script('a', ch) or { panic(err) }
-	// Yalnız bir dizisi ortak yeni chunk: ortak dizi bırakılmaz, diğerleri bırakılır.
+	// Only one array is shared with a new chunk: the shared array is not released, the others are released.
 	res2 := vscript.compile('a', '@event on_tick(e) {\n\tlog(2)\n}\n', &reg)
-	ch2 := res2.chunk or { panic('derleme hatasi') }
+	ch2 := res2.chunk or { panic('compile error') }
 	mixed := vscript.Chunk{
 		...ch2
 		lines: ch.lines
 	}
 	s.load_script('a', mixed) or { panic(err) }
-	assert s.script_chunk('a') or { panic('yok') }.lines.data == ch.lines.data
+	assert s.script_chunk('a') or { panic('missing') }.lines.data == ch.lines.data
 	assert s.unload_script('a')
 }
 
-// ---- Arena Görev 1: Input bileşeni ve key() ----
+// ---- Arena Task 1: Input component and key() ----
 
 fn load_in(mut s Sim, name string, src string) {
 	res := vscript.compile(name, src, s.registry())
-	ch := res.chunk or { panic('derleme hatasi: ${res.errors}') }
+	ch := res.chunk or { panic('compile error: ${res.errors}') }
 	s.load_script(name, ch) or { panic(err) }
 }
 
@@ -684,15 +689,15 @@ fn test_ensure_input_idempotent_and_conflict() {
 	b := s.ensure_input() or { panic(err) }
 	assert a == b
 	assert a == 6
-	// Aynı düzenli bildirim no-op.
+	// The same layout declared again is a no-op.
 	same := '@component Input {\n\tleft bool\n\tright bool\n\tup bool\n\tdown bool\n\taction bool\n\trestart bool\n}\n'
 	res := vscript.compile('same', same, s.registry())
 	assert res.errors.len == 0, '${res.errors}'
-	ch := res.chunk or { panic('chunk yok') }
+	ch := res.chunk or { panic('chunk missing') }
 	assert ch.components.len == 0
 	assert ch.redefined.len == 0
 	s.load_script('same', ch) or { panic(err) }
-	// Farklı düzen çakışmadır; yeniden yükleme kipinde bile Input değişmez.
+	// A different layout is a conflict; even in redefine mode Input does not change.
 	for redefine in [false, true] {
 		bad := vscript.compile_with('bad', '@component Input {\n\tleft f32\n}\n', s.registry(), vscript.CompileOpts{
 			redefine: redefine
@@ -721,10 +726,10 @@ fn test_input_survives_script_reload_and_unload() {
 	assert s.world.has(inp, iid)
 	assert (s.world.get_field(inp, iid, 3) or { 0 }) == 1
 	assert (s.ensure_input() or { 0xFFFF }) == iid
-	// Başka bir betik bileşeni göçü Input değerlerini ve kimliğini korur.
+	// Migration of another script component keeps the Input values and its id.
 	_ = s.define_component('Foo', [ecs.default_field('a', .f32_)]) or { panic(err) }
 	mut proposed := s.registry().clone()
-	proposed.redefine(proposed.find('Foo') or { panic('Foo yok') }, [
+	proposed.redefine(proposed.find('Foo') or { panic('Foo missing') }, [
 		ecs.default_field('a', .f32_),
 		ecs.default_field('b', .f32_),
 	]) or { panic(err) }
@@ -750,17 +755,18 @@ fn test_script_clone_runs_on_spawn_same_tick() {
 	}
 	_ = s.define_component('Chase', [ecs.default_field('target', .entity)]) or { panic(err) }
 	load_in(mut s, 'cl', clone_src)
-	cid := s.registry().find('Chase') or { panic('Chase yok') }
+	cid := s.registry().find('Chase') or { panic('Chase missing') }
 	tpl := s.world.spawn() or { panic('spawn none') }
 	assert s.world.add_component(tpl, ecs.transform_id) == .ok
 	assert s.world.add_component(tpl, cid) == .ok
 	set_f32(mut s, tpl, ecs.transform_id, 0, 1)
 	set_f32(mut s, tpl, ecs.transform_id, 1, 2)
 	s.step()
-	// tick 0: clone komutu kuyrukta, henüz uygulanmadı.
+	// tick 0: the clone command is in the queue, not yet applied.
 	assert s.world.entities().alive_count() == 1
 	s.step()
-	// Bariyerde klon doğar ve on_spawn aynı adımda çalışır (log kanıtı); konumlama yazması sonraki bariyerde.
+	// The clone is born at the barrier and on_spawn runs in the same step (log evidence); the positioning write is at the
+	// next barrier.
 	assert s.world.entities().alive_count() == 2
 	assert logged(&s, 'cl', 0) == [u32(1)]
 	dup := ecs.make_entity(1, 0)
@@ -789,7 +795,7 @@ fn test_clone_recorded_and_replayed() {
 	add_wall(mut s, 0, -0.5, 2.5, 0.5)
 	_ = s.define_component('Chase', [ecs.default_field('target', .entity)]) or { panic(err) }
 	load_in(mut s, 'cl', '@component Chase {\n\ttarget entity\n}\n@event on_tick(e) with Chase {\n\tif tick() == 5 || tick() == 30 {\n\t\tclone(e)\n\t}\n}\n@event on_spawn(e) with Chase {\n\te.Transform.x = 0.5\n}\n')
-	cid := s.registry().find('Chase') or { panic('Chase yok') }
+	cid := s.registry().find('Chase') or { panic('Chase missing') }
 	tpl := add_disc(mut s, 1, 2, 0.1)
 	assert s.world.add_component(tpl, cid) == .ok
 	s.start_recording()
@@ -797,7 +803,8 @@ fn test_clone_recorded_and_replayed() {
 		s.step()
 	}
 	assert error_count(&s) == 0
-	// Klonlar gerçekten doğmuş olmalı: tick 5'te şablon, tick 30'da şablon ve ilk klon çoğalır; + şablon + duvar.
+	// The clones must really have been born: at tick 5 the template clones, at tick 30 the template and the first clone
+	// do (3 clones); plus the template and the wall.
 	assert s.world.entities().alive_count() == 5
 	s.recorder.save(path, cfg.capacity, s.tick()) or { panic(err) }
 	s.recorder.stop()
@@ -806,7 +813,8 @@ fn test_clone_recorded_and_replayed() {
 	r := replay(rec, s.registry()) or { panic(err) }
 	assert r.end_tick == s.tick()
 	assert r.hash == s.state_hash()
-	// Kayıtta yeni id value'dadır, şablon entity'de; value kurcalanırsa replay ayrışmayı bildirir.
+	// In the record the new id is in value, the template in entity; if value is tampered with, replay reports the
+	// divergence.
 	assert rec.entries.filter(it.cmd.kind == .clone).all(ecs.EntityID(it.cmd.value) != it.cmd.entity && !ecs.EntityID(it.cmd.value).is_null())
 	mut bad := rec.entries.clone()
 	for i, en in bad {
@@ -832,7 +840,7 @@ fn test_clone_recorded_and_replayed() {
 		assert err.msg().starts_with('replay diverged')
 		return
 	}
-	assert false, 'kurcalanmis clone kimligi ayrisma vermedi'
+	assert false, 'tampered clone id produced no divergence'
 }
 
 fn test_script_clone_rejections_reach_error_buffer() {
@@ -847,18 +855,19 @@ fn test_script_clone_rejections_reach_error_buffer() {
 	}
 	_ = s.define_component('Chase', [ecs.default_field('target', .entity)]) or { panic(err) }
 	load_in(mut s, 'cl', '@component Chase {\n\ttarget entity\n}\n@event on_tick(e) with Chase {\n\tclone(e)\n}\n')
-	cid := s.registry().find('Chase') or { panic('Chase yok') }
+	cid := s.registry().find('Chase') or { panic('Chase missing') }
 	tpl := s.world.spawn() or { panic('spawn none') }
 	assert s.world.add_component(tpl, cid) == .ok
 	for _ in 0 .. 6 {
 		s.step()
 	}
-	// Dünya (3) dolunca klonlar reddedilir: hata tamponunda E_CAPACITY ve sayaç.
+	// When the world (3) is full, clones are rejected: E_CAPACITY in the error buffer, and the rejected counter goes
+	// up.
 	assert s.world.entities().alive_count() == 3
 	assert s.script_rejected() > 0
 	caps := s.runtime_errors(0).filter(it.kind == .error && it.code == .e_capacity)
 	assert caps.len > 0
-	assert caps[0].message == 'dünya kapasitesi dolu'
+	assert caps[0].message == 'world capacity is full'
 	assert caps[0].script == '' && caps[0].line == 0
 	assert s.world.is_alive(caps[0].entity)
 
@@ -869,7 +878,7 @@ fn test_script_clone_rejections_reach_error_buffer() {
 	}
 	_ = s2.define_component('Chase', [ecs.default_field('target', .entity)]) or { panic(err) }
 	load_in(mut s2, 'dd', '@component Chase {\n\ttarget entity\n}\n@event on_tick(e) with Chase {\n\tdespawn(e)\n\tclone(e)\n}\n')
-	cid2 := s2.registry().find('Chase') or { panic('Chase yok') }
+	cid2 := s2.registry().find('Chase') or { panic('Chase missing') }
 	t2 := s2.world.spawn() or { panic('spawn none') }
 	assert s2.world.add_component(t2, cid2) == .ok
 	s2.step()
@@ -877,10 +886,10 @@ fn test_script_clone_rejections_reach_error_buffer() {
 	assert s2.script_rejected() == 1
 	dead := s2.runtime_errors(0).filter(it.kind == .error && it.code == .e_dead_entity)
 	assert dead.len == 1
-	assert dead[0].message == 'varlık canlı değil' && dead[0].entity == t2
+	assert dead[0].message == 'entity is not alive' && dead[0].entity == t2
 }
 
-// Spec'in açık bıraktığı doğrulama: entity tipli alandan okunan yerel, alan erişiminin kökü olabilir.
+// Verification the spec left open: a local that was read from an entity-typed field may be the root of a field access.
 fn test_entity_local_field_access() {
 	mut s, region := open_sim(small_cfg())
 	defer {
@@ -889,7 +898,7 @@ fn test_entity_local_field_access() {
 	}
 	_ = s.define_component('Chase', [ecs.default_field('target', .entity)]) or { panic(err) }
 	load_in(mut s, 'ch', '@component Chase {\n\ttarget entity\n}\n@event on_tick(e) with Chase {\n\tt := e.Chase.target\n\te.Transform.x = t.Transform.x\n}\n')
-	cid := s.registry().find('Chase') or { panic('Chase yok') }
+	cid := s.registry().find('Chase') or { panic('Chase missing') }
 	goal := add_disc(mut s, 7, 0, 0.1)
 	chaser := add_disc(mut s, 0, 3, 0.1)
 	assert s.world.add_component(chaser, cid) == .ok

@@ -7,15 +7,15 @@ fn temp_record_path(name string) string {
 	return os.join_path(os.temp_dir(), 'vcore_cmd_${name}.vcrc')
 }
 
-// Test ortamı: yalnızca kayıt tamponu; çağıran bölgeyi serbest bırakır.
+// Test environment: the recording buffer only; the caller releases the region.
 fn recorder_env(capacity u32) (&u8, Recorder) {
-	region := memory.reserve(1 << 16) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 16) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 16)
 	rec := Recorder.new(mut a, capacity) or { panic('Recorder.new none') }
 	return region, rec
 }
 
-// Üç geçerli girdili kaydı dosyaya yazar (iki girdi için bayt ofsetleri testlerde kullanılır).
+// Writes a recording with two valid entries to a file (the tests rely on the byte offsets of both).
 fn write_valid_recording(path string) {
 	region, mut rec := recorder_env(4)
 	defer {
@@ -33,7 +33,7 @@ fn patch_byte(path string, off int, v u8) {
 	os.write_file_array(path, data) or { panic(err) }
 }
 
-// Gövde baytını değiştirip checksum'u yeniden mühürler: girdi doğrulamasının ulaşılmasını sağlar.
+// Changes a body byte and re-seals the checksum, so that entry validation is reached.
 fn patch_entry_byte(path string, off int, v u8) {
 	mut data := os.read_bytes(path) or { panic(err) }
 	data[off] = v
@@ -96,36 +96,36 @@ fn test_load_rejects_bad_files() {
 	assert load_fails(temp_record_path('missing_file_does_not_exist'))
 
 	os.write_file(path, '0123456789') or { panic(err) }
-	assert load_fails(path) // 10 bayt: başlık bile sığmıyor
+	assert load_fails(path) // 10 bytes: not even the header fits
 
 	write_valid_recording(path)
-	patch_byte(path, 0, 0) // yanlış magic
+	patch_byte(path, 0, 0) // wrong magic
 	assert load_fails(path)
 
 	write_valid_recording(path)
-	patch_byte(path, 4, 3) // yanlış sürüm
+	patch_byte(path, 4, 3) // wrong version
 	assert load_fails(path)
 
 	write_valid_recording(path)
-	patch_byte(path, 31, 0xFF) // count'un en yüksek baytı: sınır kontrolü taşmadan yakalamalı
+	patch_byte(path, 31, 0xFF) // highest byte of count: must be caught by the bounds check without overflowing
 	assert load_fails(path)
 
 	write_valid_recording(path)
 	data := os.read_bytes(path) or { panic(err) }
-	os.write_file_array(path, data[..data.len - 1]) or { panic(err) } // kesik dosya
+	os.write_file_array(path, data[..data.len - 1]) or { panic(err) } // truncated file
 	assert load_fails(path)
 }
 
-// Entry geçerlilik kontrolleri: hata, bozuk girdinin indeksini adlandırmalı.
+// Entry validity checks: the error must name the index of the corrupt entry.
 fn test_load_rejects_bad_kind_with_index() {
 	path := temp_record_path('bad_kind')
 	defer {
 		os.rm(path) or {}
 	}
 	write_valid_recording(path)
-	patch_entry_byte(path, 48 + 32 + 8, 6) // entry 1, cmd.kind = 6 (geçersiz)
+	patch_entry_byte(path, 48 + 32 + 8, 6) // entry 1, cmd.kind = 6 (invalid)
 	load_recording(path) or {
-		assert err.msg().contains('kayit 1')
+		assert err.msg().contains('record 1')
 		return
 	}
 	assert false
@@ -137,9 +137,9 @@ fn test_load_rejects_bad_source_with_index() {
 		os.rm(path) or {}
 	}
 	write_valid_recording(path)
-	patch_entry_byte(path, 48 + 0 + 9, 3) // entry 0, cmd.source = 3 (geçersiz)
+	patch_entry_byte(path, 48 + 0 + 9, 3) // entry 0, cmd.source = 3 (invalid)
 	load_recording(path) or {
-		assert err.msg().contains('kayit 0')
+		assert err.msg().contains('record 0')
 		return
 	}
 	assert false
@@ -153,7 +153,7 @@ fn test_load_rejects_nonzero_pad_with_index() {
 	write_valid_recording(path)
 	patch_entry_byte(path, 48 + 32 + 14, 1) // entry 1, cmd.pad != 0
 	load_recording(path) or {
-		assert err.msg().contains('kayit 1')
+		assert err.msg().contains('record 1')
 		return
 	}
 	assert false
@@ -186,7 +186,7 @@ fn test_load_rejects_checksum_mismatch() {
 		os.rm(path) or {}
 	}
 	write_valid_recording(path)
-	patch_byte(path, 48 + 5, 0x7F) // gövde baytı değişti, checksum yeniden mühürlenmedi
+	patch_byte(path, 48 + 5, 0x7F) // a body byte changed, checksum not re-sealed
 	load_recording(path) or {
 		assert err.msg().contains('checksum mismatch')
 		return
@@ -194,7 +194,7 @@ fn test_load_rejects_checksum_mismatch() {
 	assert false
 }
 
-// Script komutları kayda girer (spec §9); yükleyici onları kabul eder.
+// Script commands enter the record (spec §9); the loader accepts them.
 fn test_load_accepts_script_source() {
 	region, mut rec := recorder_env(4)
 	defer {
@@ -227,7 +227,7 @@ fn test_load_rejects_non_monotonic_ticks_with_index() {
 	}
 	rec.save(path, 100, 5) or { panic(err) }
 	load_recording(path) or {
-		assert err.msg().contains('kayit 1')
+		assert err.msg().contains('record 1')
 		return
 	}
 	assert false
@@ -248,7 +248,7 @@ fn test_load_rejects_end_tick_before_last_entry() {
 	assert load_fails(path)
 }
 
-// Sürüm 2: dünya görüntüsü ve başlangıç tick'i dosyadan aynen geri okunur.
+// Version 2: the world snapshot and start tick are read back from the file unchanged.
 fn test_save_load_v2_keeps_snapshot_and_start_tick() {
 	region, mut rec := recorder_env(4)
 	defer {
@@ -269,7 +269,7 @@ fn test_save_load_v2_keeps_snapshot_and_start_tick() {
 	assert got.entries.len == 1 && got.entries[0].tick == 8
 }
 
-// Sürüm 1 dosyası (başlıkta 1, gövde yalnız girdiler) hâlâ okunur: boş dünya, tick 0.
+// A version 1 file (header 1, body inputs only) is still read: empty world, tick 0.
 fn test_load_version1_file_has_empty_start() {
 	path := temp_record_path('v1_file')
 	defer {
@@ -295,7 +295,7 @@ fn test_load_version1_file_has_empty_start() {
 	assert got.entries.len == 1 && got.entries[0].tick == 3
 }
 
-// Sürüm 2'de girdi, başlangıç tick'inden önce olamaz.
+// In version 2 an input cannot come before the start tick.
 fn test_load_rejects_entry_before_start_tick() {
 	region, mut rec := recorder_env(4)
 	defer {
@@ -309,13 +309,13 @@ fn test_load_rejects_entry_before_start_tick() {
 	}
 	rec.save(path, 100, 20) or { panic(err) }
 	load_recording(path) or {
-		assert err.msg().contains('kayit 0')
+		assert err.msg().contains('record 0')
 		return
 	}
 	assert false
 }
 
-// clone (5) geçerli bir komut türüdür; kayıtta entity şablon olarak kalır.
+// clone (5) is a valid command type; in the record the entity stays as the template.
 fn test_load_accepts_clone_kind() {
 	path := temp_record_path('clone_kind')
 	defer {

@@ -4,7 +4,7 @@ import memory
 import math
 
 fn new_store(cap u32) ComponentStore {
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	return ComponentStore.new(mut a, [FieldType.f32_, .f32_, .entity], cap) or { panic('new none') }
 }
@@ -36,7 +36,7 @@ fn test_swap_and_pop_keeps_data() {
 	assert !s.remove(1)
 }
 
-// Son satiri silmek swap gerektirmez; diger satirlar ve sparse kayitlari bozulmamali.
+// Removing the last row does not require a swap; other rows and their sparse entries must not be corrupted.
 fn test_remove_last_row() {
 	mut s := new_store(16)
 	for i in [u32(1), 2, 3] {
@@ -51,7 +51,7 @@ fn test_remove_last_row() {
 	assert s.len() == 0 && !s.has(2)
 }
 
-// Swap tum kolonlari tasimali: entity (8 B) kolonu da kopyalanmali.
+// A swap must move all columns: the entity (8 B) column must be copied too.
 fn test_swap_moves_all_columns() {
 	mut s := new_store(16)
 	r1 := s.insert(10)?
@@ -63,7 +63,7 @@ fn test_swap_moves_all_columns() {
 	assert s.get_raw(0, 2) == u64(0xBBBB)
 }
 
-// set_raw yalnizca alanin size baytini yazar; komsu satir ve alanlar etkilenmez.
+// set_raw writes only the size bytes of the field; neighbouring rows and fields are not affected.
 fn test_set_raw_writes_only_field_size() {
 	mut s := new_store(16)
 	r0 := s.insert(0)?
@@ -84,11 +84,11 @@ fn test_queries() {
 	assert !s.remove(7)
 }
 
-// Sınır dışı kolon adresi nil döner; tasmış bir indeks bellek okumaz.
+// An out-of-range column address returns nil; an overflowed index reads no memory.
 fn test_column_f32_out_of_range_is_nil() {
 	s := new_store(16)
 	assert isnil(s.column_f32(s.field_count()))
-	// max_fields dizinin dışı: guard olmadan dizi sınırı paniği olurdu.
+	// max_fields is past the array: without a guard it would be an array bounds panic.
 	assert isnil(s.column_f32(max_fields))
 	assert !isnil(s.column_f32(0))
 }
@@ -100,7 +100,7 @@ fn test_columns_64_aligned() {
 }
 
 fn test_new_rejects_too_many_fields() {
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	used := a.used()
@@ -109,9 +109,9 @@ fn test_new_rejects_too_many_fields() {
 	assert a.used() == used
 }
 
-// Arena yetersizse none doner ve parent eski imlecine geri sarilir.
+// If the arena is insufficient it returns none and the parent is rolled back to its old cursor.
 fn test_new_rolls_back_on_small_arena() {
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, 256)
 	used := a.used()
@@ -119,7 +119,7 @@ fn test_new_rolls_back_on_small_arena() {
 	assert a.used() == used
 }
 
-// Silinmis satirin kirli degerleri yeniden kullanilan satirda kalmamali; insert tum alanlari 0'lar.
+// The dirty values of a deleted row must not stay in the reused row; insert zeroes all fields.
 fn test_insert_zeroes_reused_row() {
 	mut s := new_store(4)
 	r0 := s.insert(0)?
@@ -128,17 +128,17 @@ fn test_insert_zeroes_reused_row() {
 		s.set_raw(r0, f, u64(0xDEAD_BEEF_FFFF_FFFF))
 		s.set_raw(r1, f, u64(0xDEAD_BEEF_FFFF_FFFF))
 	}
-	// Swap-and-pop: 1 satiri 0'in satirina tasinir, eski satir 1 (kirli) bosalir.
+	// Swap-and-pop: row 1 moves to the row of 0, the old row 1 (dirty) is freed.
 	assert s.remove(0)
 	assert s.row_of(1)? == 0
-	// Bosalan satir 1 yeniden kullanilir; kirli degerler sifirlanmali.
+	// The freed row 1 is reused; the dirty values must be zeroed.
 	r2 := s.insert(2)?
 	assert r2 == 1
 	for f in 0 .. s.field_count() {
 		want := if s.field_size(f) == 8 { u64(null_entity) } else { u64(0) }
 		assert s.get_raw(r2, f) == want
 	}
-	// Son satirdan bosalan dogrudan yeniden kullanim: 2'yi sil, 3'u ayni satira al.
+	// Direct reuse of the freed last row: delete 2, put 3 in the same row.
 	s.set_raw(r2, 0, u64(0xFFFF_FFFF))
 	assert s.remove(2)
 	r3 := s.insert(3)?
@@ -149,9 +149,9 @@ fn test_insert_zeroes_reused_row() {
 	}
 }
 
-// Entity kolonu null_entity ile başlar; sayısal kolonlar 0 kalır.
+// The entity column starts with null_entity; numeric columns stay 0.
 fn test_insert_nulls_entity_columns() {
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	mut s := ComponentStore.new(mut a, [FieldType.f32_, .i32_, .bool_, .entity], 4) or { panic('new none') }
 	r := s.insert(0)?

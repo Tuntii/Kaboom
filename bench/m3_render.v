@@ -11,20 +11,20 @@ import platform
 import render
 import bench.benchkit
 
-// M3 render benchmark: 100k quad, gizli 1280x720 pencerede. Olcum: yalnizca prepare, draw + glFinish, prepare + draw + glFinish.
-// Veri splitmix64 ile tohumdan uretilir; render simulasyondan ayri raporlanir (spec §7.14).
+// M3 render benchmark: 100k quads in a hidden 1280x720 window. Measured: prepare only; draw + glFinish; prepare + draw + glFinish.
+// Data is generated from a seed with splitmix64; render is reported separately from the simulation (spec §7.14).
 const suite_name = 'm3_render'
 const seed = u64(0x5EED)
 const entity_count = u32(100_000)
 const queue_capacity = u32(131_072)
-// Kurulumda bir partide kac varlik: 10 komut/varlik * 10k = 100k, kuyruk kapasitesinin altinda kalir.
+// Entities per batch during setup: 10 commands/entity * 10k = 100k, which stays below the queue capacity.
 const setup_chunk = 10_000
 const warmup = 10
 const iterations = 200
 const view_h = f32(220)
 const alpha = f32(0.5)
 
-// Splitmix64 durumu. Ayni tohum ayni diziyi uretir.
+// splitmix64 state. The same seed produces the same sequence.
 struct Rng {
 mut:
 	state u64
@@ -38,13 +38,13 @@ fn (mut r Rng) next() u64 {
 	return z ^ (z >> 31)
 }
 
-// [lo, hi) araliginda f32. Ust 24 bit kullanilir; bolen 2^24 oldugu icin kesin.
+// f32 in [lo, hi). Uses the top 24 bits; exact because the divisor is 2^24.
 fn (mut r Rng) f32_in(lo f32, hi f32) f32 {
 	x := r.next()
 	return lo + (hi - lo) * f32(u32(x >> 40)) / f32(1 << 24)
 }
 
-// Olcum icin tum durum tek heap nesnesinde; closure'lar pointer tasir (M2 ile ayni desen).
+// All measurement state is in one heap object; closures carry pointers (same pattern as M2).
 struct Bench {
 mut:
 	world &ecs.World
@@ -83,23 +83,23 @@ fn add_cmd(comp u16, e ecs.EntityID) cmd.Command {
 	}
 }
 
-// Komutlari kuyruk kapasitesi kadar parcalar halinde iter: push, flush. Her batch tamamen ok olmali.
+// Pushes the commands in chunks of the queue capacity, flushing after each chunk. Each batch must be fully accepted.
 fn push_batched(mut s sim.Sim, cmds []cmd.Command) {
 	for start := 0; start < cmds.len; start += int(queue_capacity) {
 		end := if start + int(queue_capacity) < cmds.len { start + int(queue_capacity) } else { cmds.len }
 		for i in start .. end {
 			if s.push(cmds[i]) != .ok {
-				panic('komut kuyruga sigmadi')
+				panic('command did not fit in the queue')
 			}
 		}
 		if s.flush() != u32(end - start) {
-			panic('komut batch: beklenenden az ok')
+			panic('command batch: fewer accepted than expected')
 		}
 	}
 }
 
-// Kurulum: varlik ac (spawn sonuclarindan id oku), sonra Transform + Sprite ve alanlari parti parti yaz.
-// Konum [-100, 100), boyut [0.2, 1.0), renk [0, 1). prev_* konuma esitlenir: ilk karede ziplama olmaz.
+// Setup: spawn entities (read the ids from the spawn results), then write Transform + Sprite fields in batches.
+// Position in [-100, 100), size [0.2, 1.0), color [0, 1). prev_* is set equal to the position so the first frame does not jump.
 fn setup(mut s sim.Sim, mut rng Rng, f render.QuadFields) []ecs.EntityID {
 	mut ids := []ecs.EntityID{len: int(entity_count)}
 	for base := 0; base < int(entity_count); base += int(queue_capacity) {
@@ -110,16 +110,16 @@ fn setup(mut s sim.Sim, mut rng Rng, f render.QuadFields) []ecs.EntityID {
 		}
 		for _ in base .. end {
 			if s.push(cmd.Command{ kind: .spawn, source: .editor }) != .ok {
-				panic('spawn kuyruga sigmadi')
+				panic('spawn did not fit in the queue')
 			}
 		}
 		if s.flush() != u32(end - base) {
-			panic('spawn: beklenenden az ok')
+			panic('spawn: fewer accepted than expected')
 		}
 		for i in base .. end {
 			r := s.queue.result(u32(i - base))
 			if r.status != .ok {
-				panic('spawn basarisiz')
+				panic('spawn failed')
 			}
 			ids[i] = r.entity
 		}
@@ -147,13 +147,13 @@ fn setup(mut s sim.Sim, mut rng Rng, f render.QuadFields) []ecs.EntityID {
 	return ids
 }
 
-// Olcumu calistirir. Her f cagrisi (warmup + iterations) kez koşar; draw_calls artisi beklenenle esit olmali.
+// Runs the measurement. f is called (warmup + iterations) times; draw_calls must grow by exactly expected_draws.
 fn measure_checked(b &Bench, name string, expected_draws u64, f fn ()) benchkit.Stats {
 	before := b.r.draw_calls()
 	st := benchkit.measure(warmup, iterations, f)
 	grown := b.r.draw_calls() - before
 	if grown != expected_draws {
-		panic('${name}: draw_calls ${grown} artti, beklenen ${expected_draws}')
+		panic('${name}: draw_calls grew by ${grown}, expected ${expected_draws}')
 	}
 	return st
 }
@@ -161,35 +161,35 @@ fn measure_checked(b &Bench, name string, expected_draws u64, f fn ()) benchkit.
 @[console]
 fn main() {
 	label := if os.args.len > 1 { os.args[1] } else { 'local' }
-	reg := ecs.core_registry() or { panic('registry kurulamadi') }
-	f := render.resolve_quad_fields(&reg) or { panic('alan indisleri cozulemedi: ${err}') }
+	reg := ecs.core_registry() or { panic('could not build registry') }
+	f := render.resolve_quad_fields(&reg) or { panic('could not resolve field indices: ${err}') }
 
-	// Pencere ve GL once kurulur; basarisizlikta acik mesajla cikilir.
+	// The window and GL are set up first; on failure the program exits with a clear message.
 	mut w := platform.Window.new(platform.WindowConfig{ visible: false, width: 1280, height: 720 }) or {
-		eprintln('m3_render: pencere acilamadi (GL yok olabilir): ${err}')
+		eprintln('m3_render: could not open window (GL may be unavailable): ${err}')
 		exit(3)
 	}
 	render.load_gl() or {
-		eprintln('m3_render: GL fonksiyonlari yuklenemedi: ${err}')
+		eprintln('m3_render: could not load GL functions: ${err}')
 		w.close()
 		exit(3)
 	}
 	r := render.Renderer.new(entity_count) or {
-		eprintln('m3_render: Renderer kurulamadi: ${err}')
+		eprintln('m3_render: could not build Renderer: ${err}')
 		w.close()
 		exit(3)
 	}
 	cw, ch := w.size()
 
 	region_size := config().bytes_needed(&reg)
-	region := memory.reserve(region_size) or { panic('bolge ayrilamadi') }
+	region := memory.reserve(region_size) or { panic('could not reserve region') }
 	mut arena := memory.LinearArena.new(region, region_size)
-	mut s := sim.Sim.new(mut arena, &reg, config()) or { panic('sim kurulamadi') }
+	mut s := sim.Sim.new(mut arena, &reg, config()) or { panic('could not build sim') }
 	mut rng := Rng{
 		state: seed
 	}
 	setup(mut s, mut rng, f)
-	// Kurulum sonrası dünya özeti (m2 ile aynı 0x%016x biçimi); ölçümler dünyayı değiştirmez.
+	// World summary after setup (same 0x%016x format as m2); the measurements do not change the world.
 	scene_hash := '0x${s.state_hash():016x}'
 	mem := arena.used()
 
@@ -200,14 +200,14 @@ fn main() {
 		ch:    ch
 		r:     r
 	}
-	// Renderer'in kendi tamponu: draw yalnizca bunu yukler. Ayri bir dizi kullanilirsa cizim sifir ornekle yapilir.
+	// The renderer's own buffer: draw only uploads this. With a separate array, zeroed instances would be drawn.
 	mut out := b.r.payload()
 	n0, skipped0 := render.prepare(b.world, b.f, alpha, mut out)
 	if skipped0 != 0 || n0 != entity_count {
-		panic('kurulum: ${n0} yazildi, ${skipped0} atlandi, beklenen ${entity_count}')
+		panic('setup: ${n0} written, ${skipped0} skipped, expected ${entity_count}')
 	}
 	if out[0].w <= 0 {
-		panic('kurulum: payload[0].size ${out[0].w} (sifir ornek)')
+		panic('setup: payload[0].size ${out[0].w} (zeroed instance)')
 	}
 	b.n = n0
 
@@ -217,7 +217,7 @@ fn main() {
 		mut o := m.r.payload()
 		_, skipped := render.prepare(m.world, m.f, alpha, mut o)
 		if skipped != 0 {
-			panic('prepare: kapasite asildi')
+			panic('prepare: capacity exceeded')
 		}
 	}
 	f_draw := fn [bp] () {
@@ -230,15 +230,15 @@ fn main() {
 		mut o := m.r.payload()
 		n, skipped := render.prepare(m.world, m.f, alpha, mut o)
 		if skipped != 0 {
-			panic('frame: kapasite asildi')
+			panic('frame: capacity exceeded')
 		}
 		m.r.draw(render.Camera{ view_h: view_h }, m.cw, m.ch, n)
 		render.finish()
 	}
 
-	// Yalnizca prepare: cizim cagrisi olmamali.
+	// prepare only: there must be no draw call.
 	prepare_stats := measure_checked(bp, 'render_prepare_100k', 0, f_prepare)
-	// draw ve frame: her olcum (warmup + iterations) kare, her kare tam bir cizim cagrisi.
+	// draw and frame: each measurement is (warmup + iterations) frames, and each frame is exactly one draw call.
 	frames := u64(warmup + iterations)
 	draw_stats := measure_checked(bp, 'render_draw_100k', frames, f_draw)
 	frame_stats := measure_checked(bp, 'render_frame_100k', frames, f_frame)
@@ -281,13 +281,13 @@ fn main() {
 		results:   results
 	}
 	dir := benchkit.results_dir()
-	path := benchkit.write_report(report, dir) or { panic('rapor yazilamadi: ${err}') }
+	path := benchkit.write_report(report, dir) or { panic('could not write report: ${err}') }
 
 	print_table(report)
-	println('rapor: ${path}')
+	println('report: ${path}')
 	if prev := benchkit.latest_report(dir, suite_name, path) {
 		println('')
-		println('onceki rapora gore (${prev.date}):')
+		println('compared to previous report (${prev.date}):')
 		print(benchkit.compare(prev, report))
 	}
 
@@ -297,7 +297,7 @@ fn main() {
 }
 
 fn print_table(r benchkit.Report) {
-	println('ad                       varlik   ops/ornek  medyan(ns/ornek)  p99(ns/ornek)   bellek(B)')
+	println('name                   entities ops/sample median(ns/sample)  p99(ns/sample)   memory(B)')
 	for res in r.results {
 		println('${res.name:-24} ${res.entities:6}   ${res.ops_per_sample:8}  ${res.stats.median_ns:16}  ${res.stats.p99_ns:14}   ${res.mem_bytes:9}')
 	}

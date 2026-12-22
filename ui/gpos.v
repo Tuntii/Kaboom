@@ -1,19 +1,19 @@
 module ui
 
-// GPOS PairPos (tip 2, tip 9 üzerinden) çifti kerning'i: saf bayt okuyucu.
-// Her okuma sınır kontrollüdür; geçersiz ofset -1 ya da 0 döner, panik yoktur.
+// GPOS PairPos (type 2, reached through type 9) pair kerning: a pure byte reader.
+// Every read is bounds-checked; an invalid offset returns -1 or 0, there is no panic.
 
 const gpos_pair_pos = 2
 const gpos_extension = 9
 
-// KernPair: sol<<16|sağ charset indeksleri ve font birimi XAdvance.
+// KernPair: left<<16|right charset indices and the font-unit XAdvance.
 pub struct KernPair {
 pub:
 	key u32
 	val i16
 }
 
-// Bir PairPos alt tablosu: lookup sırası ve (tip 9 çözülmüş) alt tablo ofseti.
+// A PairPos subtable: lookup order and the subtable offset (type 9 resolved).
 struct PairSub {
 	lk int
 	st int
@@ -51,7 +51,7 @@ fn max_zero(v int) int {
 	return v
 }
 
-// Sfnt tablo dizininde etiketi arar; bulunamazsa -1.
+// Searches the sfnt table directory for the tag; -1 if not found.
 fn sfnt_table(d []u8, tag string) int {
 	n := be_u16(d, 4)
 	for i in 0 .. n {
@@ -66,7 +66,7 @@ fn sfnt_table(d []u8, tag string) int {
 	return -1
 }
 
-// GPOS'taki LookupList'in mutlak ofseti; yoksa -1.
+// Absolute offset of the LookupList in GPOS; -1 if absent.
 fn gpos_lookup_list(d []u8) int {
 	gpos := sfnt_table(d, 'GPOS')
 	if gpos < 0 {
@@ -79,7 +79,7 @@ fn gpos_lookup_list(d []u8) int {
 	return gpos + off
 }
 
-// Değer kaydındaki alanların toplam bayt boyu (bayrak başına 2 bayt).
+// Total byte size of the fields in a value record (2 bytes per flag).
 fn value_size(vf int) int {
 	mut n := 0
 	mut v := vf
@@ -90,7 +90,7 @@ fn value_size(vf int) int {
 	return n * 2
 }
 
-// (başlangıç, bitiş, değer) kayıtlarında g'yi içeren kaydın mutlak ofseti; yoksa -1.
+// Absolute offset of the record containing g in the (start, end, value) records; -1 if absent.
 fn range_rec(d []u8, base int, cnt int, g int) int {
 	mut lo := 0
 	mut hi := cnt
@@ -113,7 +113,7 @@ fn range_rec(d []u8, base int, cnt int, g int) int {
 	return -1
 }
 
-// Kapsama tablosunda g'nin indeksi; kapsamda değilse -1. Format 1 ikili arama, format 2 aralık.
+// Index of g in the coverage table; -1 if not covered. Format 1 uses binary search, format 2 uses ranges.
 fn coverage_index(d []u8, cov int, g int) int {
 	fmt := be_u16(d, cov)
 	if fmt == 1 {
@@ -145,7 +145,7 @@ fn coverage_index(d []u8, cov int, g int) int {
 	return -1
 }
 
-// Sınıf tanımı; kapsam dışı glif sınıf 0.
+// Class definition; a glyph outside the coverage is class 0.
 fn class_of(d []u8, cd int, g int) int {
 	fmt := be_u16(d, cd)
 	if fmt == 1 {
@@ -166,7 +166,7 @@ fn class_of(d []u8, cd int, g int) int {
 	return 0
 }
 
-// Tüm PairPos alt tabloları (tip 9 çözülmüş), lookup sırasıyla; kapsama gliflere göre sonra bakılır.
+// All PairPos subtables (type 9 resolved), in lookup order; coverage is checked per glyph later.
 fn pair_subtables(d []u8, ll int) []PairSub {
 	mut out := []PairSub{}
 	cnt := be_u16(d, ll)
@@ -207,12 +207,11 @@ fn pair_subtables(d []u8, ll int) []PairSub {
 	return out
 }
 
-// Charset glif kimlikleri (gids, indeks = charset indeksi; 0 eksik glif) arasında sıfır olmayan tüm sıralı
-// çiftler; sol<<16|sağ anahtarlı. Her alt tablo için kapsama bir kez hesaplanır, çiftler numaralandırılır.
-// Kural: lookup içinde ilk eşleşen alt tablo kazanır; lookup'ların değerleri toplanır.
-// shortcut: PairSet'ler sıralı ve tekil varsayılır (OpenType zorunluluğu); bozuk veride doğrusal tarama ikili
-// aramadan farklı kayıt seçebilir. Yükseltme: bozuk font verisi gerçekçi hale gelirse PairSet sıralılığı doğrulanmalı
-// ya da ikili arama yolu geri getirilmeli; bit-eşitlik şimdilik yalnızca geçerli fontlarda garanti.
+// All non-zero ordered pairs among charset glyph ids (gids; index = charset index; 0 = missing glyph), keyed as left<<16|right.
+// Coverage is computed once per subtable, then the pairs are enumerated.
+// Rule: the first matching subtable in a lookup wins; the values from the lookups are summed.
+// shortcut: PairSets are assumed sorted and unique (an OpenType requirement); on corrupt data a linear scan may pick a different record than binary search.
+// Upgrade when corrupt font data becomes realistic: verify PairSet ordering, or bring back the binary search path; bit-equality is only guaranteed for valid fonts for now.
 fn gpos_kern_table(d []u8, gids []int) []KernPair {
 	mut out := []KernPair{}
 	ll := gpos_lookup_list(d)
@@ -226,7 +225,7 @@ fn gpos_kern_table(d []u8, gids []int) []KernPair {
 			maxg = g
 		}
 	}
-	// Glif kimliğinden charset indekslerine bağlı liste: head[g] ilk indeks, nxt[i] aynı glifin sonrakisi.
+	// Linked list from glyph id to charset indices: head[g] is the first index, nxt[i] is the next one for the same glyph.
 	mut head := []int{len: maxg + 1, init: -1}
 	mut nxt := []int{len: n, init: -1}
 	for i := n - 1; i >= 0; i-- {
@@ -259,7 +258,7 @@ fn gpos_kern_table(d []u8, gids []int) []KernPair {
 		for i in 0 .. n {
 			cov[i] = if gids[i] > 0 { coverage_index(d, st + cov_off, gids[i]) } else { -1 }
 		}
-		// XAdvance yalnızca 0x0004 bayrağıyla; ondan önceki bayraklı alanların boyu kadar ileride.
+		// XAdvance is present only with flag 0x0004; it sits after the flagged fields that precede it.
 		has_xadv := vf1 & 0x0004 != 0
 		xoff := value_size(vf1 & 0x0003)
 		rec_vals := value_size(vf1) + value_size(vf2)
@@ -338,7 +337,7 @@ fn gpos_kern_table(d []u8, gids []int) []KernPair {
 			}
 		}
 	}
-	// Geçici tablolar -gc none altında toplanmaz; bu çağrı bitince elle serbest bırakılır.
+	// Temporary tables are not collected under -gc none; they are freed manually when this call ends.
 	unsafe {
 		vals.free()
 		done.free()

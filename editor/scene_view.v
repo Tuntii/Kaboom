@@ -5,22 +5,22 @@ import math
 import protocol
 import ui
 
-// Sahne görünümü (M4c Görev 6): tıklama ile seçim, taşıma gizmosu, Boşluk/orta tuş pan'i, tekerlek yakınlaştırma.
-// Dünyaya yazım yalnız component.set istekleriyle (handle_from, .editor) olur; gizmo sürüklemesi tek geri alma grubudur.
+// Scene view (M4c Task 6): click to select, move gizmo, Space/middle-button pan, wheel zoom.
+// Writes to the world happen only through component.set requests (handle_from, .editor); a gizmo drag is a single undo group.
 
-// Gizmo ve seçim ölçüleri (mantıksal px): kol uzunluğu, görünen kalınlık, tutma bandı, orta kare, çerçeve.
+// Gizmo and selection measures (logical px): arm length, visible thickness, hit band, center square, frame.
 const gizmo_len = f32(64)
 const gizmo_thick = f32(2)
 const gizmo_band = f32(10)
 const gizmo_center = f32(10)
-const gizmo_tip = f32(8) // eksen ucundaki dolu kare
+const gizmo_tip = f32(8) // filled square at the axis tip
 const outline_w = f32(1)
 
 enum SceneMode {
 	idle
 	pan
-	pending // tutamaç basıldı, sürükleme eşiği henüz aşılmadı
-	move // gizmo sürüklemesi: geri alma grubu açık
+	pending // handle pressed, drag threshold not yet crossed
+	move // gizmo drag: undo group open
 }
 
 enum Handle {
@@ -29,7 +29,7 @@ enum Handle {
 	arm_y
 }
 
-// Transform x/y ve Sprite size alanlarının indisleri; kayıttan bir kez çözülür (render ile aynı alanlar).
+// Indices of the Transform x/y and Sprite size fields, resolved from the registry at init (same fields as render).
 struct SceneFields {
 	tx u16
 	ty u16
@@ -37,7 +37,7 @@ struct SceneFields {
 	sh u16
 }
 
-// Sahne görünümünün durumu: seçim ve sürükleme (basış konumu, başlangıç değeri, pan başlangıç kamerası).
+// Scene view state: selection and drag (press position, start value, pan start camera).
 struct SceneState {
 mut:
 	fields    SceneFields
@@ -45,7 +45,7 @@ mut:
 	sel       ?ecs.EntityID
 	mode    SceneMode
 	grab    Handle
-	btn     int // pan düğmesi: 2 orta, 0 Boşluk + sol
+	btn     int // pan button: 2 middle, 0 Space + left
 	press_x f32
 	press_y f32
 	start_x f32
@@ -60,13 +60,13 @@ fn (s &SceneState) selected() (bool, ecs.EntityID) {
 }
 
 fn resolve_scene_fields(reg &ecs.Registry) !SceneFields {
-	t := reg.component(ecs.transform_id) or { return error('Transform bileseni kayitli degil') }
-	s := reg.component(ecs.sprite_id) or { return error('Sprite bileseni kayitli degil') }
+	t := reg.component(ecs.transform_id) or { return error('Transform component is not registered') }
+	s := reg.component(ecs.sprite_id) or { return error('Sprite component is not registered') }
 	return SceneFields{
-		tx: t.field_index('x') or { return error('Transform.x yok') }
-		ty: t.field_index('y') or { return error('Transform.y yok') }
-		sz: s.field_index('size') or { return error('Sprite.size yok') }
-		sh: s.field_index('h') or { return error('Sprite.h yok') }
+		tx: t.field_index('x') or { return error('Transform.x is missing') }
+		ty: t.field_index('y') or { return error('Transform.y is missing') }
+		sz: s.field_index('size') or { return error('Sprite.size is missing') }
+		sh: s.field_index('h') or { return error('Sprite.h is missing') }
 	}
 }
 
@@ -74,7 +74,7 @@ fn in_rect(r ui.Rect, x f32, y f32) bool {
 	return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
-// Dikdörtgeni kırpma alanına sığdırır; kesişim boşsa sıfır dikdörtgen.
+// Fits the rectangle into the clip area; a zero rectangle if the intersection is empty.
 fn clip_rect(r ui.Rect, clip ui.Rect) ui.Rect {
 	x0 := if r.x > clip.x { r.x } else { clip.x }
 	y0 := if r.y > clip.y { r.y } else { clip.y }
@@ -91,7 +91,7 @@ fn clip_rect(r ui.Rect, clip ui.Rect) ui.Rect {
 	}
 }
 
-// Sahne alanına kırpılmış overlay; görünen kısmı yoksa hiçbir şey çizilmez. bg 0 ise yalnız tutma alanı.
+// Overlay clipped to the scene area; nothing is drawn if no part of it is visible. If bg is 0, only the hit area.
 fn rect_overlay(mut c ui.Context, label string, r ui.Rect, clip ui.Rect, bg ui.Color) {
 	vis := clip_rect(r, clip)
 	if vis.w <= 0 || vis.h <= 0 {
@@ -105,7 +105,7 @@ fn rect_overlay(mut c ui.Context, label string, r ui.Rect, clip ui.Rect, bg ui.C
 	c.close()
 }
 
-// Varlığın alanı (canlıysa ve bileşeni varsa).
+// Field of an entity (if it is alive and has the component).
 fn read_f32(w &ecs.World, e ecs.EntityID, comp u16, field u16) ?f32 {
 	if !w.is_alive(e) {
 		return none
@@ -121,9 +121,9 @@ fn read_pos(w &ecs.World, e ecs.EntityID, f SceneFields) (bool, f32, f32) {
 	return true, x, y
 }
 
-// Sprite'lı varlıklardan dünya noktasını içereni; sprite satır sırasında en sonuncusu (en üstte çizilen).
-// Kapsam render'daki quad ile aynıdır: merkez ± boyut/2 (Transform x/y, interpolasyonsuz).
-// Sprite yüksekliği: h 0 ise kare (size).
+// The entity with a Sprite that contains the world point: the last sprite in row order (drawn on top).
+// The extent matches the quad in render: center ± size/2 (Transform x/y, no interpolation).
+// Sprite height: if h is 0, a square (size).
 fn sprite_h(size f32, h f32) f32 {
 	return if h > 0 { h } else { size }
 }
@@ -152,21 +152,21 @@ fn pick_sprite(w &ecs.World, f SceneFields, wx f32, wy f32) ?ecs.EntityID {
 	return hit
 }
 
-// Sahne görünümünün bir karesi. r: sahne dikdörtgeni (önceki kare); ilk karede sıfırdır ve iş yapılmaz.
+// One frame of the scene view. r: the scene rectangle (previous frame); it is zero on the first frame and no work is done.
 pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui.Rect) {
 	w := srv.world()
-	// Seçili varlık öldüyse (ör. yükleme) seçim düşer; sürükleniyorsa grup kapanır.
+	// If the selected entity died (e.g. on load), the selection is dropped; if it is being dragged, the group closes.
 	alive_sel, dead_check := e.sv.selected()
 	if alive_sel && !w.is_alive(dead_check) {
 		e.sv.sel = none
 		e.leave_drag(mut srv)
 	}
-	// Sahne daraldıysa (ya da alan çözülemediyse) sürükleme kapanır: açık grup kalmaz.
+	// If the scene shrank (or the fields could not be resolved), the drag closes: no open group is left behind.
 	if r.w <= 0 || r.h <= 0 || !e.sv.fields_ok {
 		e.leave_drag(mut srv)
 		return
 	}
-	// Yükleme sonrası kadraj: sahne dikdörtgeni bilindiği ilk karede bir kez.
+	// Framing after load: once, in the first frame where the scene rectangle is known.
 	if e.fit_pending {
 		e.fit_pending = false
 		e.frame_all(w, r)
@@ -180,7 +180,7 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 	}
 	ox, oy := e.cam.world_to_screen(r, tx, ty)
 
-	// Tutamaçlar: etkileşim durumu bu karede okunur; konum önceki karenin isabet kutularından gelir.
+	// Handles: the interaction state is read in this frame; the position comes from the previous frame's hit boxes.
 	it_c := if has_tf { c.interact(c.id('gz_c'), false) } else { ui.Interaction{} }
 	it_x := if has_tf { c.interact(c.id('gz_x'), false) } else { ui.Interaction{} }
 	it_y := if has_tf { c.interact(c.id('gz_y'), false) } else { ui.Interaction{} }
@@ -188,7 +188,7 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 	inp := c.input()
 	mx := inp.mouse_x
 	my := inp.mouse_y
-	// Açık başvuru kaplaması ya da açılır menü sahne girdisini yutar (tıklama, tekerlek, sürükleme).
+	// An open reference overlay or dropdown menu consumes scene input (click, wheel, drag).
 	blocked := e.pm.ref_open || c.menu_open()
 	in_scene := in_rect(r, mx, my) && !blocked
 	mut grab := Handle.center
@@ -206,9 +206,10 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 		}
 	}
 
-	// Esc: sürüklemeyi iptal eder. Grup geri alınır (yığınlara girmez); değer başlangıca döner.
-	// Taşma: iptal grubu geri alamaz; grup hâlâ açıkken değer başlangıca yazılır ve grup normal kapanır
-	// (taşan grup yığına girmez). Bildirim durum çubuğunda gösterilir: sessiz kayıp olmaz.
+	// Esc: cancels the drag. The group is undone (not pushed onto the stacks); the value returns to the start.
+	// Overflow: cancel cannot undo the group; the start value is written back while the group is still open, then the
+	// group closes normally
+	// (the overflowing group does not enter the stack). The notice is shown in the status bar: no silent loss.
 	mut cancelled := false
 	if e.sv.mode == .move && c.shortcut(.escape) {
 		e.sv.mode = .idle
@@ -216,7 +217,7 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 		srv.history_cancel_group() or {
 			e.restore_start(mut srv)
 			srv.history_end_group()
-			e.set_note('geri alma geçmişi doldu; değer geri yüklendi')
+			e.set_note('undo history is full; value restored')
 		}
 	}
 
@@ -235,7 +236,7 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 			if !inp.down[0] {
 				e.sv.mode = .idle
 			} else if math.abs(mx - e.sv.press_x) >= ui.drag_threshold || math.abs(my - e.sv.press_y) >= ui.drag_threshold {
-				// Eşik aşıldı: tek geri alma grubu başlar; bu karenin taşıması da gruba girer.
+				// Threshold crossed: a single undo group starts; this frame's move also joins the group.
 				srv.history_begin_group()
 				e.sv.mode = .move
 				e.move_to(mut srv, r, mx, my)
@@ -278,7 +279,7 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 		c.set_cursor_hint(.hand)
 	}
 
-	// Çizim: seçim çerçevesi, sonra gizmo (üstte). Her kenar sahne dikdörtgenine kırpılır.
+	// Drawing: the selection frame, then the gizmo (on top). Each edge is clipped to the scene rectangle.
 	if has_tf {
 		if sz := read_f32(w, sel_id, ecs.sprite_id, e.sv.fields.sz) {
 			h := read_f32(w, sel_id, ecs.sprite_id, e.sv.fields.sh) or { f32(0) }
@@ -288,7 +289,7 @@ pub fn (mut e Editor) scene_view(mut c ui.Context, mut srv protocol.Server, r ui
 	}
 }
 
-// Tüm sprite'ların dünya kutusu (merkez ± boyut/2); sprite yoksa ok false. Yalnız okuma.
+// World box of all sprites (center ± size/2); ok is false if there are no sprites. Read-only.
 fn sprite_box(w &ecs.World, f SceneFields) (bool, f32, f32, f32, f32) {
 	sp := w.store(ecs.sprite_id)
 	tf := w.store(ecs.transform_id)
@@ -324,7 +325,7 @@ fn sprite_box(w &ecs.World, f SceneFields) (bool, f32, f32, f32, f32) {
 	return ok, x0, y0, x1, y1
 }
 
-// Kadraj (F tuşu ve yükleme): tüm sprite'lar. Sprite yoksa kamera değişmez.
+// Framing (F key and load): all sprites. If there are no sprites, the camera does not change.
 fn (mut e Editor) frame_all(w &ecs.World, r ui.Rect) {
 	if !e.sv.fields_ok {
 		return
@@ -335,7 +336,7 @@ fn (mut e Editor) frame_all(w &ecs.World, r ui.Rect) {
 	}
 }
 
-// Kadraj (F tuşu): seçili varlığın sprite kutusu (sprite yoksa konumu). Seçim yoksa false: çağıran tümünü kadrajlar.
+// Framing (F key): the sprite box of the selected entity (its position if it has no sprite). If there is no selection, false: the caller frames all.
 fn (mut e Editor) frame_selected(w &ecs.World, r ui.Rect) bool {
 	if !e.sv.fields_ok {
 		return false
@@ -356,7 +357,7 @@ fn (mut e Editor) frame_selected(w &ecs.World, r ui.Rect) bool {
 	return true
 }
 
-// Taşıma (gizmo): başlangıç değeri + basış konumundan dünya deltası; yalnız tutulan eksenler yazılır.
+// Move (gizmo): start value + world delta from the press position; only the held axes are written.
 fn (mut e Editor) move_to(mut srv protocol.Server, r ui.Rect, mx f32, my f32) {
 	k := e.cam.px_per_unit(r)
 	if k <= 0 {
@@ -370,7 +371,7 @@ fn (mut e Editor) move_to(mut srv protocol.Server, r ui.Rect, mx f32, my f32) {
 	}
 }
 
-// Sürüklemeden önceki değerleri yazar (tutulan eksenler). Çağrı açık editör grubunun içinde olmalı.
+// Writes the values from before the drag (held axes). The call must be inside the open editor group.
 fn (mut e Editor) restore_start(mut srv protocol.Server) {
 	if e.sv.grab != .arm_y {
 		e.set_transform(mut srv, 'x', e.sv.start_x)
@@ -380,7 +381,7 @@ fn (mut e Editor) restore_start(mut srv protocol.Server) {
 	}
 }
 
-// Tek alan yazımı: component.set (Transform), editör kaynağıyla.
+// Single field write: component.set (Transform), with the editor source.
 fn (mut e Editor) set_transform(mut srv protocol.Server, field string, v f32) {
 	_, id := e.sv.selected()
 	mut r := ReqBuf{}
@@ -389,10 +390,11 @@ fn (mut e Editor) set_transform(mut srv protocol.Server, field string, v f32) {
 	r.param_str('component', 'Transform')
 	r.param_str('field', field)
 	r.param_f32('value', v)
-	_ = editor_request(mut e, mut srv, r.end(), 'istek')
+	_ = editor_request(mut e, mut srv, r.end(), 'request')
 }
 
-// Pan: basış anındaki kamera + fare farkı (birikmeden; sürüklemenin sonu tam konumu verir).
+// Pan: the camera at press time + mouse difference (not accumulated, so the drag ends at the exact
+// position).
 fn (mut e Editor) pan_to(r ui.Rect, mx f32, my f32) {
 	k := e.cam.px_per_unit(r)
 	if k <= 0 {
@@ -402,7 +404,7 @@ fn (mut e Editor) pan_to(r ui.Rect, mx f32, my f32) {
 	e.cam.cy = e.sv.cam_cy + (my - e.sv.press_y) / k
 }
 
-// Sürükleme durur (seçim düşünce): grup açıksa kapanır.
+// The drag stops (when the selection is dropped): the group closes if it is open.
 fn (mut e Editor) leave_drag(mut srv protocol.Server) {
 	if e.sv.mode == .move {
 		srv.history_end_group()
@@ -410,20 +412,21 @@ fn (mut e Editor) leave_drag(mut srv protocol.Server) {
 	e.sv.mode = .idle
 }
 
-// Seçim çerçevesi: sprite'ın hemen dışında 1 px koyu (surface_0) hale, onun dışında 1 px accent halkası. Hale accent'i
-// aynı renkli sprite'tan ayırır; accent halkası koyu zeminde her sprite renginin çevresinde görünür. Kırpılan kısım sahneye taşmaz.
+// Selection frame: a 1 px dark (surface_0) halo just outside the sprite, and a 1 px accent ring outside that. The halo separates the accent
+// from a same-colored sprite; the accent ring is visible around every sprite color on a dark background. Edges are
+// clipped to the scene, so nothing is drawn outside it.
 fn (e &Editor) outline_overlays(mut c ui.Context, r ui.Rect, ox f32, oy f32, sz f32, sh f32) {
 	k := e.cam.px_per_unit(r)
 	side := sz * k
 	sideh := sh * k
 	left := ox - side / 2
 	top := oy - sideh / 2
-	// Hale: sprite kutusunun 1 px dışı.
+	// Halo: 1 px outside the sprite box.
 	rect_overlay(mut c, 'sel_h_t', ui.Rect{ x: left - outline_w, y: top - outline_w, w: side + 2 * outline_w, h: outline_w }, r, ui.surface_0)
 	rect_overlay(mut c, 'sel_h_b', ui.Rect{ x: left - outline_w, y: top + sideh, w: side + 2 * outline_w, h: outline_w }, r, ui.surface_0)
 	rect_overlay(mut c, 'sel_h_l', ui.Rect{ x: left - outline_w, y: top, w: outline_w, h: sideh }, r, ui.surface_0)
 	rect_overlay(mut c, 'sel_h_r', ui.Rect{ x: left + side, y: top, w: outline_w, h: sideh }, r, ui.surface_0)
-	// Accent halkası: halenin 1 px dışı.
+	// Accent ring: 1 px outside the halo.
 	ax := left - 2 * outline_w
 	ay := top - 2 * outline_w
 	aw := side + 4 * outline_w
@@ -434,8 +437,9 @@ fn (e &Editor) outline_overlays(mut c ui.Context, r ui.Rect, ox f32, oy f32, sz 
 	rect_overlay(mut c, 'sel_r', ui.Rect{ x: ax + aw - outline_w, y: ay, w: outline_w, h: ah }, r, ui.accent)
 }
 
-// Gizmo: X kolu sağa, Y kolu yukarı (ekran y aşağı). Eksen çizgisi 2 px, ucunda 8 px dolu kare (eksen rengi, hover'da
-// açılır); ortada 10 px kare (yüzey dolgusu, 1 px text_primary kenar). Tutma bandı görünen kolun üstünde.
+// Gizmo: the X arm points right, the Y arm points up (screen y is down). The axis line is 2 px,
+// with an 8 px filled square at the tip (axis color, lightens on hover);
+// a 10 px square in the middle (surface fill, 1 px text_primary border). The hit band is over the visible arm.
 fn (e &Editor) gizmo_overlays(mut c ui.Context, r ui.Rect, ox f32, oy f32, hx bool, hy bool, hc bool) {
 	half := gizmo_center / 2
 	tip := gizmo_tip / 2

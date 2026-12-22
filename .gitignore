@@ -1,12 +1,12 @@
-# Derleme çıktıları
+# Build outputs
 bin/
 *.exe
 *.pdb
 *.o
 *.tmp.c
-# Ajan çalışma alanı (SDD defteri, brief'ler, raporlar)
+# Agent workspace (SDD ledger, briefs, reports)
 .superpowers/
-# Kayıt dosyaları (test/ajan çıktısı)
+# Recording files (test/agent output)
 *.vcrec
-# AI iş akışı dosyaları (spec, plan, backlog)
+# AI workflow files (spec, plan, backlog)
 docs/superpowers/

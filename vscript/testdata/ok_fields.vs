@@ -1,4 +1,4 @@
-// cana göre renk, sıfırda sil
+// color by health, delete at zero
 @event on_tick(e) with Health, Sprite {
     hp := e.Health.hp
     if hp <= 0 {

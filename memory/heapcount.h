@@ -1,7 +1,7 @@
 #ifndef VCORE_HEAPCOUNT_H
 #define VCORE_HEAPCOUNT_H
 
-// V'nin -d track_heap kancaları; yalnızca bu bayrakla çağrılır. Sayaçlar tek TU'da yaşar.
+// V's -d track_heap hooks; called only with this flag. Counters live in a single TU.
 static unsigned long long vcore_heap_allocs = 0;
 static unsigned long long vcore_heap_frees = 0;
 

@@ -10,40 +10,40 @@ fn doc_path() string {
 	return os.join_path(os.dir(@FILE), '..', 'docs', 'vscript.md')
 }
 
-// docs/vscript.md içindeki üretilmiş bölüm reference.v çıktısıyla aynı olmalı.
-// Yenilemek için: v -gc none -subsystem console -d regen_vscript_doc test vscript
+// The generated section of docs/vscript.md must match the reference.v output.
+// To regenerate: v -gc none -subsystem console -d regen_vscript_doc test vscript
 fn test_doc_matches_table() {
 	path := doc_path()
 	doc := os.read_file(path) or { panic(err) }.replace('\r\n', '\n')
-	b := doc.index(doc_begin) or { panic('docs/vscript.md: başlangıç işareti yok') }
-	e := doc.index(doc_end) or { panic('docs/vscript.md: bitiş işareti yok') }
+	b := doc.index(doc_begin) or { panic('docs/vscript.md: no begin marker') }
+	e := doc.index(doc_end) or { panic('docs/vscript.md: no end marker') }
 	want := render_reference_md()
 	$if regen_vscript_doc ? {
 		os.write_file(path, doc[..b + doc_begin.len] + '\n' + want + doc[e..]) or { panic(err) }
 		return
 	}
 	got := doc[b + doc_begin.len..e].trim_left('\n')
-	assert got == want, 'docs/vscript.md başvuru bölümü reference.v ile uyuşmuyor; yenilemek için: v -gc none -subsystem console -d regen_vscript_doc test vscript'
+	assert got == want, 'the docs/vscript.md reference section does not match reference.v; to regenerate: v -gc none -subsystem console -d regen_vscript_doc test vscript'
 }
 
 fn test_every_error_code_has_row() {
 	mut n := 0
 	$for v in ErrCode.values {
 		n++
-		assert error_docs.any(it.code.name() == v.name.to_upper()), 'hata kodu tabloda yok: ${v.name}'
+		assert error_docs.any(it.code.name() == v.name.to_upper()), 'error code missing from the table: ${v.name}'
 	}
-	assert error_docs.len == n, 'hata tablosunda fazla ya da çift satır var'
+	assert error_docs.len == n, 'error table has extra or duplicate rows'
 }
 
-// Çalışma zamanı kodlarının satırı VM'in ürettiği mesajı gösterir (aynı msg_rt_ sabiti).
+// Runtime code rows show the message the VM produces (the same msg_rt_ constant).
 fn test_runtime_rows_match_vm_messages() {
 	mut n := 0
 	for d in error_docs {
 		if is_runtime(d.code) {
-			assert d.template != '' && d.template == err_message(d.code), '${d.code.name()}: şablon VM mesajıyla uyuşmuyor'
+			assert d.template != '' && d.template == err_message(d.code), '${d.code.name()}: template does not match the VM message'
 			n++
 		} else {
-			assert d.template == '', '${d.code.name()}: derleme kodunun şablonu compile_msgs\'ten gelir'
+			assert d.template == '', '${d.code.name()}: compile code templates come from compile_msgs'
 		}
 	}
 	assert n == 8
@@ -51,18 +51,18 @@ fn test_runtime_rows_match_vm_messages() {
 
 fn test_every_builtin_has_row() {
 	for b in builtins {
-		d := builtin_doc(b.name) or { panic('yerleşik tabloda yok: ${b.name}') }
-		assert d.args.len == b.arity, '${b.name}: tip listesi arity ile uyuşmuyor'
+		d := builtin_doc(b.name) or { panic('builtin missing from the table: ${b.name}') }
+		assert d.args.len == b.arity, '${b.name}: argument type list does not match the arity'
 	}
 	for d in builtin_docs {
-		assert builtins.any(it.name == d.name), 'tabloda derleyicide olmayan yerleşik: ${d.name}'
+		assert builtins.any(it.name == d.name), 'builtin in the table but not in the compiler: ${d.name}'
 	}
 }
 
 fn test_events_match_compiler() {
-	assert event_docs.len == event_names.len, 'olay tablosu derleyiciyle uyuşmuyor'
+	assert event_docs.len == event_names.len, 'event table does not match the compiler'
 	for n in event_names {
-		assert event_docs.any(it.name == n), 'olay tabloda yok: ${n}'
+		assert event_docs.any(it.name == n), 'event missing from the table: ${n}'
 	}
 }
 
@@ -71,29 +71,29 @@ fn test_every_opcode_has_row() {
 	for i in 0 .. 256 {
 		if op := opcode_from(u8(i)) {
 			n++
-			assert opcode_docs.any(it.op == op), 'opcode tabloda yok: ${op.name()}'
+			assert opcode_docs.any(it.op == op), 'opcode missing from the table: ${op.name()}'
 		}
 	}
-	assert opcode_docs.len == n, 'opcode tablosunda fazla ya da çift satır var'
+	assert opcode_docs.len == n, 'opcode table has extra or duplicate rows'
 }
 
-// docs/vscript.md içindeki her ```v örneği M6a'da derlenebilmeli (yalnız çekirdek bileşenler).
+// Every ```v example in docs/vscript.md must compile in M6a (core components only).
 fn test_doc_examples_compile() {
 	doc := os.read_file(doc_path()) or { panic(err) }.replace('\r\n', '\n')
 	reg := ecs.core_registry() or { panic(err) }
 	mut n := 0
 	for part in doc.split('```v\n')[1..] {
-		end := part.index('```') or { panic('docs/vscript.md: kapanmayan örnek bloğu') }
+		end := part.index('```') or { panic('docs/vscript.md: unclosed example block') }
 		res := compile('doc', part[..end], &reg)
-		assert res.errors.len == 0, 'docs/vscript.md örneği derlenmiyor: ${res.errors}\n${part[..end]}'
+		assert res.errors.len == 0, 'docs/vscript.md example does not compile: ${res.errors}\n${part[..end]}'
 		n++
 	}
-	assert n >= 2, 'docs/vscript.md örnek bulunamadı'
+	assert n >= 2, 'no examples found in docs/vscript.md'
 }
 
-// ---- B7: mesaj şablonları tek kaynak ----
+// ---- B7: message templates, one source ----
 
-// '{ad}' yer tutucularını '*' sayarak mesajın şablona uyup uymadığına bakar.
+// Treats each '{name}' placeholder as '*' to check whether the message fits the template.
 fn tmpl_matches(tmpl string, msg string) bool {
 	mut parts := []string{}
 	mut rest := tmpl
@@ -112,13 +112,14 @@ fn tmpl_matches(tmpl string, msg string) bool {
 	}
 	mut at := parts[0].len
 	for p in parts[1..] {
-		k := msg.index_after(p, at + 1) or { return false } // yer tutucu boş kalamaz
+		k := msg.index_after(p, at + 1) or { return false } // a placeholder cannot be left empty
 		at = k + p.len
 	}
 	return true
 }
 
-// vscript dizinindeki tüm üretim kaynakları (test, errors.v ve reference.v hariç): yeni dosya taramadan kaçmaz.
+// All production sources in the vscript directory (except the tests, errors.v and reference.v): a new file
+// cannot escape the scan.
 fn scanned_sources(dir string) []string {
 	mut out := []string{}
 	for f in os.ls(dir) or { panic(err) } {
@@ -130,7 +131,7 @@ fn scanned_sources(dir string) []string {
 	return out
 }
 
-// name, src içinde sözcük sınırıyla geçiyor mu (msg_undeclared, msg_undeclared_assign'ı saymaz).
+// Whether name appears in src as a whole word (msg_undeclared does not match inside msg_undeclared_assign).
 fn has_word(src string, name string) bool {
 	mut from := 0
 	for {
@@ -144,7 +145,7 @@ fn has_word(src string, name string) bool {
 	return false
 }
 
-// Derleyicideki her add_err/syntax çağrısı errors.v'deki bir şablonu kullanmalı (msg_ sabiti).
+// Every add_err/syntax call in the compiler must use a template from errors.v (msg_ constant).
 fn test_every_diagnostic_call_uses_declared_template() {
 	dir := os.dir(@FILE)
 	errs_src := os.read_file(os.join_path(dir, 'errors.v')) or { panic(err) }
@@ -154,9 +155,9 @@ fn test_every_diagnostic_call_uses_declared_template() {
 			names << l.all_after('const ').all_before(' ')
 		}
 	}
-	assert names.len == compile_msgs.len, 'errors.v msg_ sabitleri ile compile_msgs uyuşmuyor'
+	assert names.len == compile_msgs.len, 'msg_ constants in errors.v do not match compile_msgs'
 	for n in names {
-		assert errs_src.count(', ${n}}') == 1, 'şablon compile_msgs içinde tam bir kez olmalı: ${n}'
+		assert errs_src.count(', ${n}}') == 1, 'template must appear exactly once in compile_msgs: ${n}'
 	}
 	mut used := map[string]bool{}
 	mut calls := 0
@@ -178,10 +179,10 @@ fn test_every_diagnostic_call_uses_declared_template() {
 				}
 				call := src[i..k]
 				if call == ".add_err(t, code, msg, '')" {
-					from = k // syntax() içindeki aktarım; mesaj çağıranda denetlenir
+					from = k // the pass-through inside syntax(); the message is checked at the caller
 					continue
 				}
-				assert call.contains('msg_') || call.contains('error_message('), '${f}: şablonsuz tanı mesajı: ${call}'
+				assert call.contains('msg_') || call.contains('error_message('), '${f}: diagnostic message without a template: ${call}'
 				for n in names {
 					if has_word(call, n) {
 						used[n] = true
@@ -200,11 +201,11 @@ fn test_every_diagnostic_call_uses_declared_template() {
 	}
 	assert calls > 20
 	for n in names {
-		assert used[n], 'bildirilmiş ama kullanılmayan şablon: ${n}'
+		assert used[n], 'declared but unused template: ${n}'
 	}
 }
 
-// Gerçek derleyici çıktısı, kodunun bildirilmiş şablonlarından birine uymalı.
+// Real compiler output must match one of the declared templates for its code.
 fn test_emitted_messages_match_templates() {
 	reg := ecs.core_registry() or { panic(err) }
 	srcs := [
@@ -238,7 +239,7 @@ fn test_emitted_messages_match_templates() {
 	for src in srcs {
 		for er in compile('t', src, &reg).errors {
 			ok := compile_msgs.any(it.code == er.code && tmpl_matches(it.tmpl, er.message))
-			assert ok, 'mesaj bildirilmiş şablona uymuyor: ${er.code} "${er.message}"'
+			assert ok, 'message does not match the declared template: ${er.code} "${er.message}"'
 			seen[er.message] = true
 		}
 	}
@@ -246,15 +247,15 @@ fn test_emitted_messages_match_templates() {
 }
 
 fn test_fill_and_tmpl_matches() {
-	assert fill('{a} ve {b}', 'a', '1', 'b', '2') == '1 ve 2'
-	assert tmpl_matches('{ad} zaten var', 'x zaten var')
-	assert !tmpl_matches('{ad} zaten var', 'x yok')
-	assert tmpl_matches('sabit', 'sabit')
-	assert !tmpl_matches('sabit', 'sabit ve fazlası')
-	assert !tmpl_matches('sabit', 'önce sabit')
+	assert fill('{a} and {b}', 'a', '1', 'b', '2') == '1 and 2'
+	assert tmpl_matches('{name} already exists', 'x already exists')
+	assert !tmpl_matches('{name} already exists', 'x is missing')
+	assert tmpl_matches('constant', 'constant')
+	assert !tmpl_matches('constant', 'constant and more')
+	assert !tmpl_matches('constant', 'before constant')
 }
 
-// Lexer.error_message'ın her dalı bildirilmiş bir e_bad_token şablonuna uymalı.
+// Every branch of Lexer.error_message must match a declared e_bad_token template.
 fn test_lexer_error_messages_match_templates() {
 	for src in ['"', "'x", '/*', '\xC3', '$'] {
 		l := new_lexer(src)
@@ -265,9 +266,9 @@ fn test_lexer_error_messages_match_templates() {
 			line:  1
 			col:   1
 		})
-		assert compile_msgs.any(it.code == .e_bad_token && tmpl_matches(it.tmpl, msg)), 'lexer mesajı şablona uymuyor: "${msg}"'
+		assert compile_msgs.any(it.code == .e_bad_token && tmpl_matches(it.tmpl, msg)), 'lexer message does not match the template: "${msg}"'
 	}
 	l := new_lexer('x')
 	msg := l.error_message(Token{})
-	assert compile_msgs.any(it.code == .e_bad_token && tmpl_matches(it.tmpl, msg)), 'len 0 mesajı şablona uymuyor: "${msg}"'
+	assert compile_msgs.any(it.code == .e_bad_token && tmpl_matches(it.tmpl, msg)), 'len 0 message does not match the template: "${msg}"'
 }

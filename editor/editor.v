@@ -5,18 +5,18 @@ import os
 import ui
 import protocol
 
-// vcore editor iskeleti (M4c Görev 5): araç çubuğu, paneller, durum çubuğu, oynat/duraklat/adım.
-// Dünyaya yazmak yalnız handle_from(..., .editor) ile olur; dünyayı okumak srv.world() ile serbesttir.
+// vcore editor skeleton (M4c Task 5): toolbar, panels, status bar, play/pause/step.
+// Writing to the world happens only through handle_from(..., .editor); reading the world with srv.world() is free.
 
 const panel_left_w = f32(240)
 const panel_right_w = f32(300)
 const cam_view_h = f32(40)
-// Kare süresi EMA'sı: yeni kare payı; 0.1 ≈ son ~10 karenin ortalaması.
+// Frame time EMA: the weight of the new frame; 0.1 ≈ the average of the last ~10 frames.
 const fps_alpha = f32(0.1)
 const status_cap = 160
-const shown_cap = 256 // yol alanıyla aynı boyut (ui.TextBuf)
+const shown_cap = 256 // same size as the path field (ui.TextBuf)
 
-// Bir karenin sonucu: cmd_main sahne quad'larını bu kamerayla ve bu dikdörtgende çizer.
+// Result of a frame: cmd_main draws the scene quads with this camera and in this rectangle.
 pub struct EditorFrame {
 pub:
 	scene      ui.Rect
@@ -45,29 +45,29 @@ mut:
 	status_len int
 	err        [status_cap]u8
 	err_len    int
-	note       [status_cap]u8 // durum çubuğu bildirimi (ör. taşmada Esc); bir sonraki sürüklemede temizlenir
+	note       [status_cap]u8 // status bar notice (e.g. Esc on overflow); cleared on the next drag
 	note_len   int
-	file_field FileField  // yol alanı: kapalı, kayıt ya da aç
-	field      ui.TextBuf // yol alanının metni
-	target     ui.TextBuf // şerit onayından sonra yüklenecek yol
-	confirm    Confirm    // kaydedilmemiş değişiklik şeridi (idle: gizli)
-	focus_next bool       // yol alanı yeni açıldı: bu karede odak verilir
-	saved_count u64       // son kayıt ya da yüklemedeki değişiklik sayacı (change_count)
-	close_asked bool      // pencere kapatma isteği (request_close), bu karede işlenir
-	closing     bool      // kapanış onaylandı: cmd_main döngüyü bitirir
-	now_ms     f64        // son karenin girdi zamanı (hata iletisi süresi)
+	file_field FileField  // path field: closed, save, or open
+	field      ui.TextBuf // text of the path field
+	target     ui.TextBuf // path to load after the strip confirmation
+	confirm    Confirm    // unsaved-changes strip (idle: hidden)
+	focus_next bool       // path field just opened: focus is given in this frame
+	saved_count u64       // change counter at the last save or load (change_count)
+	close_asked bool      // window close request (request_close), handled in this frame
+	closing     bool      // close confirmed: cmd_main ends the loop
+	now_ms     f64        // input time of the last frame (error notice duration)
 	flash      [status_cap]u8
 	flash_len  int
 	flash_until f64
-	fit_pending bool // yükleme sonrası: sahne dikdörtgeni bilindiğinde tüm sprite'lar kadrajlanır
-	loads_seen  u64       // son görülen başarılı scene.load sayısı (editörün kendi yüklemeleri de eşitler; fark = ajan yüklemesi)
-	gen_seen    u64       // son görülen dünya kuruluş sayısı (protocol.Server.world_generation); değişince kimlik durumu bırakılır
-	shown       [shown_cap]u8 // ad ve ipucu için yol kopyası: yalnız yol değişince yenilenir (kare içinde tutarlı ölçü)
+	fit_pending bool // after a load: all sprites are framed as soon as the scene rectangle is known
+	loads_seen  u64       // last seen successful scene.load count (the editor's own loads update it too, so a difference means an agent load)
+	gen_seen    u64       // last seen world creation count (protocol.Server.world_generation); when it changes, id-keyed state is dropped
+	shown       [shown_cap]u8 // path copy for the name and hint: refreshed only when the path changes (so text measurements stay consistent within a frame)
 	shown_len   int
 }
 
-// Yeni editör: panel genişlikleri 240/300, kamera 0,0 görünüm yüksekliği 40, seçim yok.
-// shortcut: yol 256 baytlık TextBuf'a sığmazsa kod noktası sınırında kırpılır; kırpılmış yol yüklenirken dosya bulunamaz hatası görünür. upgrade: Görev 9 yol ayrı tutulunca.
+// New editor: panel widths 240/300, camera at 0,0 with view height 40, no selection.
+// shortcut: if the path does not fit the 256-byte TextBuf, it is cut at a code point boundary; loading the cut path shows a file-not-found error. upgrade: when Task 9 keeps the path separate.
 pub fn Editor.new(scene_path string) Editor {
 	mut e := Editor{
 		left_w:  panel_left_w
@@ -80,13 +80,14 @@ pub fn Editor.new(scene_path string) Editor {
 	return e
 }
 
-// Sahne yükleme hatası metni; hata yoksa boş. Tahsissiz görünüm.
+// Scene load error text; empty if there is no error. Allocation-free view.
 pub fn (e &Editor) load_error() string {
 	return unsafe { tos(&e.err[0], e.err_len) }
 }
 
-// Açılış yüklemesi (ilk karede tek sefer). Yol yoksa (dosya henüz yok) boş sahne: yol korunur, hata gösterilmez.
-// Dosya varsa ve yüklenemezse hata gösterilir ve yol temizlenir (kullanıcının dosyasının üzerine yazılmasın).
+// Startup load (on the first frame only). If nothing exists at the path yet, start with an empty scene: the path is
+// kept and no error is shown.
+// If the file exists and cannot be loaded, the error is shown and the path is cleared (so the user's file is not overwritten).
 fn (mut e Editor) load_scene(mut srv protocol.Server) {
 	if !os.exists(e.path.str()) {
 		e.saved_count = srv.change_count()
@@ -97,11 +98,11 @@ fn (mut e Editor) load_scene(mut srv protocol.Server) {
 	r.param_str('path', e.path.str())
 	line := r.end()
 	if line == '' {
-		e.set_load_error('istek kurulamadı: yol çok uzun')
+		e.set_load_error('path is too long')
 		return
 	}
 	resp := editor_reply(mut srv, line) or {
-		e.set_load_error('yanıt yok')
+		e.set_load_error('no response')
 		return
 	}
 	if !protocol.response_ok(resp) {
@@ -113,23 +114,23 @@ fn (mut e Editor) load_scene(mut srv protocol.Server) {
 	e.fit_pending = true
 }
 
-// Hata satırı (kırmızı durum metni): çözümleme (alanlar) hatası.
+// Error line (red status text): a resolution (fields) error.
 fn (mut e Editor) set_error(msg string) {
 	e.err_len = put_str(mut e.err, 0, msg)
 }
 
-// Çözümleme: Transform/Sprite alanları. Hata varsa editör düzenleyemez; hata durum çubuğunda kalır.
+// Resolution: Transform/Sprite fields. If there is an error, the editor cannot edit; the error stays in the status bar.
 fn (mut e Editor) init_fields(reg &ecs.Registry) {
 	f := resolve_scene_fields(reg) or {
-		e.set_error('sahne alanları çözülemedi: ${err.msg()}')
+		e.set_error('could not resolve scene fields: ${err.msg()}')
 		return
 	}
 	e.sv.fields = f
 	e.sv.fields_ok = true
 }
 
-// Dünya yeniden kuruldu (scene.load ya da sim.reset): kimlik anahtarlı durum düşer. Geri alma grubu kapatılmaz:
-// yeni dünyanın geçmişi boştur ve eski grup zaten yoktur (sunucu editör derinliğini sıfırlar).
+// The world was rebuilt (scene.load or sim.reset): id-keyed state is dropped. The undo group is not closed:
+// the new world's history is empty and the old group no longer exists (the server resets the editor depth).
 fn (mut e Editor) world_replaced(mut c ui.Context) {
 	e.sv.sel = none
 	e.sv.mode = .idle
@@ -141,45 +142,45 @@ fn (mut e Editor) world_replaced(mut c ui.Context) {
 	c.abandon_edit()
 }
 
-// Ajan scene.load'u: yol benimsenir, sahne temiz sayılır, not gösterilir.
+// Agent's scene.load: the path is adopted, the scene is treated as clean, and a notice is shown.
 fn (mut e Editor) adopt_agent_load(srv &protocol.Server) {
 	e.path.set(srv.last_load_path())
 	e.saved_count = srv.change_count()
-	mut n := put_str(mut e.note, 0, 'ajan sahneyi yükledi: ')
+	mut n := put_str(mut e.note, 0, 'agent loaded the scene: ')
 	n = put_str(mut e.note, n, label_of(e.path.str()))
 	e.note_len = n
 }
 
-// Bildirim: durum çubuğunda hata yoksa sayaç metni yerine gösterilir.
+// Notice: shown in place of the counter text in the status bar when there is no error.
 fn (mut e Editor) set_note(msg string) {
 	e.note_len = put_str(mut e.note, 0, msg)
 }
 
-// Son bildirim; yoksa boş. Tahsissiz görünüm.
+// Last notice; empty if there is none. Allocation-free view.
 pub fn (e &Editor) note_text() string {
 	return unsafe { tos(&e.note[0], e.note_len) }
 }
 
-// Yükleme hatası: yol her durumda temizlenir; mesaj yalnız henüz hata yoksa yazılır (çözümleme hatası üzerine yazılmaz).
+// Load error: the path is cleared in every case; the message is written only if there is no error yet (a resolution error is not overwritten).
 fn (mut e Editor) set_load_error(msg string) {
 	if e.err_len == 0 {
-		mut n := put_str(mut e.err, 0, 'sahne yüklenemedi: ')
+		mut n := put_str(mut e.err, 0, 'could not load scene: ')
 		n = put_str(mut e.err, n, msg)
 		e.err_len = n
 	}
 	e.path.len = 0
 }
 
-// Son karede hazırlanan durum metni (tahsissiz görünüm; bir sonraki kareye kadar geçerli).
+// Status text prepared in the last frame (allocation-free view; valid until the next frame).
 pub fn (e &Editor) status_text() string {
 	return unsafe { tos(&e.status[0], e.status_len) }
 }
 
-// Bir kare: düzeni kurar, gerekli istekleri gönderir. Çağıran ui.Context.begin/end çevresini sağlar.
+// One frame: lays out the UI and sends the requests needed. The caller provides the ui.Context.begin/end wrapping.
 pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFrame {
 	if !e.started {
 		e.started = true
-		// Açılışta duraklatılır: oynat/adım düğmeleri ilerlemeyi açıkça yönetir.
+		// Paused on startup: the play/step buttons explicitly control when the simulation advances.
 		e.send_plain(mut srv, 'sim.pause')
 		e.init_fields(srv.registry())
 		e.hier.init(srv.registry())
@@ -187,14 +188,14 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 			e.load_scene(mut srv)
 		}
 	}
-	// Dünya yeniden kurulduysa (scene.load ya da sim.reset, ajandan ya da editörden) kimlik durumu bırakılır.
+	// If the world was rebuilt (scene.load or sim.reset, from the agent or the editor), id-keyed state is dropped.
 	g := srv.world_generation()
 	if g != e.gen_seen {
 		e.gen_seen = g
 		e.world_replaced(mut c)
 	}
-	// Ajanın başarılı scene.load'u: yolu benimser ve bildirir; her yüklemede kadraj (fit_pending) kurulur.
-	// Editörün kendi yüklemeleri loads_seen'i zaten eşitler.
+	// The agent's successful scene.load: adopts the path and shows a notice; every load schedules a fit (fit_pending).
+	// The editor's own loads already update loads_seen.
 	n := srv.load_count()
 	if n != e.loads_seen {
 		e.loads_seen = n
@@ -204,7 +205,7 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 	e.measure(c.input().time_ms)
 	e.now_ms = c.input().time_ms
 	e.sp_frame(mut srv)
-	// Araç çubuğu (geri al/yinele, dosya alanı) gövdeden önce: geri alma seçimi, ölü seçim düşmeden remap eder.
+	// Toolbar (undo/redo, file field) before the body: undo remaps the selection before a dead selection is dropped.
 	e.toolbar(mut c, mut srv)
 	e.file_shortcuts(mut c, mut srv)
 	e.settle_confirm(mut srv)
@@ -212,13 +213,13 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 		e.confirm_strip(mut c, mut srv)
 	}
 	e.body(mut c, mut srv)
-	// Sahne görünümü: önceki karenin sahne dikdörtgeni (düzen bir kare geriden; ilk karede sıfır, işlem yok).
+	// Scene view: the previous frame's scene rectangle (layout is one frame behind; zero on the first frame, so no work is done).
 	scene := c.prev_rect(c.id('scene')) or { ui.Rect{} }
 	e.scene_view(mut c, mut srv, scene)
-	// Başvuru kaplaması sahne görünümünden sonra: gizmo ve seçim çerçevesinin üstünde çizilir ve isabeti alır.
+	// Reference overlay after the scene view: drawn above the gizmo and selection frame, and takes the hits.
 	e.reference_overlay(mut c)
-	// Kısayollar alanlar çizildikten sonra: klavye bir alandaysa (ui.Context.shortcut) atlanır.
-	// Başvuru kaplaması açıkken bu kısayollar arkadaki dünyaya işlemez (sahne girdisiyle aynı kural).
+	// Shortcuts after the fields are drawn: skipped if the keyboard is in a field (ui.Context.shortcut).
+	// While the reference overlay is open, these shortcuts do not act on the world behind it (same rule as scene input).
 	free_keys := !e.pm.ref_open
 	if free_keys && c.shortcut(.f5) {
 		if srv.paused() {
@@ -233,14 +234,14 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 	if free_keys && c.shortcut(.f10) {
 		e.step(mut srv)
 	}
-	// F: seçiliyi kadrajlar; seçim yoksa hepsini.
+	// F: frames the selection; if there is none, frames everything.
 	if free_keys && e.sv.fields_ok && scene.w > 0 && scene.h > 0 && c.shortcut(.f) {
 		if !e.frame_selected(srv.world(), scene) {
 			e.frame_all(srv.world(), scene)
 		}
 	}
 	e.format_status(srv)
-	// Durum çubuğu önceliği (tek kural): geçici hata (flash, 4 sn) > kalıcı hata (yükleme/çözümleme) > bildirim (not) > sayaç.
+	// Status bar priority (single rule): temporary error (flash, 4 s) > persistent error (load/resolution) > notice (note) > counter.
 	c.statusbar_begin()
 	flash := e.flash_text()
 	if flash != '' {
@@ -264,23 +265,23 @@ pub fn (mut e Editor) frame(mut c ui.Context, mut srv protocol.Server) EditorFra
 
 fn (mut e Editor) toolbar(mut c ui.Context, mut srv protocol.Server) {
 	c.toolbar_begin()
-	if c.icon_button('Oynat', .play, !srv.paused()) {
+	if c.icon_button('Play', .play, !srv.paused()) {
 		e.send_plain(mut srv, 'sim.resume')
 	}
-	c.tooltip('Oynat')
-	if c.icon_button('Duraklat', .pause, srv.paused()) {
+	c.tooltip('Play')
+	if c.icon_button('Pause', .pause, srv.paused()) {
 		e.send_plain(mut srv, 'sim.pause')
 	}
-	if c.icon_button('Adım', .step, false) {
+	if c.icon_button('Step', .step, false) {
 		e.step(mut srv)
 	}
-	// Geri al / yinele: yığın doluysa ve sürükleme grubu kapalıysa etkin.
+	// Undo / redo: enabled when the stack is non-empty and no drag group is open.
 	undo_n, redo_n := srv.history_lens()
 	can_hist := !e.group_open()
-	if c.icon_button_ex('Geri al', .undo, false, can_hist && undo_n > 0) {
+	if c.icon_button_ex('Undo', .undo, false, can_hist && undo_n > 0) {
 		e.history_step(mut srv, true)
 	}
-	if c.icon_button_ex('Yinele', .redo, false, can_hist && redo_n > 0) {
+	if c.icon_button_ex('Redo', .redo, false, can_hist && redo_n > 0) {
 		e.history_step(mut srv, false)
 	}
 	e.protocol_menu(mut c, mut srv)
@@ -289,15 +290,15 @@ fn (mut e Editor) toolbar(mut c ui.Context, mut srv protocol.Server) {
 	c.toolbar_end()
 }
 
-// Araç çubuğunda görünen ad (yol değişince kopya yenilenir, bkz. sync_shown).
+// Name shown in the toolbar (the copy is refreshed when the path changes, see sync_shown).
 fn (e &Editor) file_label() string {
 	return label_of(e.path.str())
 }
 
-// Ad: yolun son bileşeni (ayırıcı / ya da \ sonrası); boş yolda "Yeni sahne". Tahsissiz görünüm.
+// Name: the last component of the path (after / or \); "New scene" for an empty path. Allocation-free view.
 fn label_of(p string) string {
 	if p.len == 0 {
-		return 'Yeni sahne'
+		return 'New scene'
 	}
 	mut at := 0
 	for i in 0 .. p.len {
@@ -308,7 +309,7 @@ fn label_of(p string) string {
 	return unsafe { tos(p.str + at, p.len - at) }
 }
 
-// Çizimde kullanılan yol kopyası (ad ve tam yol ipucu). Yol değişmişse yeniden kopyalanır; tahsis yok.
+// Path copy used in drawing (name and full-path hint). Re-copied if the path changed; no allocation.
 fn (mut e Editor) sync_shown() {
 	p := e.path.str()
 	if p == e.shown_str() {
@@ -320,12 +321,12 @@ fn (mut e Editor) sync_shown() {
 	e.shown_len = p.len
 }
 
-// Kopyalanmış yol; boş ya da henüz eşitlenmemişse "".
+// Copied path; "" if empty or not yet synced.
 fn (e &Editor) shown_str() string {
 	return unsafe { tos(&e.shown[0], e.shown_len) }
 }
 
-// Gövde: sol panel, sahne alanı ve sağ panel; ayırıcılar genişlikleri değiştirir.
+// Body: left panel, scene area, and right panel; the splitters change the widths.
 fn (mut e Editor) body(mut c ui.Context, mut srv protocol.Server) {
 	c.open('body', ui.Box{
 		dir:    .row
@@ -346,17 +347,17 @@ fn (mut e Editor) body(mut c ui.Context, mut srv protocol.Server) {
 		gap:         ui.space_1
 		align_cross: .center
 	})
-	c.text('Hiyerarşi', .body_strong, ui.text_primary)
+	c.text('Hierarchy', .body_strong, ui.text_primary)
 	c.spacer()
 	has_sel, _ := e.sv.selected()
-	if c.icon_button_ex('Çoğalt', .copy, false, has_sel) {
+	if c.icon_button_ex('Duplicate', .copy, false, has_sel) {
 		e.duplicate_selected(mut srv)
 	}
-	c.tooltip('Seçili varlığı çoğalt (Ctrl+D)')
-	if c.icon_button('Ekle', .plus, false) {
+	c.tooltip('Duplicate the selected entity (Ctrl+D)')
+	if c.icon_button('Add', .plus, false) {
 		e.spawn_at_camera(mut srv)
 	}
-	c.tooltip('Kameranın ortasında yeni varlık')
+	c.tooltip('New entity at the camera center')
 	c.close()
 	e.hier_list(mut c, mut srv)
 	e.script_panel(mut c, mut srv)
@@ -387,17 +388,17 @@ fn (mut e Editor) step(mut srv protocol.Server) {
 	mut r := ReqBuf{}
 	r.begin('sim.step')
 	r.param_int('n', 1)
-	_ = editor_request(mut e, mut srv, r.end(), 'adım')
+	_ = editor_request(mut e, mut srv, r.end(), 'step')
 }
 
-// Parametresiz istek (sim.pause/resume): başarıda yanıt yok sayılır; hata durum çubuğunda görünür.
+// Parameterless request (sim.pause/resume): on success the response is ignored; an error appears in the status bar.
 fn (mut e Editor) send_plain(mut srv protocol.Server, method string) {
 	mut r := ReqBuf{}
 	r.begin(method)
-	_ = editor_request(mut e, mut srv, r.end(), 'istek')
+	_ = editor_request(mut e, mut srv, r.end(), 'request')
 }
 
-// Kare zamanından EMA fps: ilk karede süre yoktur, sonraki karelerde örnek alınır.
+// FPS from the frame-time EMA: the first frame has no time; samples are taken in later frames.
 fn (mut e Editor) measure(now_ms f64) {
 	if e.timed && now_ms > e.last_ms {
 		inst := f32(1000.0 / (now_ms - e.last_ms))
@@ -407,23 +408,23 @@ fn (mut e Editor) measure(now_ms f64) {
 	e.last_ms = now_ms
 }
 
-// "tick N · K varlık · duraklatıldı|çalışıyor · F fps" tamponu doldurulur; tahsis yok.
+// The "tick N · K entities · paused|running · F fps" buffer is filled; no allocation.
 fn (mut e Editor) format_status(srv &protocol.Server) {
 	mut n := 0
 	n = put_str(mut e.status, n, 'tick ')
 	n = put_uint(mut e.status, n, srv.tick())
 	n = put_str(mut e.status, n, ' · ')
 	n = put_uint(mut e.status, n, u64(srv.world().alive_count()))
-	n = put_str(mut e.status, n, ' varlık · ')
-	n = put_str(mut e.status, n, if srv.paused() { 'duraklatıldı' } else { 'çalışıyor' })
+	n = put_str(mut e.status, n, ' entities · ')
+	n = put_str(mut e.status, n, if srv.paused() { 'paused' } else { 'running' })
 	n = put_str(mut e.status, n, ' · ')
 	n = put_uint(mut e.status, n, u64(int(e.fps + 0.5)))
 	n = put_str(mut e.status, n, ' fps')
 	e.status_len = n
 }
 
-// Sığmayan bayt kesilir (en fazla status_cap bayt); kesim UTF-8 kod noktası sınırına geri çekilir (ui.TextBuf.set gibi).
-// Dönen değer yeni uzunluktur.
+// Bytes that do not fit are cut (at most status_cap bytes); the cut is moved back to a UTF-8 code point boundary (like ui.TextBuf.set).
+// The returned value is the new length.
 fn put_str(mut out [status_cap]u8, at int, s string) int {
 	mut take := s.len
 	if at + take > status_cap {

@@ -19,7 +19,7 @@ fn field_str(c Chunk, idx u8) string {
 	return ' ; comp=${f.comp} field=${f.field} ${f.typ.name()}'
 }
 
-// Buyruk başına bir satır; golden testlerde kullanılır.
+// One line per instruction; used by golden tests.
 pub fn disasm(c Chunk) string {
 	mut out := []string{}
 	for pc, i in c.code {

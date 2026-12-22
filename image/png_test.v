@@ -14,11 +14,11 @@ fn test_adler32_known_vector() {
 
 fn test_encode_header_and_iend() {
 	png := encode_rgba(2, 1, [u8(255), 0, 0, 255, 0, 0, 255, 255], false) or {
-		assert false, 'encode hata verdi: ${err}'
+		assert false, 'encode returned error: ${err}'
 		return
 	}
 	assert png[..8] == [u8(0x89), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-	// IHDR: uzunluk 13, tür "IHDR", genişlik 2, yükseklik 1, bit derinliği 8, renk tipi 6.
+	// IHDR: length 13, type "IHDR", width 2, height 1, bit depth 8, color type 6.
 	assert png[8..16] == [u8(0), 0, 0, 13, 0x49, 0x48, 0x44, 0x52]
 	assert png[16..24] == [u8(0), 0, 0, 2, 0, 0, 0, 1]
 	assert png[24] == 8
@@ -29,11 +29,11 @@ fn test_encode_header_and_iend() {
 fn test_round_trip_no_flip() {
 	src := [u8(255), 0, 0, 255, 0, 0, 255, 255]
 	png := encode_rgba(2, 1, src, false) or {
-		assert false, 'encode hata verdi: ${err}'
+		assert false, 'encode returned error: ${err}'
 		return
 	}
 	w, h, pixels := decode_png_stored(png) or {
-		assert false, 'decode hata verdi: ${err}'
+		assert false, 'decode returned error: ${err}'
 		return
 	}
 	assert w == 2
@@ -42,21 +42,21 @@ fn test_round_trip_no_flip() {
 }
 
 fn test_flip_y_reverses_row_order() {
-	// 2x2: üst satır kırmızı, alt satır mavi. flip_y ile çıktı satırları yer değiştirir.
+	// 2x2: top row red, bottom row blue. flip_y swaps the output rows.
 	src := [u8(255), 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255]
 	png := encode_rgba(2, 2, src, true) or {
-		assert false, 'encode hata verdi: ${err}'
+		assert false, 'encode returned error: ${err}'
 		return
 	}
 	_, _, pixels := decode_png_stored(png) or {
-		assert false, 'decode hata verdi: ${err}'
+		assert false, 'decode returned error: ${err}'
 		return
 	}
 	assert pixels == [u8(0), 0, 255, 255, 0, 0, 255, 255, 255, 0, 0, 255, 255, 0, 0, 255]
 }
 
 fn test_round_trip_multiple_stored_blocks() {
-	// 200x100: ham veri 100 * 801 = 80100 bayt, yani iki stored blok (en çok 65535).
+	// 200x100: raw data 100 * 801 = 80100 bytes, i.e. two stored blocks (at most 65535 each).
 	w := 200
 	h := 100
 	mut src := []u8{len: w * h * 4}
@@ -64,11 +64,11 @@ fn test_round_trip_multiple_stored_blocks() {
 		src[i] = u8((i * 31 + i / 7) & 0xFF)
 	}
 	png := encode_rgba(w, h, src, false) or {
-		assert false, 'encode hata verdi: ${err}'
+		assert false, 'encode returned error: ${err}'
 		return
 	}
 	dw, dh, pixels := decode_png_stored(png) or {
-		assert false, 'decode hata verdi: ${err}'
+		assert false, 'decode returned error: ${err}'
 		return
 	}
 	assert dw == w
@@ -91,24 +91,24 @@ fn test_encode_rejects_non_positive_size() {
 fn test_write_png_creates_file() {
 	path := os.join_path(os.temp_dir(), 'vcore_image_png_test.png')
 	write_png(path, 1, 1, [u8(1), 2, 3, 4], false) or {
-		assert false, 'write_png hata verdi: ${err}'
+		assert false, 'write_png returned error: ${err}'
 		return
 	}
 	bytes := os.read_bytes(path) or {
-		assert false, 'okunamadı: ${err}'
+		assert false, 'could not read: ${err}'
 		return
 	}
 	os.rm(path) or {}
 	assert bytes[..8] == [u8(0x89), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
 	_, _, pixels := decode_png_stored(bytes) or {
-		assert false, 'decode hata verdi: ${err}'
+		assert false, 'decode returned error: ${err}'
 		return
 	}
 	assert pixels == [u8(1), 2, 3, 4]
 }
 
 fn test_encode_rejects_overflowing_width() {
-	// 2^30 * 1 * 4 bayt 32-bit int'te taşar; boş tampon yine hata vermeli.
+	// 2^30 * 1 * 4 bytes overflow a 32-bit int; an empty buffer must still return an error.
 	mut failed := false
 	encode_rgba(1073741824, 1, []u8{}, false) or { failed = true }
 	assert failed
@@ -129,8 +129,8 @@ fn test_encode_rejects_rgba_length_off_by_one() {
 	assert long_failed
 }
 
-// Sızıntı ölçümünün (png_leak_test.v) dayandığı sayaç: tahsis yapılmadan canlı sayı değişmemeli.
-// Bu test aynı zamanda memory modülünü bu derlemeye bağlar (-d track_heap kancaları için).
+// The counter the leak measurement (png_leak_test.v) relies on: the live count must not change without allocations.
+// This test also links the memory module into this build (for the -d track_heap hooks).
 fn test_heap_live_count_is_stable_without_allocation() {
 	before := memory.heap_live_count()
 	after := memory.heap_live_count()
@@ -142,7 +142,7 @@ fn decodes_ok(b []u8) bool {
 	return true
 }
 
-// Bozuk girdi hata döner ya da panik yapmaz: imza, kırpılmış dosya ve CRC bozulması.
+// Corrupt input returns an error and does not panic: bad signature, truncated file and CRC corruption.
 fn test_decode_png_stored_rejects_bad_input() {
 	png := encode_rgba(2, 2, []u8{len: 16, init: u8(index)}, false) or { panic(err) }
 	assert decodes_ok(png)
@@ -153,17 +153,17 @@ fn test_decode_png_stored_rejects_bad_input() {
 	assert !decodes_ok(bad)
 }
 
-// Ham dosya ve IHDR alanları: taşma ve desteklenmeyen biçimler panik değil hata döner.
+// Raw file and IHDR fields: overflows and unsupported formats return an error, not a panic.
 fn test_decode_png_stored_rejects_hostile_fields() {
 	png := encode_rgba(2, 2, []u8{len: 16, init: u8(index)}, false) or { panic(err) }
-	// IEND'den önceki ilk chunk IHDR'dir (sig 8 bayt, uzunluk 4, tip 4, veri 13, CRC 4): uzunluk alanı pos 8.
+	// The first chunk before IEND is IHDR (sig 8 bytes, length 4, type 4, data 13, CRC 4): the length field is at pos 8.
 	mut big_len := png.clone()
 	big_len[8] = 0xFF
 	big_len[9] = 0xFF
 	big_len[10] = 0xFF
 	big_len[11] = 0xFF
 	assert !decodes_ok(big_len)
-	// IHDR yüksekliği 0x7FFFFFFF (veri 4..8 yükseklik): CRC'yi yeniden hesaplayıp geçerli kılınır.
+	// IHDR height 0x7FFFFFFF (data 4..8 height): the CRC is recomputed so it is valid.
 	mut tall := png.clone()
 	tall[20] = 0x7F
 	tall[21] = 0xFF
@@ -175,7 +175,7 @@ fn test_decode_png_stored_rejects_hostile_fields() {
 	tall[31] = u8(c >> 8)
 	tall[32] = u8(c)
 	assert !decodes_ok(tall)
-	// Renk tipi 2 (RGB): IHDR veri 9. bayt; CRC yeniden hesaplanır.
+	// Color type 2 (RGB): IHDR data byte 9; the CRC is recomputed.
 	mut rgb := png.clone()
 	rgb[25] = 2
 	c2 := crc32(rgb[12..29])

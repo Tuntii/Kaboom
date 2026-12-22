@@ -2,22 +2,22 @@ module ui
 
 import math
 
-// Sürüklemede adım/4 mantıksal piksel başına bir adım (Shift ×10).
+// While dragging, one step per 4 logical px (Shift ×10).
 const drag_px_div = f32(4)
 
-// UTF-8 metin tamponu; kapasite sabit, tahsis yok. Uzunluk bayt cinsinden.
+// UTF-8 text buffer; fixed capacity, no allocation. The length is in bytes.
 pub struct TextBuf {
 pub mut:
 	data [256]u8
 	len  int
 }
 
-// Tahsissiz görünüm: tampona bakar, kopyalamaz (çağıran karede tamponu değiştirmemeli).
+// Allocation-free view: it looks into the buffer and does not copy (the caller must not change the buffer in the frame).
 pub fn (b &TextBuf) str() string {
 	return unsafe { tos(&b.data[0], b.len) }
 }
 
-// Sığmayan son kod noktası atlanır; tampon kod noktası ortasında kesilmez.
+// A last code point that does not fit is skipped; the buffer is never cut in the middle of a code point.
 pub fn (mut b TextBuf) set(s string) {
 	mut n := if s.len < b.data.len { s.len } else { b.data.len }
 	for n > 0 && n < s.len && (s[n] & 0xC0) == 0x80 {
@@ -45,7 +45,7 @@ fn (b &TextBuf) next(cur int) int {
 	return n
 }
 
-// [from, to) aralığını siler.
+// Deletes the range [from, to).
 fn (mut b TextBuf) cut(from int, to int) {
 	for i in to .. b.len {
 		b.data[from + i - to] = b.data[i]
@@ -53,7 +53,7 @@ fn (mut b TextBuf) cut(from int, to int) {
 	b.len -= to - from
 }
 
-// Kod noktasını imleç konumuna ekler; sığmazsa (false, cur) döner ve tampon değişmez.
+// Inserts a code point at the cursor position; if it does not fit, returns (false, cur) and the buffer does not change.
 fn (mut b TextBuf) insert(cur int, cp u32) (bool, int) {
 	mut tmp := [4]u8{}
 	n := utf8_put(cp, mut tmp)
@@ -93,8 +93,8 @@ fn utf8_put(cp u32, mut out [4]u8) int {
 	return 4
 }
 
-// Ondalık sayının bayt biçimi: nan, inf, -inf; sıfırın işareti yok. Tahsissiz.
-// shortcut: 32 bayta sığmayan (1e31 üstü) tam kısım baştan kırpılır, ihtiyaç olursa üssel biçim eklenir
+// Byte format of a decimal number: nan, inf, -inf; zero has no sign. No allocation.
+// shortcut: an integer part that does not fit in 32 bytes (above 1e31) is cut from the front; add exponent format if it is needed
 pub fn format_f32(v f32, decimals int, mut out [32]u8) int {
 	x := f64(v)
 	if x != x {
@@ -159,7 +159,7 @@ fn put_lit(mut out [32]u8, s string) int {
 	return s.len
 }
 
-// Ayrıştırma: [+-] rakam [. rakam] [eE [+-] rakam]; başka her şey none. Tahsissiz.
+// Parsing: [+-] digits [. digits] [eE [+-] digits]; anything else gives none. No allocation.
 pub fn parse_f32(s string) ?f32 {
 	mut i := 0
 	mut neg := false
@@ -175,7 +175,7 @@ pub fn parse_f32(s string) ?f32 {
 		digits++
 		i++
 	}
-	if i < s.len && (s[i] == `.` || s[i] == `,`) { // Türkçe numpad ondalık virgülü
+	if i < s.len && (s[i] == `.` || s[i] == `,`) { // Turkish numpad decimal comma
 		i++
 		for i < s.len && s[i] >= `0` && s[i] <= `9` {
 			mant = mant * 10 + f64(s[i] - `0`)
@@ -217,7 +217,7 @@ pub fn parse_f32(s string) ?f32 {
 	return r
 }
 
-// Düzenleme tuş ve karakterlerinin sonucu.
+// The result of an edit key or character.
 struct EditOut {
 mut:
 	changed bool
@@ -225,8 +225,8 @@ mut:
 	esc     bool
 }
 
-// Karakter ve tuşları tampona uygular; imleç bayt konumu kod noktası sınırında kalır.
-// menu: açık menü klavyeyi sahiplenir; alan Enter/Esc ve yazılan karakterleri görmez (kb_menu).
+// Applies characters and keys to the buffer; the cursor's byte position stays on a code point boundary.
+// menu: an open menu owns the keyboard; the field does not see Enter/Esc or the typed characters (kb_menu).
 fn edit_keys(mut buf TextBuf, cur0 int, inp Input, menu bool) (EditOut, int) {
 	mut out := EditOut{}
 	mut cur := cur0
@@ -245,7 +245,7 @@ fn edit_keys(mut buf TextBuf, cur0 int, inp Input, menu bool) (EditOut, int) {
 		}
 	}
 	for i in 0 .. inp.key_count {
-		// Otomatik tekrar yalnızca düzenleme tuşlarında (ok, Backspace, Delete, Home, End) etkili.
+		// Auto-repeat only takes effect on editing keys (arrows, Backspace, Delete, Home, End).
 		if inp.key_repeat[i] && (inp.keys[i] == .enter || inp.keys[i] == .escape) {
 			continue
 		}
@@ -296,7 +296,7 @@ fn edit_keys(mut buf TextBuf, cur0 int, inp Input, menu bool) (EditOut, int) {
 	return out, cur
 }
 
-// Metni değiştiren girdi var mı (yazılabilir karakter, Backspace, Delete).
+// Whether there is an input that changes the text (a typeable character, Backspace, Delete).
 fn edit_hits(inp Input, menu bool) bool {
 	for i in 0 .. inp.char_count {
 		if !menu && inp.chars[i] >= 32 && inp.chars[i] != 127 {
@@ -311,7 +311,7 @@ fn edit_hits(inp Input, menu bool) bool {
 	return false
 }
 
-// Odaktaki alan: imleç metni böler, imleç 1 px text_primary; odakta değilse tek parça.
+// The focused field: the cursor splits the text; the cursor is 1 px text_primary. Unfocused, it is one piece.
 fn (mut c Context) field_text(buf &TextBuf, cur int, role TextRole, color Color, caret bool) {
 	if !caret {
 		c.text(buf.str(), role, color)
@@ -328,7 +328,7 @@ fn (mut c Context) field_text(buf &TextBuf, cur int, role TextRole, color Color,
 	c.text(after, role, color)
 }
 
-// Metin alanı iç genişliği: kenar boşlukları ve 1 px imleç düşülür.
+// Inner width of the text field: edge spacing and the 1 px cursor are removed.
 fn text_inner(width f32) f32 {
 	return width - 2 * space_2 - 1
 }
@@ -342,7 +342,7 @@ fn (mut c Context) begin_num(id u32, v f32, decimals int) {
 	c.num_id = id
 }
 
-// Düzenleme bitince sayı alanı odaktan da çıkar (Enter, Esc ya da odak kaybı).
+// When editing ends, the number field also leaves focus (Enter, Esc, or focus loss).
 fn (mut c Context) end_num(id u32) {
 	c.num_id = 0
 	if c.focus == id {
@@ -350,7 +350,7 @@ fn (mut c Context) end_num(id u32) {
 	}
 }
 
-// Aralık denetimi: min == max == 0 sınırsız (num_clamp ile aynı kural).
+// Range check: min == max == 0 means unlimited (same rule as num_clamp).
 fn num_in_range(v f32, min f32, max f32) bool {
 	if min == 0 && max == 0 {
 		return true
@@ -358,7 +358,7 @@ fn num_in_range(v f32, min f32, max f32) bool {
 	return v >= min && v <= max
 }
 
-// min == max == 0 sınırsız.
+// min == max == 0 means unlimited.
 fn num_clamp(v f32, min f32, max f32) f32 {
 	if min == 0 && max == 0 {
 		return v
@@ -372,8 +372,8 @@ fn num_clamp(v f32, min f32, max f32) f32 {
 	return v
 }
 
-// Metin alanı: odaklıyken yazılır; Enter onaylar (true), Esc odak anındaki metne döner.
-// Yatay kaydırma: imleç iç genişlikte kalır (kalıcı ofset, kutu scroll_x ile uygular).
+// Text field: typed into while focused; Enter confirms (true), Esc returns to the text at focus time.
+// Horizontal scroll: the cursor stays within the inner width (persistent offset, applied by the box through scroll_x).
 pub fn (mut c Context) text_field(label string, mut buf TextBuf, width f32) bool {
 	id := c.id(label)
 	it := c.interact_kb(id, true, false, true)
@@ -400,7 +400,7 @@ pub fn (mut c Context) text_field(label string, mut buf TextBuf, width f32) bool
 			}
 		}
 	}
-	// Kaydırma ofseti, düzen geçişinden önce: imleç soldan ya da sağdan taşarsa kenara yapıştırılır.
+	// Scroll offset, before the layout pass: if the cursor overflows on the left or right, it is snapped to the edge.
 	h := c.touch(id)
 	if h >= 0 {
 		mut sc := f32(0)
@@ -435,19 +435,19 @@ pub fn (mut c Context) text_field(label string, mut buf TextBuf, width f32) bool
 	return enter
 }
 
-// Sayı alanı olayları: bu karede ne oldu (sürükleme olayları ilgili karede, değişiklik her karede).
+// Number field events: what happened this frame (drag events in their frame, changes in every frame).
 pub struct NumberFieldResult {
 pub mut:
-	changed        bool // bu karede değer değişti (sürükleme her karesi ya da yazılı onay)
-	drag_started   bool // eşik aşıldığı kare
-	drag_ended     bool // sürükleme normal bitti (fare bırakıldı)
-	drag_cancelled bool // sürükleme sırasında Esc: değer sürükleme başlangıcına döndü
-	committed      bool // yazılı düzenleme Enter ya da odak kaybıyla uygulandı
-	rejected       bool // Enter'da aralık dışı yazılı değer (reject): düzenlemede kalındı, değer değişmedi
-	escaped        bool // Esc ile düzenleme bırakıldı ya da aralık dışı değerle odak kaybı: bekleyen hata temizlenmeli
+	changed        bool // value changed in this frame (each drag frame, or a committed typed value)
+	drag_started   bool // frame where the threshold was crossed
+	drag_ended     bool // drag ended normally (mouse released)
+	drag_cancelled bool // Esc during a drag: the value returned to the drag start
+	committed      bool // typed edit applied with Enter or on focus loss
+	rejected       bool // typed value out of range on Enter (reject): stayed in edit, value unchanged
+	escaped        bool // edit dropped with Esc, or focus lost with an out-of-range value: the pending error must be cleared
 }
 
-// Sayı alanı seçenekleri. min == max == 0 sınırsız; error doluysa alan danger kenarlıkla ve altında hata satırıyla çizilir.
+// Number field options. min == max == 0 means unlimited; if error is set, the field is drawn with a danger border and an error row below it.
 pub struct NumberFieldOpts {
 pub:
 	unit     string
@@ -455,21 +455,22 @@ pub:
 	step     f32 = f32(0.1)
 	min      f32
 	max      f32
-	readonly bool   // odaklanmaz, sürüklenmez, düzenlenmez; metin text_muted
-	error    string // çağıranın sahip olduğu metin; kare başına tahsis yok
-	// drag_clamp: yalnız sürüklemenin çıktısı ve Esc başlangıcı [drag_min, drag_max] içine kıstırılır (gösterilen değer dahil).
-	// Yazılı değer kıstırılmaz: çağıran aralık dışını bildirebilir.
+	readonly bool   // not focusable, not draggable, not editable; the text is text_muted
+	error    string // text owned by the caller; no allocation per frame
+	// drag_clamp: only the drag output and the Esc start are clamped to [drag_min, drag_max] (including the shown value).
+	// A typed value is not clamped: the caller can report that it is outside the range.
 	drag_clamp bool
 	drag_min   f32
 	drag_max   f32
-	// reject: yazılı değer [min, max] dışındaysa Enter onu uygulamaz; alan düzenlemede kalır (rejected). min/max verilmelidir.
+	// reject: if the typed value is outside [min, max], Enter does not apply it; the field stays in edit mode (rejected). min and max must be given.
 	reject bool
 }
 
-// Sayı alanı: yatay sürükleme değeri değiştirir; tıklayıp bırakma düzenleme moduna geçer.
-// Değer her zaman decimals basamakla gösterilir ("-4.00"). Etiket alanın dışında çizilir (property_row_begin).
-// Enter ayrıştırıp uygular; ayrıştırılamazsa eski değer kalır. Değer değiştiyse true.
-// Odak başka alana geçerse bekleyen düzenleme aynı kare uygulanır (commit on blur).
+// Number field: horizontal drag changes the value; click and release enter edit mode.
+// The value is always shown with `decimals` digits ("-4.00").
+// The label is drawn outside the field (property_row_begin).
+// Enter parses and applies it; if parsing fails the old value stays. Returns true if the value changed.
+// If focus moves to another field, the pending edit is applied in the same frame (commit on blur).
 pub fn (mut c Context) number_field(label string, mut value &f32, unit string, decimals int, step f32, min f32, max f32) bool {
 	return c.number_field_ex(label, mut value, NumberFieldOpts{
 		unit:     unit
@@ -480,7 +481,7 @@ pub fn (mut c Context) number_field(label string, mut value &f32, unit string, d
 	}).changed
 }
 
-// number_field'ın olay raporlu biçimi; sürükleme başlangıcı ve Esc iptali alan durumunda tutulur.
+// The event-reporting form of number_field; the drag start and the Esc cancel are kept in the field state.
 pub fn (mut c Context) number_field_ex(label string, mut value &f32, o NumberFieldOpts) NumberFieldResult {
 	id := c.id(label)
 	h := c.touch(id)
@@ -509,7 +510,7 @@ pub fn (mut c Context) number_field_ex(label string, mut value &f32, o NumberFie
 	if it.dragging && !editing {
 		v = c.num_drag(h, cur, it.drag_dx, o, mut r)
 	}
-	// Sürükleme bitti (bırakıldı ya da hiç başlamadı): başlangıç ve iptal bayrakları silinir.
+	// Drag ended (released, or never started): the start and cancel flags are cleared.
 	if h >= 0 && !it.dragging {
 		if c.states[h].flag(off_num_drag) {
 			c.states[h].set_flag(off_num_drag, false)
@@ -528,12 +529,12 @@ pub fn (mut c Context) number_field_ex(label string, mut value &f32, o NumberFie
 		}
 		e, nc := edit_keys(mut c.num_buf, c.num_cur, c.inp, c.kb_menu)
 		c.num_cur = nc
-		// Enter, Esc ya da odak kaybı düzenlemeyi bitirir; Esc değeri değiştirmez.
+		// Enter, Esc or focus loss ends the edit; Esc does not change the value.
 		if e.enter || !it.focused {
 			mut keep := false
 			if nv := parse_f32(c.num_buf.str()) {
 				if o.reject && !num_in_range(nv, o.min, o.max) {
-					// Enter ile reddedilen değer düzenlemede kalır (metin korunur); odak kaybında Esc gibi atılır.
+					// A value rejected by Enter stays in edit (the text is kept); on focus loss it is dropped, like Esc.
 					keep = it.focused
 					r.rejected = keep
 					r.escaped = !keep
@@ -564,10 +565,10 @@ pub fn (mut c Context) number_field_ex(label string, mut value &f32, o NumberFie
 	n := format_f32(v, o.decimals, mut c.num_bufs[k])
 	ro := o.readonly
 	err := o.error.len > 0
-	// Özellik satırında panelin kalanını doldurur; tek başınayken sabit genişlik.
+	// Fills the rest of the panel in a property row; a fixed width when it is alone.
 	w := if c.in_prop { grow() } else { fixed(num_field_w) }
 	if err {
-		// Hata satırı alanın altına girer; kapsayıcının kimliği alan kimliğinden türer (etiket çakışmaz).
+		// The error row goes below the field; the container's id is derived from the field id (so the label does not collide).
 		c.push_id(int(id))
 		c.open('num_err', Box{
 			dir:    .column
@@ -614,8 +615,8 @@ pub fn (mut c Context) number_field_ex(label string, mut value &f32, o NumberFie
 	return r
 }
 
-// Sürükleme adımı: eşik karesinde başlangıç değeri alan durumuna yazılır; Esc başlangıca döndürür ve iptal bayrağını kurar.
-// Esc sonrası basılı tutuluyorsa değer değişmez (bırakılana dek sürükleme yok).
+// Drag step: on the threshold frame the start value is written to the field state; Esc returns to the start and sets the cancel flag.
+// If the button is still held after Esc, the value does not change (no drag until it is released).
 fn (mut c Context) num_drag(h int, cur f32, dx f32, o NumberFieldOpts, mut r NumberFieldResult) f32 {
 	c.num_moved = true
 	if h >= 0 && c.states[h].flag(off_num_cancel) {
@@ -636,7 +637,7 @@ fn (mut c Context) num_drag(h int, cur f32, dx f32, o NumberFieldOpts, mut r Num
 	return drag_bound(num_clamp(cur + dx * o.step / drag_px_div * mult, o.min, o.max), o)
 }
 
-// Sürükleme sınırı (drag_clamp): yalnız sürükleme değerine uygulanır; min/max (yazılı) sınırından bağımsızdır.
+// Drag clamp (drag_clamp): applied only to the drag value; independent of the typed min/max limit.
 fn drag_bound(v f32, o NumberFieldOpts) f32 {
 	if !o.drag_clamp {
 		return v
@@ -650,19 +651,19 @@ fn drag_bound(v f32, o NumberFieldOpts) f32 {
 	return v
 }
 
-// Rengin opaklığını a (0..1) ile çarpar; menü açılışı için.
+// Multiplies the color's opacity by a (0..1); used for the menu opening.
 fn fade(col Color, a f32) Color {
 	al := f32(u32(col) & 0xFF) * a
 	return col.with_alpha(u8(math.round(f64(al))))
 }
 
-// Açılır menü düğmesi: açık durumu kalıcı; açıksa true, çağıran menu_item'ları ve menu_end'i çağırır.
-// Dışarı basış ya da Esc kapatır; açılış opaklığı ve kayması motion_ms içinde.
+// Dropdown menu button: the open state is persistent; when open it returns true, and the caller calls menu_item and menu_end.
+// An outside press or Esc closes it; the opening opacity and slide happen within motion_ms.
 pub fn (mut c Context) menu_button(label string, text string) bool {
 	return c.menu_button_ex(label, text, fit(), none)
 }
 
-// Tetikleyici genişliği ve baştaki ikon verilebilir; menü genişliği max(tetikleyici, menu_min_w).
+// The trigger width and the leading icon can be given; the menu width is max(trigger, menu_min_w).
 pub fn (mut c Context) menu_button_ex(label string, text string, width Size, lead ?Icon) bool {
 	id := c.id(label)
 	it := c.interact(id, true)
@@ -675,7 +676,7 @@ pub fn (mut c Context) menu_button_ex(label string, text string, width Size, lea
 	if it.clicked {
 		open = !open
 		if h >= 0 {
-			// Klavyeyle açılan menü ilk öğeyi vurgular; fareyle açılan hiçbirini.
+			// A menu opened by the keyboard highlights the first item; one opened by the mouse highlights none.
 			c.states[h].data[off_menu_hl] = if open && c.focus_visible { u8(0) } else { menu_none }
 		}
 	} else if open && (c.raw_key(.escape) || (c.inp.pressed[0] && !it.hovered && !menu_r.contains(c.inp.mouse_x, c.inp.mouse_y))) {
@@ -730,10 +731,10 @@ pub fn (mut c Context) menu_button_ex(label string, text string, width Size, lea
 	return open
 }
 
-// Yukarıdan kayma (px); menü açılışında 0'a iner.
+// Slide from above (px); it drops to 0 when the menu opens.
 const menu_slide = space_1
 
-// Açık menüde ok tuşları vurguyu taşır (sarmalı). Öğe sayısı önceki karenin sayısıdır; ilk karede yoktur.
+// In an open menu the arrow keys move the highlight (wrapping). The item count is the previous frame's count; it is absent in the first frame.
 fn (mut c Context) menu_nav(h int) {
 	n := int(c.states[h].data[off_menu_n])
 	if n == 0 {
@@ -749,7 +750,7 @@ fn (mut c Context) menu_nav(h int) {
 	}
 }
 
-// Menü öğesi: fare tıklaması ya da vurgulu öğede Enter ile true ve menü kapanır.
+// Menu item: a mouse click, or Enter on the highlighted item, returns true and closes the menu.
 pub fn (mut c Context) menu_item(text string) bool {
 	c.push_id(2)
 	iid := c.id(text)
@@ -780,7 +781,7 @@ pub fn (mut c Context) menu_item(text string) bool {
 		if th >= 0 {
 			c.states[th].set_flag(off_open, false)
 		}
-		// Menü bu karede kapandı: sonraki kare klavyeyi geri almaz.
+		// Menu closed in this frame: the next frame does not take the keyboard back.
 		c.kb_menu_next = false
 	}
 	return chosen
@@ -790,7 +791,7 @@ pub fn (mut c Context) menu_end() {
 	c.close()
 }
 
-// İpucu: son açılan kutunun üzerinde tooltip_delay_ms durunca kutunun 8 px altında, sol kenarı hizalı gösterilir.
+// Tooltip: when the pointer stays on the last opened box for tooltip_delay_ms, it is shown 8 px below the box, left edge aligned.
 pub fn (mut c Context) tooltip(text string) {
 	if c.last_id == 0 {
 		return

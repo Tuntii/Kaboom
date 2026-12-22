@@ -4,7 +4,7 @@ import math
 
 #flag -ffp-contract=off
 
-// Dinamik gövdeler (SoA); her dizi n elemanlı. Sahip olan çağıran; bu yapı yalnızca işaretçi tutar.
+// Dynamic bodies (SoA); each array has n elements. The caller owns them; this struct only holds pointers.
 pub struct Bodies {
 pub mut:
 	n       u32
@@ -22,7 +22,7 @@ pub mut:
 	ent     &u32
 }
 
-// Statik daireler ve duvarlar (kutu: merkez wx,wy; yarı kenar whx,why). Dizi uzunlukları n_circles / n_walls.
+// Static circles and walls (box: center wx,wy; half-extents whx,why). Array lengths are n_circles / n_walls.
 pub struct Statics {
 pub mut:
 	n_circles u32
@@ -35,13 +35,14 @@ pub mut:
 	wy        &f32
 	whx       &f32
 	why       &f32
-	// Varlık indeksleri (P1): sent statik daire, went duvar; toplamada doldurulur, olay üretimi kullanır.
+	// Entity indices (P1): sent is the static circle, went the wall; filled in the gather phase, used for event
+	// generation.
 	sent &u32
 	went &u32
 }
 
-// kind 0 dinamik-dinamik (b = j), 1 dinamik-statik daire (b = daire, q = merkez), 2 dinamik-duvar (b = duvar, q = kutu üstündeki nokta).
-// n her zaman A'dan B'ye.
+// kind 0 dynamic-dynamic (b = j), 1 dynamic-static circle (b = circle, q = center), 2 dynamic-wall (b = wall, q = the
+// point on the box). n is always from A to B.
 pub struct Contact {
 pub mut:
 	a    u32
@@ -51,15 +52,15 @@ pub mut:
 	ny   f32
 	qx   f32
 	qy   f32
-	// Tick içi birikmiş normal dürtü (acc ≥ 0) ve sekme hedefi (vbias); solve_velocity doldurur (R8).
+	// Accumulated normal impulse within the tick (acc ≥ 0) and bounce target (vbias); filled by solve_velocity (R8).
 	acc   f32
 	vbias f32
-	// Varlık indeksleri (R9): ea A; eb B (kind 0) ya da statik dizin (kind 1/2). Isıtmalı başlangıç eşleşmesi için.
+	// Entity indices (R9): ea is A; eb is B (kind 0) or a static index (kind 1/2). For warm-start matching.
 	ea u32
 	eb u32
 }
 
-// Ayrık yön; sıfır uzaklıkta (1, 0) (P5).
+// Separation direction; (1, 0) at zero distance (P5).
 fn unit_or_x(dx f32, dy f32, d2 f32) (f32, f32) {
 	if d2 == 0 {
 		return 1, 0
@@ -68,7 +69,7 @@ fn unit_or_x(dx f32, dy f32, d2 f32) (f32, f32) {
 	return dx / l, dy / l
 }
 
-// Çıktı tamponu: cap dolunca kalan temaslar düşürülür.
+// Output buffer: when cap is full, the remaining contacts are dropped.
 struct Emitter {
 mut:
 	out     &Contact
@@ -88,8 +89,8 @@ fn (mut e Emitter) push(c Contact) {
 	}
 }
 
-// Temasları P3 sırasıyla üretir: i artan; komşu hücreler dy, dx -1..1; bucket sırası; sonra statik daireler; sonra duvarlar.
-// g, b'deki n gövdeyle kurulmuş olmalı. Taşan temaslar düşürülür ve sayılır. Tahsis yapmaz.
+// Generates contacts in P3 order: i ascending; neighboring cells dy, dx -1..1; bucket order; then static circles; then
+// walls. g must be built with the n bodies in b. Overflowing contacts are dropped and counted. Does not allocate.
 pub fn generate(b &Bodies, st &Statics, g &Grid, out &Contact, cap u32) (u32, u32) {
 	mut em := Emitter{
 		out: unsafe { out }
@@ -168,7 +169,8 @@ pub fn generate(b &Bodies, st &Statics, g &Grid, out &Contact, cap u32) (u32, u3
 			y0 := wy - why
 			y1 := wy + why
 			if pix >= x0 && pix <= x1 && piy >= y0 && piy <= y1 {
-				// Merkez kutunun içinde: en yakın yüz (tie: -x, +x, -y, +y). n yüzden kutunun içine.
+				// The center is inside the box: the nearest face (ties: -x, +x, -y, +y). n points from the face
+				// into the box.
 				mut best := pix - x0
 				mut qx := x0
 				mut qy := piy

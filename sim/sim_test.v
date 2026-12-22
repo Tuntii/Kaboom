@@ -5,17 +5,17 @@ import cmd
 import memory
 import math
 
-// Test için bellek ayırır ve Sim kurar; bölge çağıran tarafından serbest bırakılır.
+// Allocates memory for the test and sets up a Sim; the region is released by the caller.
 fn open_sim(cfg Config) (Sim, &u8) {
 	reg := ecs.core_registry() or { panic(err) }
 	need := cfg.bytes_needed(&reg)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, need)
 	s := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
 	return s, region
 }
 
-// Sim.flush dış komutları geçmişe yazar: spawn'ın ters işlemi tek bir undo grubudur.
+// Sim.flush writes the external commands to history: a spawn's inverse is a single undo group.
 fn test_sim_flush_records_history() {
 	cfg := Config{
 		capacity:        16
@@ -54,7 +54,7 @@ fn test_step_order_and_motion() {
 	assert read_f32(&s, e, ecs.transform_id, 0) == dt // x
 	assert s.tick() == 1
 
-	// Yalnız Transform: komutla yapılan ışınlanma süzülmez, prev_x de yeni konumu alır.
+	// Transform only: a teleport done by a command is not interpolated, so prev_x also takes the new position.
 	e2 := s.world.spawn() or { panic('spawn none') }
 	s.world.add_component(e2, ecs.transform_id)
 	s.push(cmd.Command{
@@ -98,16 +98,16 @@ fn test_bytes_needed_is_enough() {
 		record_capacity: 1024
 	}
 	need := cfg.bytes_needed(&reg)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, need)
-	_ = Sim.new(mut a, &reg, cfg) or { panic('Sim.new tam bytes_needed ile basarisiz') }
+	_ = Sim.new(mut a, &reg, cfg) or { panic('Sim.new with exact bytes_needed failed') }
 }
 
-// Transform/Body yoksa Sim kurulmaz ve parent bellek ayrılmaz.
+// Without Transform/Body, no Sim is set up and no parent memory is allocated.
 fn test_new_none_without_transform_or_body() {
 	reg := ecs.Registry{}
-	region := memory.reserve(1 << 20) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 20) or { panic('reserve failed') }
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, 1 << 20)
 	if _ := Sim.new(mut a, &reg, Config{ capacity: 16, queue_capacity: 16, record_capacity: 16 }) {
@@ -124,7 +124,7 @@ fn test_new_failure_rewinds_parent() {
 		record_capacity: 1024
 	}
 	need := cfg.bytes_needed(&reg)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, need / 2)
 	if _ := Sim.new(mut a, &reg, cfg) {
@@ -238,7 +238,7 @@ fn test_new_sim_rebuilds_script_stores() {
 	}
 	id := a.define_component('Health', health_fields())!
 	need := cfg.bytes_needed(&a.reg)
-	rb := memory.reserve(need) or { panic('reserve basarisiz') }
+	rb := memory.reserve(need) or { panic('reserve failed') }
 	defer {
 		memory.release(rb)
 	}
@@ -252,7 +252,7 @@ fn test_new_sim_rebuilds_script_stores() {
 	assert b.world.add_component(e, id) == .ok
 	assert b.world.set_field(e, id, 0, u64(math.f32_bits(f32(2.0)))) == .ok
 	assert read_f32(&b, e, id, 0) == 2.0
-	// Kopya bağımsızdır: B'deki tanım A'yı değiştirmez.
+	// The copy is independent: a definition in B does not change A.
 	_ = b.define_component('Other', health_fields())!
 	assert a.reg.count() == b.reg.count() - 1
 }
@@ -329,7 +329,7 @@ fn test_migrate_budget_keeps_world() {
 	id, e := mig_setup(mut s)
 	h := s.state_hash()
 	used := s.script_component_bytes_used()
-	// 16 f32 alan: ~64 KiB'a sığmaz (1000 × 4 × 16 + dizinler).
+	// 16 f32 fields: does not fit in ~64 KiB (1000 × 4 × 16 + arrays).
 	mut big := []ecs.FieldSchema{}
 	for i in 0 .. 16 {
 		big << ecs.default_field('f${i}', .f32_)
@@ -360,7 +360,7 @@ fn test_migrate_changes_layout_and_clears_history() {
 	nreg.redefine(id, [ecs.default_field('hp', .f32_), ecs.default_field('shield', .f32_)])!
 	s.migrate_components(&nreg)!
 	nreg.free()
-	// Bekleyen komut göçten önce uygulanmıştı, geçmiş temiz.
+	// The pending command was applied before the migration, so the history is clean.
 	assert read_f32(&s, e, id, 0) == 5.0
 	assert s.history.undo_len() == 0
 	assert s.world.store(id).field_count() == 2

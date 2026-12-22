@@ -3,7 +3,7 @@ module main
 import platform
 import ui
 
-// Sanal tuş kodu → ui.Key. Eşlenmeyen tuşlar none döner ve atlanır.
+// Virtual key code → ui.Key. Unmapped keys return none and are skipped.
 fn vk_to_key(vk u16) ui.Key {
 	return match vk {
 		0x09 { .tab }
@@ -31,7 +31,7 @@ fn vk_to_key(vk u16) ui.Key {
 	}
 }
 
-// Pencere girdisini mantıksal (ölçekli) koordinatlı ui.Input'a çevirir. Kontrol karakterleri metne geçmez.
+// Converts a window input into a ui.Input with logical (scaled) coordinates. Control characters do not enter the text.
 fn to_ui_input(f platform.InputFrame, scale f32, now_ms f64) ui.Input {
 	mut inp := ui.Input{
 		mouse_x:  f32(f.mouse_x) / scale

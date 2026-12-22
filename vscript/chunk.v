@@ -8,7 +8,7 @@ pub enum Event as u8 {
 	on_collision
 }
 
-// Alan tablosu girdisi: yüklemede (bileşen id, alan id) çözülür.
+// Field table entry: (component id, field id) are resolved at load time.
 pub struct FieldRef {
 pub:
 	comp  u16
@@ -19,25 +19,28 @@ pub:
 pub struct Handler {
 pub:
 	event Event
-	with  []u16 // yalnız bu bileşenlerin hepsini taşıyan varlıklar için çalışır
-	entry u32   // code içindeki ilk buyruk
-	nregs u16   // 256 kayıtçının hepsi kullanılabilir; u8 taşardı
+	with  []u16 // runs only for entities that have all of these components
+	entry u32   // first instruction in code
+	nregs u16   // all 256 registers are usable; u8 would overflow
 	line  u32
 }
 
-// Diziler derleme zamanında ayrılır (derleyici tick dışında çalışır).
+// Arrays are allocated at compile time (the compiler runs outside the tick).
 pub struct Chunk {
 pub mut:
 	code     []u32
 	consts   []Value
 	fields   []FieldRef
 	handlers []Handler
-	// Kayıtta olmayan @component tanımları, dosya sırasıyla; id'ler geçici (reg.count() + k).
-	// Adlar ve alan dizeleri kaynaktan ayrı V heap kopyalarıdır (Lexer.text dilim kopyalar); yeni bileşenlerde Server.define_component kendi kopyasını alır; göç yolunda (reload_script) proposed kaydı bu dizeleri devralır.
+	// @component definitions that are not in the registry, in file order; ids are temporary (reg.count() + k). Names
+	// and field strings are V heap copies, separate from the source (own_schema copies them); for new components
+	// Server.define_component takes its own copy; on the migration path (reload_script) the proposed registry takes
+	// over these strings.
 	components []ecs.ComponentSchema
-	// Yeniden tanım kipinde (CompileOpts.redefine) düzeni değişen mevcut betik bileşenlerinin yeni şemaları; id'ler kayıttaki gerçek id'dir.
+	// Schemas of existing script components whose layout changes in redefine mode (CompileOpts.redefine); the ids
+	// are the real ids in the registry.
 	redefined []ecs.ComponentSchema
-	// code ile paralel: buyruğun kaynak konumu (çalışma zamanı hataları için)
+	// Source position of each instruction, parallel to code (for runtime errors)
 	lines []u32
 	cols  []u32
 }

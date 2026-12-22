@@ -13,7 +13,7 @@ fn lex_all(src string) []Token {
 	return out
 }
 
-// Golden için: ident/number/at_ident metniyle, diğerleri yalnız tür adıyla.
+// For the golden comparison: ident/number/at_ident with their text; the others by kind name only.
 fn render(src string) string {
 	mut parts := []string{}
 	for t in lex_all(src) {
@@ -26,7 +26,7 @@ fn render(src string) string {
 	return parts.join(' ')
 }
 
-const spec_example = '// cana göre renk, sıfırda sil
+const spec_example = '// color by health, delete at zero
 @event on_tick(e) with Health, Sprite {
     hp := e.Health.hp
     if hp <= 0 {
@@ -55,7 +55,7 @@ fn test_spec_example_golden() {
 
 fn test_line_col_crlf_tab() {
 	toks := lex_all('a\r\n\tb  c\r\nd')
-	// sütun bayt sayar ve 1'den başlar; tab = 1 bayt
+	// the column counts bytes and starts at 1; tab = 1 byte
 	assert toks[0].line == 1 && toks[0].col == 1
 	assert toks[1].line == 2 && toks[1].col == 2
 	assert toks[2].line == 2 && toks[2].col == 5
@@ -64,7 +64,7 @@ fn test_line_col_crlf_tab() {
 }
 
 fn test_unterminated_block_comment() {
-	toks := lex_all('a /* yok\nbitmez')
+	toks := lex_all('a /* unclosed\nnever ends')
 	assert toks[0].kind == .ident
 	assert toks[1].kind == .error
 	assert toks[1].start == 2 && toks[1].line == 1 && toks[1].col == 3
@@ -79,7 +79,7 @@ fn test_non_ascii_outside_comment_is_error() {
 	toks := lex_all('a ğ b')
 	assert toks[1].kind == .error
 	assert toks[1].start == 2
-	// hata tek bayt ilerler, akış devam eder
+	// the error advances one byte; the stream continues
 	assert render('a ğ') == 'ident(a) error error eof'
 }
 

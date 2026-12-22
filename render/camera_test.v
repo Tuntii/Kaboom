@@ -2,7 +2,7 @@ module render
 
 import math
 
-// Yükseklik 220 m; genişlik en-boy oranıyla gelir. Ölçek NDC'ye dönüşüm katsayısıdır.
+// Height 220 m; the width comes from the aspect ratio. The scale is the conversion factor to NDC.
 fn scale_is_none(width int, height int) bool {
 	Camera{}.scale(width, height) or { return true }
 	return false
@@ -15,7 +15,7 @@ fn test_camera_scale_rejects_zero_size() {
 
 fn test_camera_scale_matches_aspect() {
 	sx, sy := Camera{}.scale(1280, 720) or {
-		assert false, 'gecerli boyutta none dondu'
+		assert false, 'none was returned for a valid size'
 		return
 	}
 	assert math.abs(sy - f32(2.0 / 220.0)) < 1e-6
@@ -27,7 +27,7 @@ fn scale_none_for_view_h(view_h f32) bool {
 	return false
 }
 
-// Yükseklik sıfır, negatif ya da sonlu değilse ölçek üretilmez (NDC bölmesi bozulmasın).
+// If the height is zero, negative or not finite, no scale is produced (so the NDC division is not broken).
 fn test_scale_rejects_nonpositive_view_h() {
 	assert scale_none_for_view_h(0)
 	assert scale_none_for_view_h(-1)

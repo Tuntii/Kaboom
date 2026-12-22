@@ -2,8 +2,8 @@ module render
 
 import ui
 
-// Örnek verisi doğrudan ui.DrawCmd (72 bayt): öznitelik ofsetleri struct alanlarıyla birebir.
-// Renk bellekte AA BB GG RR; .abgr ile RGBA'ya çevrilir.
+// Instance data is a ui.DrawCmd directly (72 bytes): attribute offsets match the struct fields exactly.
+// The color is stored as AA BB GG RR in memory; .abgr converts it to RGBA.
 const ui_vs = '#version 330 core
 layout(location = 0) in vec4 a_rect;
 layout(location = 1) in vec4 a_uv;
@@ -48,7 +48,7 @@ flat in vec2 v_rb;
 flat in uint v_kind;
 out vec4 frag;
 void main() {
-    // gl_FragCoord alt-sol köken; kırpma ve SDF y-aşağı piksel uzayında.
+    // gl_FragCoord has a bottom-left origin; clipping and the SDF are in y-down pixel space.
     vec2 fp = vec2(gl_FragCoord.x, u_fb.y - gl_FragCoord.y);
     if (fp.x < v_clip.x || fp.y < v_clip.y || fp.x >= v_clip.z || fp.y >= v_clip.w) discard;
     if (v_kind == 1u) {
@@ -60,14 +60,14 @@ void main() {
     vec2 q = abs(fp - (v_rect.xy + half_size)) - (half_size - r);
     float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
     float outer = clamp(0.5 - d, 0.0, 1.0);
-    // Kenarlık içte: iç şekil dış şeklin border kadar küçültülmüşü; border 0 ise dolgu.
+    // The border is inside: the inner shape is the outer shape shrunk by the border; with border 0 it is a fill.
     float inner = v_rb.y > 0.0 ? clamp(0.5 - (d + v_rb.y), 0.0, 1.0) : 1.0;
     vec4 col = mix(v_border_color, v_color, inner);
     frag = vec4(col.rgb, col.a * outer);
 }
 '
 
-// Tüm UI komutları tek instanced çizimle; atlas tek kanallı (GL_R8).
+// All UI commands in one instanced draw; the atlas is single-channel (GL_R8).
 pub struct UiRenderer {
 mut:
 	program u32
@@ -79,13 +79,13 @@ mut:
 	draws   u64
 }
 
-// Kurulum: program, VAO (72 baytlık örnek kaydı), atlas dokusu. Tick dışıdır.
+// Setup: program, VAO (the 72-byte instance record), atlas texture. Outside the tick.
 pub fn UiRenderer.new(max_cmds u32) !UiRenderer {
 	if !gl_ready() {
-		return error('GL hazir degil: load_gl basarisiz ya da cagrilmadi')
+		return error('GL not ready: load_gl failed or was not called')
 	}
 	if max_cmds == 0 {
-		return error('kapasite 0 olamaz')
+		return error('capacity cannot be 0')
 	}
 	program := compile_program(ui_vs, ui_fs)!
 	use_program(program)
@@ -124,20 +124,20 @@ fn ui_attrib(index u32, size int, typ u32, normalized u8, stride int, off int) {
 	vertex_attrib_divisor(index, 1)
 }
 
-// Atlas pikselleri (tek kanal, satır sırası üstten alta). Piksel tamponu w*h'den kısa olamaz.
+// Atlas pixels (single channel, row order top to bottom). The pixel buffer cannot be shorter than w*h.
 pub fn (mut r UiRenderer) upload_atlas(w int, h int, pixels []u8) {
 	assert pixels.len >= w * h
 	bind_texture(gl_texture_2d, r.tex)
 	pixel_storei(gl_unpack_alignment, 1)
 	tex_image_2d(gl_texture_2d, 0, int(gl_r8), w, h, 0, gl_red, gl_unsigned_byte, pixels.data)
-	// Glifler tam piksele oturur; doğrusal örnekleme merkezlerde birebir değerdir.
+	// Glyphs snap to whole pixels; linear sampling gives the exact value at the centers.
 	tex_parameteri(gl_texture_2d, gl_texture_min_filter, int(gl_linear))
 	tex_parameteri(gl_texture_2d, gl_texture_mag_filter, int(gl_linear))
 	tex_parameteri(gl_texture_2d, gl_texture_wrap_s, int(gl_clamp_to_edge))
 	tex_parameteri(gl_texture_2d, gl_texture_wrap_t, int(gl_clamp_to_edge))
 }
 
-// Tek glBufferSubData ve tek glDrawArraysInstanced. Temizlemez; boş listede çizim yapılmaz.
+// A single glBufferSubData and a single glDrawArraysInstanced. It does not clear; nothing is drawn for an empty list.
 pub fn (mut r UiRenderer) draw(list &ui.DrawList, fb_w int, fb_h int) {
 	n := if list.len() > r.cap { r.cap } else { list.len() }
 	if n == 0 {
@@ -158,12 +158,12 @@ pub fn (mut r UiRenderer) draw(list &ui.DrawList, fb_w int, fb_h int) {
 	r.draws++
 }
 
-// Kümülatif instanced çizim çağrısı sayısı.
+// Cumulative count of instanced draw calls.
 pub fn (r &UiRenderer) draw_calls() u64 {
 	return r.draws
 }
 
-// Kaynakları serbest bırakır; tekrar çağrılabilir. Context canlıyken çağrılmalı.
+// Frees the resources; can be called again. Must be called while the context is alive.
 pub fn (mut r UiRenderer) close() {
 	if r.tex != 0 {
 		delete_texture(r.tex)

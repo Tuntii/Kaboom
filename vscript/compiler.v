@@ -2,14 +2,14 @@ module vscript
 
 import ecs
 
-// Yerleşik: listedeki sıra builtin id'sidir (CALL_BUILTIN B). VM ve dil belgesi aynı listeyi kullanır;
-// id kararlıdır, yeni yerleşik yalnız sona eklenir.
+// Builtins: the position in this list is the builtin id (CALL_BUILTIN B). The VM and the language reference use
+// the same list; ids are stable, and new builtins are only appended.
 pub struct Builtin {
 pub:
 	name     string
 	arity    int
-	comp_arg bool // 2. argüman bileşen adı: i32 bileşen id sabitine derlenir
-	key_arg  bool // 1. argüman tek tırnaklı tuş adı: i32 input_keys indeksi sabitine derlenir
+	comp_arg bool // 2nd argument is a component name: compiled to an i32 component id constant
+	key_arg  bool // 1st argument is a single-quoted key name: compiled to an i32 constant, an index into input_keys
 }
 
 pub const builtins = [
@@ -79,19 +79,20 @@ pub const builtins = [
 	},
 ]
 
-// key() tuş adları; bit i (Vm.input_mask) ve Input bileşeninin i. alanı input_keys[i]'dir (ecs.input_fields ile aynı sıra).
+// key() key names; bit i (Vm.input_mask) and the i-th field of the Input component is input_keys[i] (same order
+// as ecs.input_fields).
 pub const input_keys = ['left', 'right', 'up', 'down', 'action', 'restart']
 
 const event_names = ['on_tick', 'on_spawn', 'on_collision']
 const max_regs = 256
-// İç içe blok ve ifade sınırları (ayrı sayaçlar): derin özyineleme yığını taşırmasın.
+// Nesting limits for blocks and expressions (separate counters): deep recursion must not overflow the stack.
 const max_block_depth = 256
 const max_expr_depth = 256
-// Tekli operatörün işleneni: yalnız '.' ondan sıkı bağlar.
+// Operand of a unary operator: only '.' binds tighter.
 const unary_bp = 6
 
 struct Local {
-	name  string // '' = gizli (for aralığının üst sınırı), adla bulunmaz
+	name  string // '' = hidden (the upper bound of a for range), not found by name
 	depth int
 }
 
@@ -101,8 +102,8 @@ mut:
 	conts  []int
 }
 
-// Tek geçiş: token akışından doğrudan bytecode. Kayıtçılar yığın gibi: yerel i = kayıtçı i,
-// geçiciler yerellerin üstünde; her deyim sonunda free_reg yerel sayısına döner.
+// Single pass: bytecode is emitted directly from the token stream. Registers work like a stack: local i = register i,
+// temporaries sit above the locals; free_reg drops back to the local count at the end of every statement.
 struct Compiler {
 	reg &ecs.Registry
 mut:
@@ -112,7 +113,7 @@ mut:
 	ch         Chunk
 	errors     []CompileError
 	panic_mode bool
-	err_pos    u32 // panik başlatan tokenın konumu; sync bunun ötesindeki satır başında durur
+	err_pos    u32 // position of the token that triggered panic mode; sync stops at the start of a line past it
 	locals     []Local
 	scope      int
 	free_reg   int
@@ -122,20 +123,22 @@ mut:
 	expr_depth  int
 	assigned   bool
 	kmap       map[u64]int
-	ncomp_decl int // @component blok sayısı (kayıtta zaten olanlar dahil)
+	ncomp_decl int // number of @component blocks (including the ones already in the registry)
 	redefine   bool  // CompileOpts.redefine
-	seen       []ecs.ComponentSchema // bu dosyada kayıttaki adla bildirilen bloklar (yalnız redefine kipi)
-	used       []u16 // kayıttan çözülen bileşen id'leri (yalnız redefine kipinde tutulur)
+	seen       []ecs.ComponentSchema // blocks in this file declared with names already in the registry (redefine mode only)
+	used       []u16 // component ids resolved from the registry (kept only in redefine mode)
 }
 
 pub struct CompileOpts {
 pub:
-	// true: düzeni değişen mevcut betik bileşeni E_COMPONENT_CONFLICT yerine Chunk.redefined'a girer (sıcak yeniden yükleme).
+	// true: a redefinition with a different layout of an existing script component goes to Chunk.redefined instead
+	// of E_COMPONENT_CONFLICT (for a hot reload).
 	redefine bool
 }
 
 fn new_compiler(src string, reg &ecs.Registry) Compiler {
-	// Kod, satır ve sütun dizileri buyruk başına birer öğe taşır; tahmin kaynak baytı + pay (aşılırsa dizi büyür).
+	// Code, line and column arrays take one element per instruction; the estimate is source bytes + margin (if it is
+	// exceeded, the array grows).
 	mut ch := Chunk{
 		code:     []u32{cap: src.len + 32}
 		lines:    []u32{cap: src.len + 32}
@@ -145,7 +148,7 @@ fn new_compiler(src string, reg &ecs.Registry) Compiler {
 		handlers: []Handler{cap: 4}
 	}
 	return Compiler{
-		reg:    unsafe { reg } // Compiler yalnız compile süresince yaşar
+		reg:    unsafe { reg } // The compiler only lives during compile
 		lex:    new_lexer(src)
 		ch:     ch
 		errors: []CompileError{cap: max_errors}
@@ -156,8 +159,8 @@ fn new_compiler(src string, reg &ecs.Registry) Compiler {
 	}
 }
 
-// Derleme tick dışında çalışır; chunk dizileri V dizileridir. name şimdilik kullanılmaz
-// (hata nesnesine dosya adını çağıran ekler).
+// Compile runs outside the tick; chunk arrays are V arrays. name is unused for now
+// (the caller adds the file name to the error object).
 pub fn compile(name string, src string, reg &ecs.Registry) CompileResult {
 	return compile_with(name, src, reg, CompileOpts{})
 }
@@ -197,7 +200,8 @@ pub fn compile_with(name string, src string, reg &ecs.Registry, opts CompileOpts
 	}
 }
 
-// Derleyicinin geçici dizileri (sonuca girmeyenler). seen yalnız kaynağa bakan dizeler taşır: yalnız diziler bırakılır.
+// The compiler's scratch arrays (the ones not in the result). seen only holds strings that point into the
+// source: only the arrays are freed.
 fn (mut c Compiler) free_scratch() {
 	unsafe {
 		c.locals.free()
@@ -215,7 +219,7 @@ fn (mut c Compiler) free_scratch() {
 	}
 }
 
-// Hata yolunda: yarım kalmış chunk'ın tüm V heap'i (sonuç yalnız hata taşır).
+// On the error path: the whole V heap of the half-built chunk (the result carries only the error).
 fn (mut c Compiler) free_chunk_parts() {
 	unsafe {
 		for cs in c.ch.components {
@@ -238,7 +242,7 @@ fn (mut c Compiler) free_chunk_parts() {
 	}
 }
 
-// Kendi dizelerine sahip bileşen şeması (own_schema çıktısı) tamamen bırakılır.
+// A component schema that owns its strings (own_schema copy) is freed completely.
 fn free_owned_schema(cs ecs.ComponentSchema) {
 	unsafe {
 		cs.name.free()
@@ -251,7 +255,8 @@ fn free_owned_schema(cs ecs.ComponentSchema) {
 	}
 }
 
-// Kaynağa bakan dizeleri V heap kopyalarına çevirir: Chunk'a girecek şemalar kaynaktan ve derleyiciden bağımsız olmalı.
+// Turns source-referring strings into V heap copies: what goes into the Chunk must be independent of the source
+// and the compiler.
 fn own_schema(cs ecs.ComponentSchema) ecs.ComponentSchema {
 	mut fields := []ecs.FieldSchema{cap: cs.fields.len}
 	for f in cs.fields {
@@ -269,14 +274,14 @@ fn own_schema(cs ecs.ComponentSchema) ecs.ComponentSchema {
 	}
 }
 
-// -gc none altında dizi büyümesi eski tamponu sızdırır: diziler new_compiler'da kaynak boyutuna göre önceden ayrılır
-// ve bu yol yalnız tahmin aşılırsa çalışır.
-// shortcut: tahmin aşılınca eski tampon sızar (yalnız olağandışı büyük betik); gerekirse elle büyütüp eskiyi bırak.
+// Under -gc none, array growth leaks the old buffer: arrays are preallocated in new_compiler by source size, and
+// this path runs only when the estimate is exceeded. shortcut: the old buffer leaks once the estimate is
+// exceeded (only for unusually large scripts), upgrade: grow and free it by hand if needed.
 fn grow_push[T](mut a []T, v T) {
 	a << v
 }
 
-// ---- token ve hata ----
+// ---- token and error ----
 
 fn (mut c Compiler) advance() {
 	c.prev = c.cur
@@ -295,13 +300,13 @@ fn (c &Compiler) peek_kind() TokKind {
 }
 
 fn (c &Compiler) tok_str(t Token) string {
-	return if t.kind == .eof { 'dosya sonu' } else { "'${c.lex.text(t)}'" }
+	return if t.kind == .eof { 'end of file' } else { "'${c.lex.text(t)}'" }
 }
 
-// Anlam hatası: ayrıştırma sağlam kalır, panik moduna girilmez.
+// Semantic error: parsing continues; panic mode is not entered.
 fn (mut c Compiler) add_err(t Token, code ErrCode, msg string, hint string) {
 	if c.panic_mode || c.errors.len >= max_errors {
-		// Atılan ileti ve ipucu çağıranın V heap dizeleridir (sabitler bırakılmaz).
+		// The discarded message and hint are the caller's V heap strings (constants are not freed).
 		unsafe {
 			msg.free()
 			hint.free()
@@ -318,7 +323,7 @@ fn (mut c Compiler) add_err(t Token, code ErrCode, msg string, hint string) {
 	})
 }
 
-// Sözdizimi hatası: deyim sınırına kadar sonraki hatalar susturulur.
+// Syntax error: later errors are silenced until the end of the statement.
 fn (mut c Compiler) syntax(t Token, code ErrCode, msg string) {
 	if !c.panic_mode {
 		c.err_pos = t.start
@@ -333,13 +338,13 @@ fn (mut c Compiler) expect(k TokKind, what string) bool {
 		return true
 	}
 	ts := c.tok_str(c.cur)
-	c.syntax(c.cur, .e_syntax, fill2(msg_expect, 'ne', what, 'bulunan', ts))
+	c.syntax(c.cur, .e_syntax, fill2(msg_expect, 'what', what, 'found', ts))
 	unsafe { ts.free() }
 	return false
 }
 
-// Panik sonrası: aynı derinlikteki '}'a, yeni satırdaki deyime ya da '@'a kadar atla.
-// Hata tokenının kendisi satır başındaysa tüketilir; yoksa aynı deyim sonsuza dek tekrar ederdi.
+// Panic recovery: skip to the '}' at the same depth, or to a statement on a new line, or to an '@'.
+// If the error token itself starts a line, it is skipped; otherwise the same statement would repeat forever.
 fn (mut c Compiler) sync() {
 	mut depth := 0
 	for c.cur.kind != .eof {
@@ -357,14 +362,14 @@ fn (mut c Compiler) sync() {
 		}
 		c.advance()
 	}
-	// dosya sonunda panik açık kalır: kapanmayan her blok için ayrı "'}' bekleniyor" üretilmesin
+	// At end of file panic mode stays on: each unclosed block must not produce its own "'}' expected".
 	if c.cur.kind != .eof {
 		c.panic_mode = false
 	}
 }
 
-// Levenshtein mesafesi, yığın dizisiyle (strings.levenshtein_distance her çağrıda V heap dizisi ayırıp sızdırır).
-// 63 bayttan uzun adlar için sınırı aşan büyük bir değer döner (öneri verilmez).
+// Levenshtein distance using a stack array (strings.levenshtein_distance allocates and leaks a V heap array on every
+// call). For names longer than 63 bytes a large value beyond the limit is returned (no suggestion is given).
 fn edit_distance(a string, b string) int {
 	if a.len > 63 || b.len > 63 {
 		return 1000
@@ -393,7 +398,8 @@ fn edit_distance(a string, b string) int {
 	return row[b.len]
 }
 
-// En yakın aday: öneriler tek tek sunulur (aday dizisi ayrılmaz); sonuç çağıranın V heap kopyasıdır.
+// The nearest candidate: suggestions are offered one at a time (no candidate array is allocated); the
+// result is a V heap copy owned by the caller.
 struct Near {
 	name string
 mut:
@@ -423,7 +429,7 @@ fn nearest(name string, cands []string) string {
 	return n.result()
 }
 
-// ---- emit, kayıtçı, tablolar ----
+// ---- emit, registers, tables ----
 
 fn (mut c Compiler) emit(i u32, t Token) int {
 	grow_push(mut c.ch.code, i)
@@ -440,7 +446,7 @@ fn (mut c Compiler) emit_jump(op Opcode, a int, t Token) int {
 	return c.emit(encode_abx(op, u8(a), 0), t)
 }
 
-// encode_asbx aralık dışında panikler; önce fits_sbx ile hata üretilir.
+// encode_asbx panics outside the range; fits_sbx is checked first and a compile error is reported.
 fn (mut c Compiler) patch(at int, target int, t Token) {
 	off := target - (at + 1)
 	if !fits_sbx(off) {
@@ -473,14 +479,14 @@ fn (mut c Compiler) alloc() int {
 	return r
 }
 
-// Yalnız tepedeki geçici serbest kalır; yereller kendi kayıtçısında yaşar.
+// Only the temporary on top is freed; locals live in their own registers.
 fn (mut c Compiler) release(r int) {
 	if r >= c.locals.len && r == c.free_reg - 1 {
 		c.free_reg--
 	}
 }
 
-// Değeri bir sonraki kayıtçıya getirir: tepedeki geçiciyse yerinde bırakır, değilse kopyalar.
+// Moves the value into the next register: if it is the temporary on top it stays in place; otherwise it is copied.
 fn (mut c Compiler) to_next(r int, t Token) int {
 	if r >= c.locals.len && r == c.free_reg - 1 {
 		return r
@@ -510,7 +516,7 @@ fn (mut c Compiler) load_const(v Value, t Token) int {
 	return dst
 }
 
-// GET/SET_FIELD alan indeksini 8 bitte taşır: 256'dan fazla farklı alan sarmaz, hatadır.
+// GET/SET_FIELD holds the field index in 8 bits: more than 256 distinct fields do not fit and are an error.
 fn (mut c Compiler) field_ref(comp u16, field u16, typ ecs.FieldType, t Token) int {
 	for i, f in c.ch.fields {
 		if f.comp == comp && f.field == field {
@@ -529,7 +535,7 @@ fn (mut c Compiler) field_ref(comp u16, field u16, typ ecs.FieldType, t Token) i
 	return c.ch.fields.len - 1
 }
 
-// Kayıt, sonra dosyanın önceki @component blokları (geçici id = reg.count() + sıra).
+// Registry first, then the earlier @component blocks in the file (temporary id = reg.count() + index).
 fn (mut c Compiler) find_comp(t Token) ?u16 {
 	name := c.lex.text(t)
 	if id := c.reg.find(name) {
@@ -554,7 +560,7 @@ fn (mut c Compiler) find_comp(t Token) ?u16 {
 	for s in c.ch.components {
 		nr.offer(s.name)
 	}
-	c.add_err(t, .e_unknown_component, fill1(msg_unknown_component, 'ad', name), nr.result())
+	c.add_err(t, .e_unknown_component, fill1(msg_unknown_component, 'name', name), nr.result())
 	return none
 }
 
@@ -583,7 +589,7 @@ fn (c &Compiler) find_local(name string) int {
 fn (mut c Compiler) check_shadow(t Token) {
 	name := c.lex.text(t)
 	if c.find_local(name) >= 0 {
-		c.add_err(t, .e_shadow, fill1(msg_shadow, 'ad', name), '')
+		c.add_err(t, .e_shadow, fill1(msg_shadow, 'name', name), '')
 	}
 }
 

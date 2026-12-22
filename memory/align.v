@@ -1,7 +1,7 @@
 module memory
 
-// Hizalama matematigi, dallanmasiz. k bir 2'nin kuvveti olmali.
-// (~p + 1) = -p (mod 2^64), dolayisiyla pad_for = (-p) mod k.
+// Alignment math, branch-free. k must be a power of 2.
+// (~p + 1) = -p (mod 2^64), so pad_for = (-p) mod k.
 pub fn pad_for(p u64, k u64) u64 {
 	return (~p + 1) & (k - 1)
 }

@@ -3,13 +3,13 @@ module render
 import platform
 import ui
 
-// UI karesi 64x64; GL'de pencerenin alt-sol köşesini kullanır.
+// UI frame 64x64; on GL it uses the window's bottom-left corner.
 const ui_fb = 64
 
-// Gizli pencere + GL. Pencere yoksa test atlanır (M3 testleriyle aynı desen).
+// Hidden window + GL. Without a window the test is skipped (same pattern as the M3 tests).
 fn open_gl_window() ?platform.Window {
 	mut w := platform.Window.new(platform.WindowConfig{ visible: false, width: 200, height: 150 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return none
 	}
 	load_gl() or {
@@ -20,7 +20,7 @@ fn open_gl_window() ?platform.Window {
 	return w
 }
 
-// Tam ekran kırpmalı komut; alanlar testin gerektirdiği kadar doldurulur.
+// Full-screen clipped command; the fields are filled as far as the test needs.
 fn ui_cmd(x f32, y f32, w f32, h f32, color u32) ui.DrawCmd {
 	return ui.DrawCmd{
 		x:     x
@@ -33,7 +33,7 @@ fn ui_cmd(x f32, y f32, w f32, h f32, color u32) ui.DrawCmd {
 	}
 }
 
-// (x, y) sol üst köken; GL okuması alt-sol köken olduğundan y çevrilir.
+// (x, y) has a top-left origin; the GL read uses a bottom-left origin, so y is flipped.
 fn ui_px(x int, y int) (int, int, int) {
 	return gl_px(x, ui_fb - 1 - y)
 }
@@ -68,7 +68,7 @@ fn test_rect_fill_and_rounded_corner() {
 	finish()
 	cr, cg, cb := ui_px(32, 32)
 	assert cr >= 254 && cg <= 1 && cb <= 1
-	// Yuvarlak köşenin dışında kalan piksel siyah kalmalı.
+	// Pixels outside the rounded corner must stay black.
 	kr, kg, kb := ui_px(9, 9)
 	assert kr <= 8 && kg <= 8 && kb <= 8
 }
@@ -173,7 +173,7 @@ fn test_one_draw_call_per_frame() {
 	assert r.draw_calls() == before + 1
 }
 
-// Bölge dışındaki piksel korunur; bölge içi surface_0 ile temizlenir.
+// Pixels outside the region are kept; inside the region they are cleared with surface_0.
 fn test_draw_viewport_only_touches_region() {
 	mut w := open_gl_window() or { return }
 	defer { w.close() }
@@ -190,12 +190,12 @@ fn test_draw_viewport_only_touches_region() {
 	finish()
 	or_, og, ob := gl_px(48, 32)
 	assert or_ <= 1 && og <= 1 && ob >= 254
-	// Sol üst köken (16, 32) → GL (16, ch-33); surface_0 = 0x111214.
+	// Top-left origin (16, 32) → GL (16, ch-33); surface_0 = 0x111214.
 	ir, ig, ib := gl_px(16, ch - 1 - 32)
 	assert near(ir, 0x11) && near(ig, 0x12) && near(ib, 0x14)
 }
 
-// Önceki viewport yarım yükseklikte kalmış olsa da bölge fb_h'ye göre (üst-sol 32x32) temizlenir.
+// Even if the previous viewport was half the height, the region is cleared according to fb_h (top-left 32x32).
 fn test_draw_viewport_uses_fb_h_not_current_viewport() {
 	mut w := open_gl_window() or { return }
 	defer { w.close() }
@@ -210,14 +210,14 @@ fn test_draw_viewport_uses_fb_h_not_current_viewport() {
 	viewport(0, 0, cw, ch / 2)
 	r.draw_viewport(Camera{ view_h: 100 }, 0, 0, 32, 32, ch, 0)
 	finish()
-	// Üst-sol bölge (16, 16) değişmiş olmalı; alt-sol (16, 16) GL'de mavi kalmalı.
+	// The top-left region (16, 16) must have changed; the bottom-left (16, 16) must stay blue in GL.
 	tr, tg, tb := gl_px(16, ch - 1 - 16)
 	assert near(tr, 0x11) && near(tg, 0x12) && near(tb, 0x14)
 	br, bg, bb := gl_px(16, 16)
 	assert br <= 1 && bg <= 1 && bb >= 254
 }
 
-// Bölge içindeki instance çizilir; bölge dışına taşmaz.
+// The instance inside the region is drawn; it does not spill outside the region.
 fn test_draw_viewport_draws_instance_inside_region() {
 	mut w := open_gl_window() or { return }
 	defer { w.close() }
@@ -230,7 +230,7 @@ fn test_draw_viewport_draws_instance_inside_region() {
 	clear_color(0, 0, 0, 1)
 	clear(gl_color_buffer_bit)
 	mut buf := r.payload()
-	// rgba bellekte R,G,B,A: kırmızı = 0xFF000000 | 0xFF.
+	// In memory rgba is R,G,B,A: red = 0xFF000000 | 0xFF.
 	buf[0] = InstancePayload{
 		x:    0
 		y:    0
@@ -242,7 +242,7 @@ fn test_draw_viewport_draws_instance_inside_region() {
 	finish()
 	cr, cg, cb := gl_px(16, ch - 1 - 16)
 	assert cr >= 254 && cg <= 1 && cb <= 1
-	// Bölge dışı (48, 16) siyah kalmalı.
+	// (48, 16), outside the region, must stay black.
 	or_, og, ob := gl_px(48, ch - 1 - 16)
 	assert or_ <= 1 && og <= 1 && ob <= 1
 }

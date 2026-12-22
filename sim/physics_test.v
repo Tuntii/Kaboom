@@ -8,11 +8,11 @@ import memory
 import os
 
 
-// Test için bellek ayırır ve Sim kurar; bölge çağıran tarafından serbest bırakılır.
+// Allocates memory for the test and sets up a Sim; the region is released by the caller.
 fn open_sim(cfg Config) (Sim, &u8) {
 	reg := ecs.core_registry() or { panic(err) }
 	need := cfg.bytes_needed(&reg)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, need)
 	s := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
 	return s, region
@@ -23,12 +23,13 @@ fn read_f32(s &Sim, e ecs.EntityID, comp u16, field u16) f32 {
 	return math.f32_from_bits(u32(bits))
 }
 
-// Alan indeksleri bileşen bildirim sırasıdır (ecs/core.v): Transform x,y; Body vx,vy; Dynamics ax,ay,mass,damping; Collider radius,restitution; Wall hx,hy.
+// Field indices are component declaration order (ecs/core.v): Transform x,y; Body vx,vy; Dynamics ax,ay,mass,damping;
+// Collider radius,restitution; Wall hx,hy.
 fn set_f32(mut s Sim, e ecs.EntityID, comp u16, field u16, v f32) {
 	s.world.set_field(e, comp, field, u64(math.f32_bits(v)))
 }
 
-// Transform + Body + Collider + Dynamics (ay yerçekimi, kütle 0 → 1 kg).
+// Transform + Body + Collider + Dynamics (ay gravity, mass 0 → 1 kg).
 fn add_disc(mut s Sim, x f32, y f32, r f32, rest f32) ecs.EntityID {
 	e := s.world.spawn() or { panic('spawn none') }
 	s.world.add_component(e, ecs.transform_id)
@@ -53,7 +54,7 @@ fn add_wall(mut s Sim, cx f32, cy f32, hx f32, hy f32) {
 	set_f32(mut s, e, ecs.wall_id, 1, hy)
 }
 
-// İç ölçü 4 × 6 m: x ∈ [-2, 2], y ∈ [0, 6]. Dört duvar (zemin, tavan, sol, sağ).
+// Inner size 4 × 6 m: x ∈ [-2, 2], y ∈ [0, 6]. Four walls (ground, ceiling, left, right).
 fn add_box(mut s Sim) {
 	add_wall(mut s, 0, -0.5, 2.5, 0.5)
 	add_wall(mut s, 0, 6.5, 2.5, 0.5)
@@ -61,7 +62,7 @@ fn add_box(mut s Sim) {
 	add_wall(mut s, 2.5, 3, 0.5, 3.5)
 }
 
-// n daire: r 0.05–0.15 (LCG, tohum 42); 12 sütunlu kafes, aralık 0.3 m, başlangıçta örtüşme yok.
+// n circles: r 0.05–0.15 (LCG, seed 42); a 12-column lattice, spacing 0.3 m, no overlap at the start.
 fn build_stack(mut s Sim, n int) []ecs.EntityID {
 	mut ids := []ecs.EntityID{}
 	mut seed := u32(42)
@@ -99,7 +100,8 @@ mut:
 	escaped     int
 }
 
-// 1200 tick; son 120 tickte en yüksek hız, son durumda en büyük örtüşme ve kutu dışına çıkan daire sayısı.
+// 1200 ticks; the highest speed over the last 120 ticks, the largest overlap in the final state, and the number of
+// circles that escaped the box.
 fn run_stack(iterations u32) StackResult {
 	cfg := Config{
 		capacity:        256
@@ -152,14 +154,14 @@ fn stack_ok(r StackResult) bool {
 fn test_stack_settles() {
 	mut r := run_stack(4)
 	if !stack_ok(r) {
-		eprintln('iterations 4: max_speed=${r.max_speed} max_overlap=${r.max_overlap} escaped=${r.escaped}; 8 deneniyor')
+		eprintln('iterations 4: max_speed=${r.max_speed} max_overlap=${r.max_overlap} escaped=${r.escaped}; trying 8')
 		r = run_stack(8)
 	}
-	eprintln('stack sonuc: max_speed=${r.max_speed} max_overlap=${r.max_overlap} escaped=${r.escaped}')
+	eprintln('stack result: max_speed=${r.max_speed} max_overlap=${r.max_overlap} escaped=${r.escaped}')
 	assert stack_ok(r)
 }
 
-// Aynı sahne, 300 tick; skaler ve AVX2 durum karması bit-eşit olmalı. tcc'de AVX2 derlenmez: atlanır.
+// Same scene, 300 ticks; the scalar and AVX2 state hashes must be bit-equal. AVX2 is not compiled under tcc: skipped.
 fn run_scene_hash(simd kernels.Simd, ticks int) u64 {
 	cfg := Config{
 		capacity:        256
@@ -179,7 +181,7 @@ fn run_scene_hash(simd kernels.Simd, ticks int) u64 {
 
 fn test_scalar_equals_avx2_300_ticks() {
 	if !kernels.has_avx2() {
-		eprintln('atlandi: AVX2 yok (tcc ya da desteksiz CPU)')
+		eprintln('skipped: no AVX2 (tcc or CPU without support)')
 		return
 	}
 	assert run_scene_hash(.scalar, 300) == run_scene_hash(.avx2, 300)
@@ -189,7 +191,8 @@ fn test_same_seed_same_hash() {
 	assert run_scene_hash(.auto, 300) == run_scene_hash(.auto, 300)
 }
 
-// 10 üst üste daire, contact_capacity 4: 45 temas üretilir, 41'i düşer; durum karması iki koşuda aynı.
+// 10 overlapping circles, contact_capacity 4: the contacts that do not fit are dropped and counted; the state hash is
+// the same in both runs.
 fn overflow_run() (u64, u32) {
 	cfg := Config{
 		capacity:         16
@@ -267,7 +270,7 @@ fn test_despawn_mid_run() {
 	assert s.physics_stats().dynamic == 5
 }
 
-// Pre-M5 (83b2a61) M2 senaryosunun tick 1000 hash'i: tests/scenarios/m2_agent.jsonl, id 12.
+// The tick 1000 hash of the pre-M5 (83b2a61) M2 scenario: tests/scenarios/m2_agent.jsonl, id 12.
 fn test_m2_hash_unchanged() {
 	cfg := Config{
 		capacity:        16
@@ -296,7 +299,7 @@ fn test_m2_hash_unchanged() {
 	assert s.state_hash() == u64(0x295ef060ea709c48)
 }
 
-// Kayıt ortasında başlatılan kayıt taze Sim'de replay edilince canlı hash'i vermeli (R12).
+// A recording started mid-run must give the live hash when replayed in a fresh Sim (R12).
 fn test_recording_started_mid_run_replays_to_live_hash() {
 	reg := ecs.core_registry() or { panic(err) }
 	path := os.join_path(os.temp_dir(), 'vcore_sim_warm_mid_run.vcrc')

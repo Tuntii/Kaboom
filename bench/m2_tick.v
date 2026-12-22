@@ -9,21 +9,21 @@ import cmd
 import sim
 import bench.benchkit
 
-// M2 benchmark: 100k varlik uzerinde tick, komut flush ve durum hash'i. Veri splitmix64 ile tohumdan uretilir.
+// M2 benchmark: tick over 100k entities, command flush and state hash. Data is generated from a seed with splitmix64.
 const suite_name = 'm2_tick'
 const seed = u64(0x5EED)
 const entity_count = u32(100_000)
 const queue_capacity = u32(131_072)
 const warmup = 10
 const iterations = 200
-// Determinizm kontrolunde her Sim'in kac adim kosacagi.
+// Number of steps each Sim runs in the determinism check.
 const det_steps = 1000
 const fld_x = u16(0)
 const fld_y = u16(1)
 const fld_vx = u16(0)
 const fld_vy = u16(1)
 
-// Splitmix64 durumu. Ayni tohum ayni diziyi uretir.
+// splitmix64 state. The same seed produces the same sequence.
 struct Rng {
 mut:
 	state u64
@@ -37,7 +37,7 @@ fn (mut r Rng) next() u64 {
 	return z ^ (z >> 31)
 }
 
-// [lo, hi) araliginda f32. Ust 24 bit kullanilir; bolen 2^24 oldugu icin kesin.
+// f32 in [lo, hi). Uses the top 24 bits; exact because the divisor is 2^24.
 fn (mut r Rng) f32_in(lo f32, hi f32) f32 {
 	x := r.next()
 	return lo + (hi - lo) * f32(u32(x >> 40)) / f32(1 << 24)
@@ -62,22 +62,22 @@ fn set_cmd(comp u16, field u16, e ecs.EntityID, v f32) cmd.Command {
 	}
 }
 
-// Komutlari kuyruk kapasitesi kadar parcalar halinde iter: push, flush. Her batch tamamen ok olmali.
+// Pushes the commands in chunks of the queue capacity, flushing after each chunk. Each batch must be fully accepted.
 fn push_batched(mut s sim.Sim, cmds []cmd.Command) {
 	for start := 0; start < cmds.len; start += int(queue_capacity) {
 		end := if start + int(queue_capacity) < cmds.len { start + int(queue_capacity) } else { cmds.len }
 		for i in start .. end {
 			if s.push(cmds[i]) != .ok {
-				panic('komut kuyruga sigmadi')
+				panic('command did not fit in the queue')
 			}
 		}
 		if s.flush() != u32(end - start) {
-			panic('komut batch: beklenenden az ok')
+			panic('command batch: fewer accepted than expected')
 		}
 	}
 }
 
-// Kurulum: varlik ac (spawn sonuclarindan id oku), sonra Transform + Body ve alanlari yaz.
+// Setup: spawn entities (read the ids from the spawn results), then write Transform + Body and their fields.
 fn setup(mut s sim.Sim, mut rng Rng) []ecs.EntityID {
 	mut ids := []ecs.EntityID{len: int(entity_count)}
 	for base := 0; base < int(entity_count); base += int(queue_capacity) {
@@ -88,16 +88,16 @@ fn setup(mut s sim.Sim, mut rng Rng) []ecs.EntityID {
 		}
 		for _ in base .. end {
 			if s.push(cmd.Command{ kind: .spawn, source: .editor }) != .ok {
-				panic('spawn kuyruga sigmadi')
+				panic('spawn did not fit in the queue')
 			}
 		}
 		if s.flush() != u32(end - base) {
-			panic('spawn: beklenenden az ok')
+			panic('spawn: fewer accepted than expected')
 		}
 		for i in base .. end {
 			r := s.queue.result(u32(i - base))
 			if r.status != .ok {
-				panic('spawn basarisiz')
+				panic('spawn failed')
 			}
 			ids[i] = r.entity
 		}
@@ -126,15 +126,15 @@ fn setup(mut s sim.Sim, mut rng Rng) []ecs.EntityID {
 	return ids
 }
 
-// Ayni tohumla bir Sim kurar, det_steps adim kosar ve durum hash'ini doner. Bellek kosu sonunda birakilir.
+// Builds one Sim from the same seed, runs det_steps steps and returns the state hash. The memory is released at the end of the run.
 fn determinism_run(reg &ecs.Registry) u64 {
 	region_size := config().bytes_needed(reg)
-	region := memory.reserve(region_size) or { panic('determinizm: bolge ayrilamadi') }
+	region := memory.reserve(region_size) or { panic('determinism: could not reserve region') }
 	defer {
 		memory.release(region)
 	}
 	mut arena := memory.LinearArena.new(region, region_size)
-	mut s := sim.Sim.new(mut arena, reg, config()) or { panic('determinizm: sim kurulamadi') }
+	mut s := sim.Sim.new(mut arena, reg, config()) or { panic('determinism: could not build sim') }
 	mut rng := Rng{
 		state: seed
 	}
@@ -147,27 +147,27 @@ fn determinism_run(reg &ecs.Registry) u64 {
 
 fn main() {
 	label := if os.args.len > 1 { os.args[1] } else { 'local' }
-	reg := ecs.core_registry() or { panic('registry kurulamadi') }
+	reg := ecs.core_registry() or { panic('could not build registry') }
 
-	// Iki ayri Sim, ayni tohum: hash'ler esit olmali.
+	// Two separate Sims with the same seed: the hashes must be equal.
 	h1 := determinism_run(&reg)
 	h2 := determinism_run(&reg)
 	if h1 != h2 {
-		panic('determinizm: ayni tohum farkli hash (0x${h1:016x} != 0x${h2:016x})')
+		panic('determinism: same seed, different hash (0x${h1:016x} != 0x${h2:016x})')
 	}
-	println('determinizm: ok, ${det_steps} adim, hash 0x${h1:016x}')
+	println('determinism: ok, ${det_steps} steps, hash 0x${h1:016x}')
 
 	region_size := config().bytes_needed(&reg)
-	region := memory.reserve(region_size) or { panic('bolge ayrilamadi') }
+	region := memory.reserve(region_size) or { panic('could not reserve region') }
 	mut arena := memory.LinearArena.new(region, region_size)
-	mut s := sim.Sim.new(mut arena, &reg, config()) or { panic('sim kurulamadi') }
+	mut s := sim.Sim.new(mut arena, &reg, config()) or { panic('could not build sim') }
 	mut rng := Rng{
 		state: seed
 	}
 	ids := setup(mut s, mut rng)
 	mem := arena.used()
 
-	// Komut flush olcumu icin 100k set_field, kurulum disinda hazirlanir.
+	// 100k set_field commands for the command flush measurement are prepared outside the setup.
 	mut flush_cmds := []cmd.Command{len: int(entity_count)}
 	for i, e in ids {
 		flush_cmds[i] = set_cmd(ecs.transform_id, fld_x, e, rng.f32_in(-100.0, 100.0))
@@ -187,16 +187,16 @@ fn main() {
 		cs := unsafe { fp }
 		for i in 0 .. cs.len {
 			if m.push(unsafe { cs[i] }) != .ok {
-				panic('cmd_flush: push basarisiz')
+				panic('cmd_flush: push failed')
 			}
 		}
 		if m.flush() != entity_count {
-			panic('cmd_flush: ok sayisi beklenenden az')
+			panic('cmd_flush: fewer accepted than expected')
 		}
 	}
 	flush_stats := benchkit.measure(warmup, iterations, f_flush)
 
-	// Hash'in optimizasyonla silinmemesi icin sonuc bir hedefe yazilir.
+	// The result is written to a target so the hash is not removed by optimization.
 	mut sink := u64(0)
 	kp := &sink
 	f_hash := fn [sp, kp] () {
@@ -209,7 +209,7 @@ fn main() {
 	hash_stats := benchkit.measure(warmup, iterations, f_hash)
 
 	results := [
-		// Warmup + iterations adimdan sonraki hash; 1000 adimlik determinizm hash'i degildir.
+		// Hash after warmup + iterations steps; it is not the 1000-step determinism hash.
 		benchkit.Result{
 			name:           'tick_motion_100k'
 			entities:       entity_count
@@ -245,20 +245,20 @@ fn main() {
 		results:   results
 	}
 	dir := benchkit.results_dir()
-	path := benchkit.write_report(report, dir) or { panic('rapor yazilamadi: ${err}') }
+	path := benchkit.write_report(report, dir) or { panic('could not write report: ${err}') }
 
 	print_table(report)
-	println('rapor: ${path}')
+	println('report: ${path}')
 	if prev := benchkit.latest_report(dir, suite_name, path) {
 		println('')
-		println('onceki rapora gore (${prev.date}):')
+		println('compared to previous report (${prev.date}):')
 		print(benchkit.compare(prev, report))
 	}
 	memory.release(region)
 }
 
 fn print_table(r benchkit.Report) {
-	println('ad                       varlik   ops/ornek  medyan(ns/ornek)  p99(ns/ornek)   bellek(B)')
+	println('name                   entities ops/sample median(ns/sample)  p99(ns/sample)   memory(B)')
 	for res in r.results {
 		println('${res.name:-24} ${res.entities:6}   ${res.ops_per_sample:8}  ${res.stats.median_ns:16}  ${res.stats.p99_ns:14}   ${res.mem_bytes:9}')
 	}

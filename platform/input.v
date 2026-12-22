@@ -1,7 +1,6 @@
 module platform
 
-// Kare başına girdi anlık görüntüsü. Konum ve basılı tuşlar kalıcıdır; pressed, released,
-// wheel, vkeys ve chars her input() çağrısında sıfırlanır. Konum fiziksel piksel, istemci alanına göre.
+// Per-frame input snapshot. Position and held keys persist; pressed, released, wheel, vkeys and chars are reset on every input() call. Position is in physical pixels, relative to the client area.
 pub struct InputFrame {
 pub mut:
 	mouse_x    int
@@ -12,13 +11,13 @@ pub mut:
 	wheel      f32
 	vkeys      [16]u16
 	vkey_count int
-	vkey_repeat [16]bool // vkeys[i] otomatik tekrar mı (bit 30)
+	vkey_repeat [16]bool // whether vkeys[i] is an auto-repeat (bit 30)
 	chars      [32]u32
 	char_count int
 	ctrl       bool
 	shift      bool
 	alt        bool
-	space      bool // Boşluk basılı (tutulan durum)
+	space      bool // Space pressed (held state)
 	focused    bool
 }
 
@@ -29,7 +28,7 @@ pub enum Cursor {
 	hand
 }
 
-// Sistem imleç kimlikleri (IDC_*); Win32 LoadCursorW ile yüklenir.
+// System cursor IDs (IDC_*); loaded with Win32 LoadCursorW.
 fn cursor_idc(c Cursor) int {
 	return match c {
 		.arrow { 32512 }
@@ -39,9 +38,9 @@ fn cursor_idc(c Cursor) int {
 	}
 }
 
-// UTF-16 biriminden kod noktası üretir. Dönen ilk değer yeni bekleyen yüksek vekildir (0 = yok);
-// ikinci değer none ise henüz kod noktası yoktur. Eşleşmeyen yüksek vekil atılır, tek alçak vekil U+FFFD olur.
-// V 0.5.2 skaler mut parametreye izin vermediği için bekleyen değer döndürülür.
+// Produces a code point from a UTF-16 unit. The first returned value is the new pending high surrogate (0 = none);
+// if the second value is none, there is no code point yet. An unmatched high surrogate is dropped; a lone low surrogate becomes U+FFFD.
+// V 0.5.2 does not allow a scalar mut parameter, so the pending value is returned instead.
 pub fn utf16_combine(pending u16, unit u16) (u16, ?u32) {
 	if pending != 0 && unit >= 0xDC00 && unit <= 0xDFFF {
 		return u16(0), u32(0x10000) + ((u32(pending) - 0xD800) << 10) + (u32(unit) - 0xDC00)

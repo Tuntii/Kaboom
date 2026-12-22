@@ -13,7 +13,7 @@ pub:
 	line  u32
 }
 
-// Çalışma zamanı hatası. message sabit bir şablondur (tahsis yok); ayrıntı tipli alanlardadır.
+// Runtime error. message is a fixed template (no allocation); the detail is in the typed fields.
 pub struct RuntimeError {
 pub:
 	line    u32
@@ -29,25 +29,25 @@ pub:
 	err ?RuntimeError
 }
 
-// Kayıtçı dosyası ve log tamponu çağıranın arenasından gelir; run tahsis yapmaz.
-// dt ve tick, run'dan önce çağıran tarafından yazılır.
+// The register file and the log buffer come from the caller's arena; run does not allocate.
+// dt and tick are written by the caller before run.
 pub struct Vm {
 mut:
-	// Sıfır değerli Vm (betik çalışma zamanı henüz kurulmamış Sim) için nil; run'dan önce Vm.new ile kurulur.
+	// nil in a zero-valued Vm (a Sim whose script runtime is not set up yet); Vm.new sets it up before run.
 	regs    &Value    = unsafe { nil }
 	log_buf &LogEntry = unsafe { nil }
 	log_cap u32
-	fault   ecs.EntityID // builtin hatasında ilgili varlık
+	fault   ecs.EntityID // the entity involved in a builtin error
 pub mut:
-	// Tuş maskesi (bit i = input_keys[i]); Sim betik aşamasının başında yazar.
+	// Key mask (bit i = input_keys[i]); Sim writes it at the start of the script stage.
 	input_mask  u8
 	dt          f64
 	tick        u64
 	log_len     u32
-	log_dropped u32 // log doluyken atılan kayıt sayısı (hata değildir)
+	log_dropped u32 // number of records dropped while the log is full (not an error)
 }
 
-// Vm.new'in arenadan tüketeceği en çok bayt (hizalama payı dahil).
+// The most bytes Vm.new takes from the arena (alignment padding included).
 pub fn Vm.bytes_needed(log_capacity u32) u64 {
 	return u64(reg_count) * 8 + u64(log_capacity) * u64(sizeof(LogEntry)) + 16
 }
@@ -81,12 +81,12 @@ pub fn (mut vm Vm) clear_log() {
 	vm.log_dropped = 0
 }
 
-// Çalışma zamanı (derleme dışı) kodları: e_type..e_bad_pc aralığı ve sonradan eklenen e_capacity.
+// Runtime (non-compile) codes: the range e_type..e_bad_pc and the later-added e_capacity.
 pub fn is_runtime(code ErrCode) bool {
 	return (u8(code) >= u8(ErrCode.e_type) && u8(code) <= u8(ErrCode.e_bad_pc)) || code == .e_capacity
 }
 
-// Çalışma zamanı hata kodunun sabit mesajı; sim, apply bariyerinde reddedilen komutları buradan yazar.
+// Fixed message of a runtime error code; sim uses it to report commands rejected at the apply barrier.
 pub fn err_message(code ErrCode) string {
 	return match code {
 		.e_type { msg_rt_type }
@@ -97,7 +97,7 @@ pub fn err_message(code ErrCode) string {
 		.e_queue_full { msg_rt_queue_full }
 		.e_bad_pc { msg_rt_bad_pc }
 		.e_capacity { msg_rt_capacity }
-		else { 'çalışma zamanı hatası' }
+		else { 'runtime error' }
 	}
 }
 
@@ -137,7 +137,7 @@ fn num(v Value) f64 {
 
 struct ArithOut {
 	v  Value
-	st int // 0 tamam, 1 tip hatası, 2 sıfıra bölme
+	st int // 0 ok, 1 type error, 2 division by zero
 }
 
 fn arith(op Opcode, a Value, b Value) ArithOut {
@@ -160,7 +160,7 @@ fn arith(op Opcode, a Value, b Value) ArithOut {
 			.mul {
 				i32(u32(x) * u32(y))
 			}
-			// y == -1: i32.min / -1 taşardı; sarmalı sonuç verilir.
+			// y == -1: i32.min / -1 would overflow; the wrapped result is returned.
 			.div {
 				if y == -1 { i32(u32(0) - u32(x)) } else { x / y }
 			}
@@ -204,7 +204,7 @@ fn unbox_field(typ ecs.FieldType, bits u64) Value {
 	}
 }
 
-// Alan tipine dönüşüm; dönüşemezse none (E_TYPE).
+// Conversion to the field type; if it cannot convert, none (E_TYPE).
 fn box_field(typ ecs.FieldType, v Value) ?u64 {
 	t := tag(v)
 	match typ {
@@ -244,7 +244,7 @@ fn box_field(typ ecs.FieldType, v Value) ?u64 {
 	return none
 }
 
-// Yerleşik id'leri vscript.builtins sırasıdır (vm_test bunu doğrular).
+// Builtin ids are the order of vscript.builtins (vm_test checks this).
 const b_abs = 0
 const b_min = 1
 const b_max = 2
@@ -261,7 +261,7 @@ const b_log = 12
 const b_key = 13
 const b_clone = 14
 
-// R[a] = builtin[id](R[a+1 ..= a+argc]). Hata varsa kodu döner; yoksa none.
+// R[a] = builtin[id](R[a+1 ..= a+argc]). If there is an error, its code is returned; otherwise none.
 fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQueue, line u32) ?ErrCode {
 	regs := vm.regs
 	vm.fault = ecs.null_entity
@@ -406,8 +406,8 @@ fn (mut vm Vm) builtin(id int, a int, argc int, w &ecs.World, mut q cmd.CommandQ
 	return none
 }
 
-// h handler'ını çalıştırır. args kayıtçı 0'dan başlayarak yerellere (parametrelere) kopyalanır.
-// Hata ya da fuel bitişinde kuyruk run başındaki uzunluğa döner (atomik handler).
+// Runs handler h. args are copied into the locals (parameters) starting at register 0.
+// On error or fuel exhaustion the queue returns to its length at the start of run (atomic handler).
 pub fn (mut vm Vm) run(ch &Chunk, h &Handler, args []Value, w &ecs.World, mut q cmd.CommandQueue, fuel u32) RunResult {
 	mark := q.mark()
 	regs := vm.regs
@@ -429,7 +429,7 @@ pub fn (mut vm Vm) run(ch &Chunk, h &Handler, args []Value, w &ecs.World, mut q 
 	mut left := fuel
 	null_e := ecs.null_entity
 	for {
-		// Derleyici her handler'ı ret ile bitirir; kod dışına çıkmak bozuk chunk demektir.
+		// The compiler ends every handler with ret; leaving the code means a corrupt chunk.
 		if pc < 0 || pc >= ch.code.len {
 			return fail(mut q, mark, ch, pc, .e_bad_pc, null_e)
 		}

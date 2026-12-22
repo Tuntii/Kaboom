@@ -10,7 +10,7 @@ pub fn (mut c Context) button(label string, kind ButtonKind) bool {
 	return c.button_ex(label, kind, true)
 }
 
-// Düğme renkleri, kenarlık rengi ve kalınlığı. Devre dışı öğe accent taşımaz (birincil: surface_2 + 1 px border).
+// Button colors, border color and thickness. A disabled item carries no accent (primary: surface_2 + 1 px border).
 fn button_style(kind ButtonKind, enabled bool, t f32) (Color, Color, Color, f32) {
 	mut bg := mix(surface_2, surface_hover, t)
 	mut fg := if enabled { text_primary } else { text_muted }
@@ -63,7 +63,7 @@ pub fn (mut c Context) icon_button(label string, i Icon, active bool) bool {
 	return c.icon_button_ex(label, i, active, true)
 }
 
-// Devre dışı ikon düğmesi: tıklanmaz, simge text_muted çizilir (button_ex ile aynı kural).
+// Disabled icon button: not clickable, the icon is drawn in text_muted (same rule as button_ex).
 pub fn (mut c Context) icon_button_ex(label string, i Icon, active bool, enabled bool) bool {
 	id := c.id(label)
 	it := c.interact(id, enabled)
@@ -88,12 +88,12 @@ pub fn (mut c Context) icon_button_ex(label string, i Icon, active bool, enabled
 	return enabled && it.clicked
 }
 
-// value bool parametresi V'de mut olamaz; çağıran &bool verir.
+// The value bool parameter cannot be mut in V; the caller passes a &bool.
 pub fn (mut c Context) checkbox(label string, mut value &bool) bool {
 	return c.checkbox_ex(label, mut value, true)
 }
 
-// enabled=false: etkileşimsiz, sönük çizim (salt okunur alanlar); değer değişmez.
+// enabled=false: non-interactive, dimmed drawing (read-only fields); the value does not change.
 pub fn (mut c Context) checkbox_ex(label string, mut value &bool, enabled bool) bool {
 	it := if enabled { c.interact(c.id(label), true) } else { Interaction{} }
 	mut changed := false
@@ -111,7 +111,7 @@ pub fn (mut c Context) checkbox_ex(label string, mut value &bool, enabled bool) 
 		gap:         space_2
 		align_cross: .center
 	})
-	// İşaretli kutu: dolu vurgu ve check ikonu; işaretsiz kutu yalnızca çerçeve.
+	// Checked box: filled accent and check icon; an unchecked box is only a frame.
 	mut idx := -1
 	if checked {
 		idx = c.leaf(.icon, Box{
@@ -141,7 +141,7 @@ pub fn (mut c Context) checkbox_ex(label string, mut value &bool, enabled bool) 
 	return changed
 }
 
-// Sağa ek içerik gerektiğinde list_row yerine bu çift kullanılır.
+// When extra content is needed on the right, this pair is used instead of list_row.
 pub fn (mut c Context) list_row_begin(label string, selected bool) Interaction {
 	id := c.id(label)
 	it := c.interact(id, true)
@@ -170,7 +170,7 @@ pub fn (mut c Context) list_row(label string, text string, selected bool) bool {
 	return it.clicked
 }
 
-// Bölüm seçenekleri. trailing_icon doluysa başlığın sağ ucunda ghost ikon düğmesi çıkar (ör. bileşen çıkar).
+// Section options. If trailing_icon is set, a ghost icon button appears at the right end of the header (e.g. remove component).
 pub struct SectionOpts {
 pub:
 	default_open  bool = true
@@ -184,12 +184,12 @@ pub:
 	trailing_clicked bool
 }
 
-// Katlanabilir başlık; açık durumu kalıcıdır, varsayılan açık. Açıksa true döner.
+// Collapsible header; its open state is persistent, default open. Returns true when open.
 pub fn (mut c Context) section(label string, title string) bool {
 	return c.section_ex(label, title, SectionOpts{}).open
 }
 
-// section'ın seçenekli biçimi. Sağ ikon başlığı katlamaz; yalnızca trailing_clicked olur.
+// Variant of section that takes options. The right icon does not collapse the header; it only sets trailing_clicked.
 pub fn (mut c Context) section_ex(label string, title string, o SectionOpts) SectionResult {
 	id := c.id(label)
 	it := c.interact(id, true)
@@ -208,7 +208,7 @@ pub fn (mut c Context) section_ex(label string, title string, o SectionOpts) Sec
 	mut trailing := false
 	if icon := o.trailing_icon {
 		c.spacer()
-		// Kimlik: bölüm kimliğinin altında (push_id) ayrı; düğüm kimliği open ile aynı taban üzerinden.
+		// Id: separate under the section id (push_id); the node id is based on the same base as open.
 		c.push_id(1)
 		trailing = c.section_trailing(icon)
 		c.pop_id()
@@ -223,7 +223,7 @@ pub fn (mut c Context) section_ex(label string, title string, o SectionOpts) Sec
 	}
 }
 
-// Bölüm başlığının sağ ghost düğmesi: row_h kare, tıklanınca true.
+// Ghost button on the right of the section header: a row_h square, true when clicked.
 fn (mut c Context) section_trailing(i Icon) bool {
 	it := c.interact(c.id('trail'), true)
 	t := c.hover_t(c.id('trail'), it.hovered)
@@ -242,8 +242,8 @@ fn (mut c Context) section_trailing(i Icon) bool {
 
 const ellipsis_cp = u32(0x2026)
 
-// Sığmayan metin sonunda … ile, kod noktası sınırında kesilir. Yeni string kurulmaz: glifler yerleşim
-// sırasında doğrudan çizilir. max_w mantıksal piksel; metnin kendisi çizilmiş genişliği ≤ max_w (…dahil).
+// Text that does not fit is cut at a code point boundary and ends with …. No new string is built: glyphs are
+// drawn directly during layout. max_w is in logical pixels; the drawn width of the text itself is ≤ max_w (including …).
 pub fn (mut c Context) text_trunc(s string, role TextRole, color Color, max_w f32) {
 	i := c.leaf(.text, Box{
 		width:  fit()
@@ -267,8 +267,8 @@ pub fn (mut c Context) text_trunc(s string, role TextRole, color Color, max_w f3
 	c.nodes[i].content[0] = w / c.atl.scale()
 }
 
-// En uzun kod noktası sınırı (bayt indeksi) ki prefix + … fiziksel max_px içine sığsın; genişlik … dahil (fiziksel).
-// Hiçbiri sığmazsa 0 ve yalnız … (taşar; sığmayan dar kutu en kötü durumdur).
+// Longest code point boundary (byte index) at which prefix + … fits within the physical max_px; the width includes … (physical).
+// If none fits, 0 and only … (it overflows; a narrow box that cannot fit is the worst case).
 fn trunc_prefix(a &Atlas, s string, role TextRole, max_px f32) (int, f32) {
 	ell_adv := a.glyph(role, ellipsis_cp).advance
 	mut pen := f32(0)
@@ -297,7 +297,7 @@ fn trunc_prefix(a &Atlas, s string, role TextRole, max_px f32) (int, f32) {
 	return best, best_w
 }
 
-// Önceki karenin kutusunun yatay iç genişliği (kenar boşlukları düşülür); ilk karede sınır yok.
+// Inner horizontal width of the previous frame's box (edge spacing removed); no limit in the first frame.
 fn (c &Context) prev_inner_w(id u32, pad f32) f32 {
 	r := c.prev_rect(id) or { return f32(1e9) }
 	return r.w - 2 * pad
@@ -311,9 +311,9 @@ pub fn (mut c Context) separator() {
 	})
 }
 
-// Dikey tutamak: sürükleme size'ı yatay delta kadar değiştirir, [min, max] içinde kalır.
-// grows_right: sağa sürükleme size'ı artırır (sol panel); false ise sağ panel için ters yönlüdür.
-// size &f32: V'de mut skaler parametre yok. Tıklama alanı splitter_w; görünen çizgi 1 px.
+// Vertical handle: dragging changes size by the horizontal delta and stays within [min, max].
+// grows_right: dragging right increases size (left panel); false is the reverse direction for the right panel.
+// size &f32: V has no mut scalar parameter. The click area is splitter_w; the visible line is 1 px.
 pub fn (mut c Context) splitter(label string, mut size &f32, min f32, max f32, grows_right bool) {
 	id := c.id(label)
 	it := c.interact(id, false)
@@ -348,8 +348,8 @@ pub fn (mut c Context) splitter(label string, mut size &f32, min f32, max f32, g
 	c.close()
 }
 
-// Özellik satırı: sabit genişlikte etiket sütunu, kalan genişliği dolduran alan (number_field).
-// Bir bölümdeki satırlar aynı etiket sütununu paylaşır; etiket dikeyde ortalı.
+// Property row: a fixed-width label column and a field (number_field) that fills the remaining width.
+// Rows in a section share the same label column; the label is vertically centered.
 pub fn (mut c Context) property_row_begin(label string) {
 	c.open('prop_row', Box{
 		dir:         .row
@@ -379,7 +379,7 @@ pub fn (mut c Context) property_row_end() {
 	c.close()
 }
 
-// Araç çubuğu: sütunun en altında 1 px kenarlık; satır toolbar_h yüksekliğinde.
+// Toolbar: 1 px border at the bottom of the column; the row is toolbar_h high.
 pub fn (mut c Context) toolbar_begin() {
 	c.open('toolbar', Box{
 		dir:    .column
@@ -403,8 +403,8 @@ pub fn (mut c Context) toolbar_end() {
 	c.close()
 }
 
-// Durum çubuğu kapsayıcısı; içerik statusbar_text ile yazılır.
-// Üstte 1 px kenarlık; metin dikeyde ortalı, sol kenar space_3.
+// Status bar container; the content is written with statusbar_text.
+// 1 px border at the top; the text is vertically centered, with a left edge of space_3.
 pub fn (mut c Context) statusbar_begin() {
 	c.open('statusbar', Box{
 		dir:    .column

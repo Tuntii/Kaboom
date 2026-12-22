@@ -3,10 +3,10 @@ module image
 import os
 import memory
 
-// PNG yazımı tahsis sızıntısı yapmamalı: ısınma çağrısından sonra 10 yazım canlı tahsisi en çok 2 artırır.
+// PNG writes must not leak allocations: after the warm-up call, 10 writes raise the live allocation count by at most 2.
 fn test_write_png_does_not_leak() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap yok; PNG sızıntı testi koşmadı')
+		eprintln('skipped: -d track_heap not set; PNG leak test did not run')
 		return
 	}
 	tmp := os.join_path(os.temp_dir(), 'vcore_png_leak_${os.getpid()}.png')
@@ -18,5 +18,5 @@ fn test_write_png_does_not_leak() {
 	}
 	growth := memory.heap_live_count() - before
 	os.rm(tmp) or {}
-	assert growth <= 2, 'PNG canli tahsis artisi: ${growth}'
+	assert growth <= 2, 'PNG live allocation growth: ${growth}'
 }

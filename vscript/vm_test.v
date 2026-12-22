@@ -35,7 +35,7 @@ fn (mut en Env) close() {
 	memory.release(en.region)
 }
 
-// Her Env için tek tam donanımlı varlık (kapasite küçük; eval çok kez çağrılır).
+// One fully equipped entity per Env (capacity is small; eval is called many times).
 fn (mut en Env) spawn_full() ecs.EntityID {
 	if en.spawned {
 		return en.ent
@@ -54,14 +54,14 @@ fn build(src string) Chunk {
 	reg := ecs.core_registry() or { panic(err) }
 	res := compile('t', src, &reg)
 	assert res.errors.len == 0, '${res.errors}'
-	return res.chunk or { panic('chunk yok') }
+	return res.chunk or { panic('no chunk') }
 }
 
 fn (mut en Env) go(ch &Chunk, args []Value, fuel u32) RunResult {
 	return en.vm.run(ch, &ch.handlers[0], args, &en.w, mut en.q, fuel)
 }
 
-// Kaynağı bir varlıkla çalıştırır; log çıktısını döner.
+// Runs the source with one entity; returns the log output.
 fn (mut en Env) eval(body string) (RunResult, []Value) {
 	e := en.spawn_full()
 	ch := build('@event on_tick(e) {\n' + body + '\n}')
@@ -96,7 +96,7 @@ fn test_arith_and_compare_f64() {
 	assert as_bool(en.one('!false')) && !as_bool(en.one('!true'))
 	assert as_bool(en.one('true && true')) && !as_bool(en.one('true && false'))
 	assert as_bool(en.one('false || true')) && !as_bool(en.one('false || false'))
-	// Farklı tipler eşit değildir, hata yok.
+	// Different types are not equal; no error.
 	assert !as_bool(en.one('nil == 0'))
 	assert as_bool(en.one('nil == nil'))
 	assert !as_bool(en.one('true == 1'))
@@ -106,7 +106,7 @@ fn test_arith_and_compare_f64() {
 fn test_short_circuit_skips_rhs() {
 	mut en := new_env()
 	defer { en.close() }
-	// Sağ taraf çalışsaydı e.Sprite.size ... değil, 1 < true tip hatası verirdi.
+	// If the right side ran, it would give a type error on 1 < true, not on e.Sprite.size ...
 	assert !as_bool(en.one('false && (1 < true)'))
 	assert as_bool(en.one('true || (1 < true)'))
 }
@@ -139,7 +139,7 @@ fn test_get_and_set_field() {
 	assert c.entity == e
 	assert math.f32_from_bits(u32(c.value)) == f32(3.0)
 	assert en.q.command(1).comp == ecs.sprite_id
-	// Dünya yazımdan etkilenmez: komut bir sonraki bariyerde uygulanır.
+	// The world is not affected by the write: the command is applied at the next barrier.
 	assert en.w.get_field(e, ecs.body_id, 0) or { 99 } == 0
 }
 
@@ -180,7 +180,7 @@ fn test_builtins_commands() {
 	for i in 0 .. 3 {
 		assert en.q.command(u32(i)).source == .script
 	}
-	// has tick-başı durumu görür; remove henüz uygulanmadı.
+	// has sees the tick-start state; remove has not been applied yet.
 	r2, out2 := en.eval('remove(e, Sprite)\nlog(has(e, Sprite))\nlog(has(e, Wall))')
 	assert r2.ok && as_bool(out2[0]) && !as_bool(out2[1])
 }
@@ -211,7 +211,7 @@ fn test_input_keys_match_input_fields() {
 	assert ecs.input_fields().map(it.name) == input_keys
 }
 
-// Elle derlenmiş chunk: i32 işlenenler dil yüzeyinden gelmez.
+// Hand-built chunk: i32 operands do not come from the language surface.
 fn mk_chunk(code []u32, consts []Value) Chunk {
 	mut lines := []u32{}
 	mut cols := []u32{}
@@ -256,7 +256,7 @@ fn test_i32_semantics() {
 	assert as_i32(v5) == -1
 	_, v6 := en.bin(.div, val_i32(-2147483648), val_i32(-1))
 	assert as_i32(v6) == -2147483648
-	// Karışık: f64 sonuç.
+	// Mixed: f64 result.
 	_, v7 := en.bin(.add, val_i32(2), val_f64(0.5))
 	assert tag(v7) == .f64_ && as_f64(v7) == 2.5
 	_, v8 := en.bin(.eq, val_i32(2), val_f64(2.0))
@@ -265,18 +265,18 @@ fn test_i32_semantics() {
 	assert as_bool(v9)
 	_, v10 := en.bin(.eq, val_i32(0), val_nil)
 	assert !as_bool(v10)
-	// Bölme sıfır.
+	// Division by zero.
 	r, _ := en.bin(.div, val_i32(1), val_i32(0))
 	assert !r.ok
-	e := r.err or { panic('hata yok') }
+	e := r.err or { panic('no error') }
 	assert e.code == .e_div_zero && e.line == 12 && e.col == 3
 	assert e.message.len > 0
 	r2, _ := en.bin(.mod, val_i32(1), val_i32(0))
 	assert (r2.err or { panic('') }).code == .e_div_zero
-	// f64 bölme sıfıra hata değildir.
+	// f64 division by zero is not an error.
 	r3, v11 := en.bin(.div, val_f64(1), val_i32(0))
 	assert r3.ok && math.is_inf(as_f64(v11), 1)
-	// Tip hataları.
+	// Type errors.
 	r4, _ := en.bin(.add, val_i32(1), val_bool(true))
 	assert (r4.err or { panic('') }).code == .e_type
 	r5, _ := en.bin(.lt, val_nil, val_i32(1))
@@ -316,7 +316,7 @@ fn test_type_error_on_write() {
 	assert !r.ok
 	e := r.err or { panic('') }
 	assert e.code == .e_type && e.line == 3
-	assert en.q.len() == 0, 'ilk yazım da geri alınmalı'
+	assert en.q.len() == 0, 'the first write must also be rolled back'
 }
 
 fn test_missing_and_dead() {
@@ -328,18 +328,18 @@ fn test_missing_and_dead() {
 	r := en.go(&ch, [val_entity(e)], 100)
 	er := r.err or { panic('') }
 	assert er.code == .e_missing_component && er.entity == e && en.q.len() == 0
-	// Yazımda da bileşen yok.
+	// No component on the write either.
 	ch2 := build('@event on_tick(e) {\n e.Sprite.size = 1\n}')
 	r2 := en.go(&ch2, [val_entity(e)], 100)
 	assert (r2.err or { panic('') }).code == .e_missing_component
-	// Ölü varlık.
+	// Dead entity.
 	assert en.w.despawn(e)
 	r3 := en.go(&ch, [val_entity(e)], 100)
 	assert (r3.err or { panic('') }).code == .e_dead_entity
 	ch3 := build('@event on_tick(e) {\n despawn(e)\n}')
 	r4 := en.go(&ch3, [val_entity(e)], 100)
 	assert (r4.err or { panic('') }).code == .e_dead_entity
-	// Entity olmayan değerle alan erişimi.
+	// Field access on a value that is not an entity.
 	r5 := en.go(&ch, [val_f64(1)], 100)
 	assert (r5.err or { panic('') }).code == .e_type
 }
@@ -348,7 +348,7 @@ fn test_fuel_out_truncates() {
 	mut en := new_env()
 	defer { en.close() }
 	e := en.spawn_full()
-	// Önceden kuyrukta duran komut mark'ın altında kalır.
+	// A command queued earlier stays below the mark.
 	assert en.q.push(cmd.Command{ kind: .despawn, source: .agent, entity: e }) == .ok
 	ch := build('@event on_tick(e) {\n e.Sprite.size = 1\n for true {\n }\n}')
 	r := en.go(&ch, [val_entity(e)], 500)
@@ -356,11 +356,11 @@ fn test_fuel_out_truncates() {
 	er := r.err or { panic('') }
 	assert er.code == .e_fuel
 	assert en.q.len() == 1
-	// Sonraki çalışma normal.
+	// The next run is normal.
 	ok := build('@event on_tick(e) {\n e.Sprite.size = 2\n}')
 	r2 := en.go(&ok, [val_entity(e)], 500)
 	assert r2.ok && en.q.len() == 2
-	// Tam bütçe yeter, bir eksiği yetmez: SET_FIELD + RET + LOADK arası sayılır.
+	// The full budget is enough, one less is not: every instruction counts (LOADK, SET_FIELD and RET).
 	n := ok.code.len
 	en.q.truncate(1)
 	assert en.go(&ok, [val_entity(e)], u32(n)).ok
@@ -389,7 +389,7 @@ fn test_queue_full_rolls_back() {
 
 fn test_vm_no_alloc() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap ile calistir')
+		eprintln('skipped: run with -d track_heap')
 		return
 	}
 	mut en := new_env()
@@ -400,10 +400,11 @@ fn test_vm_no_alloc() {
 	bad := build('@event on_tick(e) {\n e.Sprite.r = true\n}')
 	spin := build('@event on_tick(e) {\n for true {\n }\n}')
 	en.vm.dt = 0.5
-	// [x]!-dizisinin arr[..] dilimi her çağrıda tahsis eder; çağıran kurulumda ayrılmış bir []Value tamponunu yerinde doldurur.
+	// The arr[..] slice of the [x]! array allocates on every call; the caller fills in place a []Value buffer
+	// allocated at setup.
 	mut arr := []Value{len: 1}
 	arr[0] = val_entity(e)
-	// Isınma: ilk çağrılar tembel başlatma yapmasın.
+	// Warm-up: the first calls must not do lazy initialization.
 	_ = en.go(&ok, arr, 100)
 	en.q.truncate(0)
 	before := memory.heap_alloc_count()
@@ -422,8 +423,8 @@ fn test_vm_no_alloc() {
 	assert memory.heap_alloc_count() == before
 }
 
-// 254 yerel varken dt()/tick() çağrı tabanı 255'e düşer; regs[256] okunmamalı.
-// Taşan okuma davranışla yakalanamaz (dt/tick işleneni kullanmaz); bu yalnız doğruluk testidir (B3).
+// With 254 locals, the dt()/tick() call base lands on 255; regs[256] must not be read.
+// An overread cannot be caught by behavior (dt/tick do not use the operand); this is only a correctness test (B3).
 fn test_builtin_at_top_register() {
 	mut en := new_env()
 	defer { en.close() }
@@ -440,7 +441,8 @@ fn test_builtin_at_top_register() {
 	assert en.q.command(1).value == u64(math.f32_bits(f32(42)))
 }
 
-// Bozuk chunk: ret'siz biten kod, kod dışı giriş ve dışarı atlama E_BAD_PC verir; kuyruk geri alınır.
+// Broken chunk: code that ends without ret, an entry outside the code, and a jump out give E_BAD_PC; the queue
+// is rolled back.
 fn test_pc_out_of_range_is_error() {
 	mut en := new_env()
 	defer { en.close() }
@@ -448,7 +450,7 @@ fn test_pc_out_of_range_is_error() {
 	ends := mk_chunk([encode_abx(.loadk, 0, 0)], [val_f64(1)])
 	r := en.go(&ends, [val_entity(e)], 100)
 	assert !r.ok
-	err := r.err or { panic('hata yok') }
+	err := r.err or { panic('no error') }
 	assert err.code == .e_bad_pc
 	assert err.message == msg_rt_bad_pc
 	assert err.line == 0
@@ -457,12 +459,12 @@ fn test_pc_out_of_range_is_error() {
 		entry: 5
 		nregs: 8
 	}]
-	assert (en.go(&entry, []Value{}, 100).err or { panic('hata yok') }).code == .e_bad_pc
+	assert (en.go(&entry, []Value{}, 100).err or { panic('no error') }).code == .e_bad_pc
 	before := en.q.len()
 	jump := mk_chunk([encode_abc(.call_builtin, 0, u8(b_despawn), 1), encode_asbx(.jmp, 0, 10)],
 		[]Value{})
 	rj := en.go(&jump, [val_nil, val_entity(e)], 100)
-	assert (rj.err or { panic('hata yok') }).code == .e_bad_pc
+	assert (rj.err or { panic('no error') }).code == .e_bad_pc
 	assert en.q.len() == before
 }
 
@@ -474,7 +476,7 @@ fn test_clone_pushes_command_and_rejects_bad_args() {
 	assert r.ok
 	assert en.q.len() == 1 && en.q.command(0).kind == .clone && en.q.command(0).source == .script
 	assert en.q.command(0).entity == en.ent
-	// Varlık olmayan argüman E_TYPE; ölü şablon E_DEAD_ENTITY (kuyruk geri alınır).
+	// A non-entity argument gives E_TYPE; a dead template gives E_DEAD_ENTITY (the queue is rolled back).
 	r2, _ := en.eval('clone(1)')
 	assert (r2.err or { panic('') }).code == .e_type
 	ch := build('@event on_tick(e) {\n clone(e)\n}')

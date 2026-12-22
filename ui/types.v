@@ -12,7 +12,7 @@ fn (r Rect) contains(x f32, y f32) bool {
 	return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
-// Kesişim boşsa sıfır dikdörtgen döner.
+// Returns a zero rectangle if the intersection is empty.
 fn (r Rect) intersect(o Rect) Rect {
 	x0 := if r.x > o.x { r.x } else { o.x }
 	y0 := if r.y > o.y { r.y } else { o.y }
@@ -54,7 +54,7 @@ pub enum Key {
 	f
 }
 
-// Mantıksal piksel; buton 0 sol, 1 sağ, 2 orta.
+// Logical pixel; button 0 is left, 1 is right, 2 is middle.
 pub struct Input {
 pub mut:
 	mouse_x    f32
@@ -64,18 +64,18 @@ pub mut:
 	released   [3]bool
 	wheel_y    f32
 	keys       [16]Key
-	key_repeat [16]bool // keys[i] bir otomatik tekrar mı (basılı tutma)
+	key_repeat [16]bool // whether keys[i] is an auto-repeat (key held down)
 	key_count  int
 	chars      [32]u32
 	char_count int
 	ctrl       bool
 	shift      bool
 	alt        bool
-	space      bool // Boşluk basılı (tutulan durum; keys kenar olaylarıdır)
+	space      bool // Space held (held state; keys are edge events)
 	time_ms    f64
 }
 
-// render bu düzeni okur: 72 bayt, alanlar sırayla bellekte.
+// render reads this layout: 72 bytes, fields in order in memory.
 pub enum DrawKind as u32 {
 	rect
 	glyph
@@ -103,7 +103,7 @@ pub mut:
 	pad          u32
 }
 
-// Sabit kapasiteli; kare başına tahsis yok, dolunca düşürür.
+// Fixed capacity; no allocation per frame, drops when full.
 pub struct DrawList {
 mut:
 	cmds      []DrawCmd
@@ -121,7 +121,7 @@ pub fn (mut l DrawList) clear() {
 	l.n = 0
 }
 
-// Komut sayısını ayarlar (kapasiteyi aşamaz); clear sonrası önceki karenin komutları yerinde durur.
+// Sets the command count (cannot exceed the capacity); after clear, the previous frame's commands stay in place.
 pub fn (mut l DrawList) set_len(n u32) {
 	l.n = if n > u32(l.cmds.len) { u32(l.cmds.len) } else { n }
 }

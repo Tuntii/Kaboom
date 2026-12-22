@@ -17,14 +17,14 @@ fn vl_test_body(mut pp &VlProbe, total int) fn (mut c Context) {
 		pp.count = vl.count
 		for k in vl.first .. vl.first + vl.count {
 			c.push_id(k)
-			c.list_row('row', 'satır', false)
+			c.list_row('row', 'row', false)
 			c.pop_id()
 		}
 		c.virtual_list_end()
 	}
 }
 
-// 10.000 satır, 400 px görünüm: yalnız görünen satırlar (tampon dahil) düğüm üretir.
+// 10,000 rows, 400 px view: only the visible rows (buffer included) produce nodes.
 fn test_virtual_list_emits_only_visible_rows() {
 	mut atl := Atlas.build(1.0) or { panic(err) }
 	mut c := Context.new(&atl, 4096, 8192) or { panic(err) }
@@ -37,7 +37,7 @@ fn test_virtual_list_emits_only_visible_rows() {
 	assert p.first == 0
 	assert p.count > 0 && p.count <= 20
 	assert c.node_overflow() == 0
-	// Kaydırma sonu: son satır listenin sonudur, ofset sınırda kalır.
+	// Scroll end: the last row is the end of the list, the offset stays at the limit.
 	c.scroll_to('list', f32(1e9))
 	c.begin(Input{}, 400, 900, 1.0)
 	body(mut c)
@@ -46,7 +46,7 @@ fn test_virtual_list_emits_only_visible_rows() {
 	assert c.node_overflow() == 0
 }
 
-// Bir kare: önce reveal_row (kare içinde, begin öncesi), sonra liste. Döner: çizilen aralık.
+// One frame: first reveal_row (inside the frame, before begin), then the list. Returns the range drawn.
 fn vl_reveal_frame(mut c Context, total int, idx int) VirtualList {
 	c.begin(Input{}, 400, 900, 1.0)
 	c.reveal_row('list', idx, row_h)
@@ -57,7 +57,7 @@ fn vl_reveal_frame(mut c Context, total int, idx int) VirtualList {
 	})
 	for k in vl.first .. vl.first + vl.count {
 		c.push_id(k)
-		c.list_row('row', 'satır', false)
+		c.list_row('row', 'row', false)
 		c.pop_id()
 	}
 	c.virtual_list_end()
@@ -65,7 +65,7 @@ fn vl_reveal_frame(mut c Context, total int, idx int) VirtualList {
 	return vl
 }
 
-// Satır alttan yukarıdaysa: üst hizalı (ofset = satırın üstü) — kutunun önceki durumu ofseti önce ayarlar.
+// If the row is above the view: top aligned (offset = the top of the row); the box's previous state sets the offset first.
 fn test_reveal_row_above_aligns_top() {
 	mut atl := Atlas.build(1.0) or { panic(err) }
 	mut c := Context.new(&atl, 4096, 8192) or { panic(err) }
@@ -76,18 +76,18 @@ fn test_reveal_row_above_aligns_top() {
 	assert vl.first <= 10 && 10 < vl.first + vl.count
 }
 
-// Satır altta: alt hizalı (satırın altı kutunun altına gelir); ofset yalnız gereken kadar artar.
+// Row below the view: bottom aligned (the bottom of the row comes to the bottom of the box); the offset grows only as much as needed.
 fn test_reveal_row_below_aligns_bottom() {
 	mut atl := Atlas.build(1.0) or { panic(err) }
 	mut c := Context.new(&atl, 4096, 8192) or { panic(err) }
 	vl_reveal_frame(mut c, 10000, 0)
 	vl := vl_reveal_frame(mut c, 10000, 100)
-	// Satır 100: üst 2600, alt 2626; görünüm 400 → ofset 2226.
+	// Row 100: top 2600, bottom 2626; view 400 → offset 2226.
 	assert c.scroll_offset('list') == f32(101) * row_h - 400
 	assert vl.first <= 100 && 100 < vl.first + vl.count
 }
 
-// Zaten görünen satır ofseti değiştirmez.
+// A row that is already visible does not change the offset.
 fn test_reveal_row_already_visible_no_change() {
 	mut atl := Atlas.build(1.0) or { panic(err) }
 	mut c := Context.new(&atl, 4096, 8192) or { panic(err) }

@@ -3,12 +3,13 @@ module editor
 import protocol
 import ui
 
-// Betik paneli (M6c Görev 5): sol sütunun altında katlanabilir "Betikler" bölümü. Satır: durum noktası, ad, işleyici sayısı,
-// yeniden yükle ve kaldır. Seçili betiğin derleme hataları ve son 8 çalışma hatası altta. Tüm metinler sabit tamponlarda
-// kurulur: boşta kare tahsis etmez (derleme hatası metni yalnız hata kümesi değişince, çalışma hataları 500 ms yoklamada).
-// Dünyaya yazım yalnız script.load / script.reload / script.unload istekleriyle olur.
+// Script panel (M6c Task 5): a collapsible "Scripts" section at the bottom of the left column. A row: status dot, name,
+// handler count,
+// reload and unload. The compile errors of the selected script and its last 8 runtime errors are shown below. All texts are built in fixed buffers:
+// no frame allocation while idle (compile error text only when the error set changes; runtime errors on a 500 ms poll).
+// Writes to the world happen only through script.load / script.reload / script.unload requests.
 
-const sp_max_rows = 24 // shortcut: en çok 24 betik satırı çizilir; fazlası listede görünmez, upgrade: gerekirse büyütülür.
+const sp_max_rows = 24 // shortcut: at most 24 script rows are drawn; more are not visible in the list, upgrade: grow if needed.
 const sp_err_slots = 8
 const sp_poll_ms = f64(500)
 const sp_tip_cap = 320
@@ -19,19 +20,19 @@ const sp_ok = u8(0)
 const sp_bad = u8(1)
 const sp_gone = u8(2)
 
-// Çalışma hatası halkasında bir kayıt (script.errors yanıtından kopyalanır).
+// One record in the runtime error ring (copied from the script.errors response).
 struct RtErr {
 mut:
 	text [status_cap]u8
 	len  int
-	a    int // konum metninin sonu
-	b    int // hata kodunun sonu (kod [a+1, b), ileti [b+1, len))
+	a    int // end of the position text
+	b    int // end of the error code (code [a+1, b), message [b+1, len))
 }
 
 struct ScriptPanel {
 mut:
-	h        f32  = 272 // panel yüksekliği (ayırıcı değiştirir); plan C11'deki 160'tan sapma: 160'ta çalışma hataları kaydırmanın ardında kalıyordu
-	open     bool = true // bölüm açık mı (bir kare geriden)
+	h        f32  = 272 // panel height (the splitter changes it); a deviation from the 160 in plan C11: at 160, runtime errors were scrolled out of view
+	open     bool = true // is the section open (one frame behind)
 	n        int
 	names    [sp_max_rows][status_cap]u8
 	name_len [sp_max_rows]int
@@ -39,17 +40,17 @@ mut:
 	count_n  [sp_max_rows]int
 	handlers [sp_max_rows]int
 	state    [sp_max_rows]u8
-	refus    [sp_max_rows]u8 // protocol.refusal_*: izleyici yeniden yüklemesi bekliyor
+	refus    [sp_max_rows]u8 // protocol.refusal_*: why the watcher's reload is pending
 	row_r    [sp_max_rows]ui.Rect
 	reload_r [sp_max_rows]ui.Rect
 	remove_r [sp_max_rows]ui.Rect
 	load_r   ui.Rect
 	sel      [status_cap]u8
-	more     [status_cap]u8 // "+N satır daha" metni
+	more     [status_cap]u8 // "+N more lines" text
 	more_n   int
-	errs_top bool // seçim değişti: hata alanı kaydırması başa alınır
+	errs_top bool // selection changed: the error area's scroll goes back to the top
 	sel_len  int
-	// Seçili betiğin derleme hataları.
+	// Compile errors of the selected script.
 	ce_sig  u64
 	ce_n    int
 	ce_more int
@@ -57,15 +58,15 @@ mut:
 	ce_len  [sp_err_slots]int
 	ce_a    [sp_err_slots]int
 	ce_b    [sp_err_slots]int
-	ce_tip  [sp_err_slots][sp_tip_cap]u8 // ipucu: tam ileti — kod açıklaması
+	ce_tip  [sp_err_slots][sp_tip_cap]u8 // hint: the full message, with the code explanation
 	tip_len [sp_err_slots]int
-	ce_doc  [sp_err_slots]int // doc_codes indeksi; -1: açıklama yok
-	// schema.script hata açıklamaları: ilk hatada bir kez alınır.
+	ce_doc  [sp_err_slots]int // doc_codes index; -1: no explanation
+	// schema.script error descriptions: fetched on the first error.
 	docs_loaded bool
 	doc_codes   []string
 	doc_descs   []string
-	// Çalışma hataları: 8'lik halka (en eskisi head), 500 ms'de bir script.errors.
-	rt_sel     [status_cap]u8 // halkanın ait olduğu betik (seçim değişince sıfırlanır)
+	// Runtime errors: an 8-entry ring (the oldest is head), polled every 500 ms via script.errors.
+	rt_sel     [status_cap]u8 // the script the ring belongs to (reset when the selection changes)
 	rt_sel_len int
 	rt        [sp_err_slots]RtErr
 	rt_head   int
@@ -74,8 +75,8 @@ mut:
 	poll_ms   f64
 	poll_tick u64
 	last_tick u64
-	seen      int // last_tick'te zaten alınmış kayıt sayısı (since_tick dahil olduğundan tekrar ayıklanır)
-	// Düzen göçü sayacı (layout_generation).
+	seen      int // number of records already taken at last_tick (since_tick is inclusive, so repeats are skipped)
+	// Layout migration counter (layout_generation).
 	layout_seen int
 }
 
@@ -87,7 +88,7 @@ fn (e &Editor) sp_sel() string {
 	return unsafe { tos(&e.sp.sel[0], e.sp.sel_len) }
 }
 
-// Kare başı: düzen göçü sıfırlaması, satır önbelleği, çalışma hatası yoklaması, derleme hatası metinleri.
+// Start of frame: layout migration reset, row cache, runtime error polling, compile error texts.
 fn (mut e Editor) sp_frame(mut srv protocol.Server) {
 	e.sp_layout_sync(mut srv)
 	e.sp_sync(srv)
@@ -95,13 +96,13 @@ fn (mut e Editor) sp_frame(mut srv protocol.Server) {
 	e.sp_ce_sync(mut srv)
 }
 
-// Düzen göçü sayacı değiştiyse yerleşim önbellekleri sıfırlanır. Kare başında ve panelin kendi göç düğmelerinden hemen sonra
-// çağrılır (inspector aynı karede daha sonra çizilir: bayat alan hatası bir kare görünmesin).
+// If the layout migration counter changed, the layout caches are reset. Called at the start of the frame and right after the panel's own migration buttons
+// (the inspector is drawn later in the same frame, so a stale field error must not appear for a frame).
 fn (mut e Editor) sp_layout_sync(mut srv protocol.Server) {
 	lg := srv.layout_generation()
 	if lg != e.sp.layout_seen {
 		e.sp.layout_seen = lg
-		// Göç geçmişi temizler ve alan indekslerini değiştirir: açık sürükleme grubu ve alan hataları geçersiz.
+		// Migration clears the history and changes the field indices: the open drag group and field errors become invalid.
 		if e.ins.grouping {
 			srv.history_end_group()
 			e.ins.grouping = false
@@ -132,11 +133,11 @@ fn (mut e Editor) sp_sync(srv &protocol.Server) {
 			found = true
 		}
 	}
-	// Seçili betik kalktıysa ya da hiç seçilmediyse ilk betik seçilir.
+	// If the selected script was unloaded, or none was selected, the first script is selected.
 	if !found {
 		e.sp.sel_len = if e.sp.n > 0 { put_str(mut e.sp.sel, 0, e.sp_name(0)) } else { 0 }
 	}
-	// Çalışma hatası halkası yalnız seçili betiğindir: seçim değişince sıfırlanır ve sunucu halkasından baştan okunur.
+	// The runtime error ring belongs only to the selected script: it is reset when the selection changes and read again from the server ring.
 	if e.sp_sel() != unsafe { tos(&e.sp.rt_sel[0], e.sp.rt_sel_len) } {
 		e.sp.rt_sel_len = put_str(mut e.sp.rt_sel, 0, e.sp_sel())
 		e.sp.rt_n = 0
@@ -148,20 +149,21 @@ fn (mut e Editor) sp_sync(srv &protocol.Server) {
 	}
 }
 
-// script.errors yoklaması: 500 ms'de en çok bir kez, betik varken ve tick değişmişken. since_tick dahil olduğundan son tick'in
-// zaten alınmış kayıtları (seen) atlanır; info kayıtları sayılır ama gösterilmez.
+// script.errors poll: at most every 500 ms, while a script exists and the tick has changed. Because
+// since_tick is inclusive, records of the last tick that were already taken (seen) are skipped;
+// info records are counted but not shown.
 fn (mut e Editor) sp_poll(mut srv protocol.Server) {
 	if e.sp.n == 0 {
 		return
 	}
-	// shortcut: duraklatılmışken tick değişmeden oluşan çalışma hataları tick ilerleyene (ya da seçim değişene) dek görünmez; script.errors her çağrıda dizi ayırdığı için boşta yoklanmaz. upgrade: sunucuda hata sayacı izlenir.
+	// shortcut: while paused, runtime errors produced without a tick change stay hidden until the tick advances (or the selection changes); script.errors allocates an array on each call, so it is not polled while idle. upgrade: the server tracks an error counter.
 	if e.sp.polled && (srv.tick() == e.sp.poll_tick || e.now_ms - e.sp.poll_ms < sp_poll_ms) {
 		return
 	}
 	e.sp.polled = true
 	e.sp.poll_ms = e.now_ms
 	e.sp.poll_tick = srv.tick()
-	// shortcut: sıfırlama yalnız yoklama anında ve tick geriye gitmişse algılanır; sim.reset sonrası tick, eski tick'e erişene dek halka bayat kalabilir. upgrade: world_generation izlenir.
+	// shortcut: a reset is detected only at poll time and only if the tick went backwards; after sim.reset the ring may stay stale until the tick reaches the old one. upgrade: track world_generation.
 	if srv.tick() < e.sp.last_tick {
 		e.sp.last_tick = 0
 		e.sp.seen = 0
@@ -233,7 +235,7 @@ fn (mut e Editor) sp_rt_push(tick u64, line int, col int, code string, msg strin
 	e.sp.rt[slot].len = n
 }
 
-// k. en yeni çalışma hatasının halka slotu (halka yalnız seçili betiğindir); yoksa -1.
+// Ring slot of the k-th newest runtime error (the ring belongs only to the selected script); -1 if none.
 fn (e &Editor) sp_rt_nth(k int) int {
 	if k < 0 || k >= e.sp.rt_n {
 		return -1
@@ -241,7 +243,7 @@ fn (e &Editor) sp_rt_nth(k int) int {
 	return (e.sp.rt_head + e.sp.rt_n - 1 - k) % sp_err_slots
 }
 
-// schema.script'in error_codes tablosu (kod → açıklama): ilk derleme hatasında bir kez; yanıt arenada, dizeler kopyalanır.
+// schema.script's error_codes table (code → description): loaded on the first compile error; the response lives in the arena, and strings are copied.
 fn (mut e Editor) sp_load_docs(mut srv protocol.Server) {
 	e.sp.docs_loaded = true
 	mut r := ReqBuf{}
@@ -268,7 +270,7 @@ fn (e &Editor) sp_doc_index(code string) int {
 	return -1
 }
 
-// Seçili betiğin derleme hatası metinleri: hata kümesi (imza) değişince yeniden kurulur; aksi halde tahsis yok.
+// Compile error texts of the selected script: rebuilt when the error set (signature) changes; otherwise no allocation.
 fn (mut e Editor) sp_ce_sync(mut srv protocol.Server) {
 	if e.sp.sel_len == 0 {
 		e.sp.ce_n = 0
@@ -308,7 +310,7 @@ fn (mut e Editor) sp_ce_sync(mut srv protocol.Server) {
 		n = put_uint(mut e.sp.ce_text[i], n, u64(er.col))
 		e.sp.ce_a[i] = n
 		n = put_str(mut e.sp.ce_text[i], n, ' ')
-		// name() her çağrıda yeni dize ayırır: kopyalandıktan sonra bırakılır.
+		// name() allocates a new string on each call: it is freed after copying.
 		code := er.code.name()
 		n = put_str(mut e.sp.ce_text[i], n, code)
 		e.sp.ce_doc[i] = e.sp_doc_index(code)
@@ -317,7 +319,7 @@ fn (mut e Editor) sp_ce_sync(mut srv protocol.Server) {
 		n = put_str(mut e.sp.ce_text[i], n, ' ')
 		n = put_str(mut e.sp.ce_text[i], n, er.message)
 		e.sp.ce_len[i] = n
-		// İpucu: tam ileti, varsa kod açıklaması.
+		// Hint: the full message, plus the code explanation if there is one.
 		mut t := put_tip(mut e.sp.ce_tip[i], 0, er.message)
 		if e.sp.ce_doc[i] >= 0 {
 			t = put_tip(mut e.sp.ce_tip[i], t, ' — ')
@@ -327,7 +329,8 @@ fn (mut e Editor) sp_ce_sync(mut srv protocol.Server) {
 	}
 }
 
-// put_str'in ipucu tamponu (sp_tip_cap) için biçimi: sığmayan bayt kesilir, kesim UTF-8 sınırına çekilir.
+// put_str variant for the hint buffer (sp_tip_cap): bytes that do not fit are cut, and the cut is moved back to a UTF-8
+// boundary.
 fn put_tip(mut out [sp_tip_cap]u8, at int, s string) int {
 	mut take := s.len
 	if at + take > sp_tip_cap {
@@ -344,7 +347,7 @@ fn put_tip(mut out [sp_tip_cap]u8, at int, s string) int {
 	return n
 }
 
-// Test ve tanı kancaları: son karede çizilen dikdörtgenler (bir kare geriden).
+// Test and diagnostic hooks: rectangles drawn in the last frame (one frame behind).
 pub fn (e &Editor) script_row_rect(name string) ?ui.Rect {
 	for i in 0 .. e.sp.n {
 		if e.sp_name(i) == name {
@@ -372,7 +375,7 @@ pub fn (e &Editor) script_remove_rect(name string) ?ui.Rect {
 	return none
 }
 
-// "Betik yükle" düğmesi (bölüm başlığının sağında).
+// "Load script" button (to the right of the section title).
 pub fn (e &Editor) script_load_rect() ?ui.Rect {
 	if e.sp.load_r.w <= 0 {
 		return none
@@ -392,7 +395,7 @@ pub fn (e &Editor) script_handlers(i int) int {
 	return e.sp.handlers[i]
 }
 
-// "ok", "error" ya da "missing".
+// "ok", "error" or "missing".
 pub fn (e &Editor) script_status(i int) string {
 	return match e.sp.state[i] {
 		sp_bad { 'error' }
@@ -401,18 +404,18 @@ pub fn (e &Editor) script_status(i int) string {
 	}
 }
 
-// İzleyici yeniden yüklemesinin neden beklediği (sabit metin, tahsis yok); bekleyen yoksa boş.
+// Why the watcher reload is waiting (fixed text, no allocation); empty if nothing is pending.
 fn sp_refusal_str(r u8) string {
 	return match r {
-		protocol.refusal_recording { 'Bekliyor: kayıt sürüyor (1008)' }
-		protocol.refusal_busy { 'Bekliyor: düzenleme sürüyor (1017)' }
-		protocol.refusal_budget { 'Bütçe aşıldı (1015); dosya yeniden kaydedilene dek beklenir' }
-		protocol.refusal_unreadable { 'Dosya okunamıyor; yeniden kaydedilene dek beklenir' }
+		protocol.refusal_recording { 'Waiting: recording in progress (1008)' }
+		protocol.refusal_busy { 'Waiting: edit in progress (1017)' }
+		protocol.refusal_budget { 'Budget exceeded (1015); retries on next save' }
+		protocol.refusal_unreadable { 'Cannot read file; retries on next save' }
 		else { '' }
 	}
 }
 
-// i. betiğin bekleyen izleyici yeniden yüklemesinin nedeni; yoksa boş.
+// Why the i-th script's pending watcher reload is waiting; empty if none.
 pub fn (e &Editor) script_refusal_text(i int) string {
 	if i < 0 || i >= e.sp.n {
 		return ''
@@ -420,7 +423,7 @@ pub fn (e &Editor) script_refusal_text(i int) string {
 	return sp_refusal_str(e.sp.refus[i])
 }
 
-// i. derleme hatası satırı ("dosya:satır:sütun KOD ileti"); yoksa boş.
+// i-th compile error line ("file:line:column CODE message"); empty if none.
 pub fn (e &Editor) script_error_text(i int) string {
 	if i < 0 || i >= e.sp.ce_n {
 		return ''
@@ -428,7 +431,7 @@ pub fn (e &Editor) script_error_text(i int) string {
 	return unsafe { tos(&e.sp.ce_text[i][0], e.sp.ce_len[i]) }
 }
 
-// i. derleme hatasının hata kodu açıklaması (ipucu); yoksa boş.
+// Error code explanation (hint) of the i-th compile error; empty if none.
 pub fn (e &Editor) script_error_hint(i int) string {
 	if i < 0 || i >= e.sp.ce_n || e.sp.ce_doc[i] < 0 {
 		return ''
@@ -436,7 +439,7 @@ pub fn (e &Editor) script_error_hint(i int) string {
 	return e.sp.doc_descs[e.sp.ce_doc[i]]
 }
 
-// i. derleme hatasının ipucu metni (tam ileti — kod açıklaması); yoksa boş.
+// Hint text of the i-th compile error (full message, code explanation); empty if none.
 pub fn (e &Editor) script_error_tip(i int) string {
 	if i < 0 || i >= e.sp.ce_n {
 		return ''
@@ -444,7 +447,7 @@ pub fn (e &Editor) script_error_tip(i int) string {
 	return unsafe { tos(&e.sp.ce_tip[i][0], e.sp.tip_len[i]) }
 }
 
-// Seçili betiğin k. en yeni çalışma hatası satırı; yoksa boş.
+// The k-th newest runtime error line of the selected script; empty if none.
 pub fn (e &Editor) script_runtime_text(k int) string {
 	slot := e.sp_rt_nth(k)
 	if slot < 0 {
@@ -453,7 +456,7 @@ pub fn (e &Editor) script_runtime_text(k int) string {
 	return unsafe { tos(&e.sp.rt[slot].text[0], e.sp.rt[slot].len) }
 }
 
-// Seçili betiğin görünen çalışma hatası sayısı (en çok 8).
+// Number of visible runtime error lines of the selected script (at most 8).
 pub fn (e &Editor) script_runtime_count() int {
 	mut n := 0
 	for e.sp_rt_nth(n) >= 0 {
@@ -466,7 +469,7 @@ pub fn (e &Editor) script_selected() string {
 	return e.sp_sel()
 }
 
-// Düğme sonucunun bildirimi: başarıda "<done><ad>", derleme hatasında ilk hata. Yanıt arenada; metin tampona kopyalanır.
+// Notice of the button result: on success "<done><name>", on a compile error the first error. The response lives in the arena; the text is copied to the buffer.
 fn (mut e Editor) sp_report(resp string, name string, done string) {
 	v := protocol.parse(resp) or { return }
 	res := v.get('result') or { return }
@@ -476,7 +479,7 @@ fn (mut e Editor) sp_report(resp string, name string, done string) {
 		n = put_str(mut e.note, 0, done)
 		n = put_str(mut e.note, n, name)
 	} else {
-		n = put_str(mut e.note, 0, 'derleme hatası: ')
+		n = put_str(mut e.note, 0, 'compile error: ')
 		n = put_str(mut e.note, n, name)
 		if errs := res.get('errors') {
 			if first := errs.at(0) {
@@ -501,7 +504,7 @@ fn (mut e Editor) sp_named(mut srv protocol.Server, method string, name string, 
 	e.sp_layout_sync(mut srv)
 }
 
-// Yol eşitliği: büyük/küçük harf ve \ / farkı yok sayılır (Windows); tahsis yok.
+// Path equality: case and \ / differences are ignored (Windows); no allocation.
 fn same_path(a string, b string) bool {
 	if a.len != b.len {
 		return false
@@ -522,7 +525,7 @@ fn same_path(a string, b string) bool {
 	return true
 }
 
-// Yol alanında Enter (mod .script_load): betik adı dosya adının uzantısız kısmıdır.
+// Enter in the path field (mode .script_load): the script name is the file name without its extension.
 fn (mut e Editor) script_load_commit(mut srv protocol.Server, path string) {
 	base := label_of(path)
 	mut stem := base
@@ -532,11 +535,12 @@ fn (mut e Editor) script_load_commit(mut srv protocol.Server, path string) {
 			break
 		}
 	}
-	// Aynı adlı başka dosyadan yüklü betik sessizce değiştirilmez (script.load aynı adı yeniden yükleme sayar ve düzeni göçürebilir).
+	// A script of the same name loaded from a different file is not silently replaced (script.load treats the same name as
+	// a reload and may migrate the layout).
 	for i in 0 .. srv.script_count() {
 		info := srv.script_info_at(i)
 		if info.name == stem && info.path != '' && !same_path(info.path, path) {
-			e.flash_error('aynı adlı betik başka yoldan yüklü: ', info.path)
+			e.flash_error('a script with this name is already loaded: ', info.path)
 			return
 		}
 	}
@@ -544,13 +548,13 @@ fn (mut e Editor) script_load_commit(mut srv protocol.Server, path string) {
 	r.begin('script.load')
 	r.param_str('name', stem)
 	r.param_str('path', path)
-	resp := editor_request(mut e, mut srv, r.end(), 'betik yükleme') or { return }
+	resp := editor_request(mut e, mut srv, r.end(), 'load script') or { return }
 	e.file_field = .idle
-	e.sp_report(resp, stem, 'betik yüklendi: ')
+	e.sp_report(resp, stem, 'script loaded: ')
 	e.sp_layout_sync(mut srv)
 }
 
-// Yatay ayırıcı: yukarı sürükleme paneli büyütür.
+// Horizontal splitter: dragging up enlarges the panel.
 fn (mut e Editor) sp_splitter(mut c ui.Context) {
 	id := c.id('split_s')
 	it := c.interact(id, false)
@@ -579,7 +583,7 @@ fn (mut e Editor) sp_splitter(mut c ui.Context) {
 	c.close()
 }
 
-// Satır sonundaki kare ikon düğmesi (row_h); tıklandıysa true ve çizilen dikdörtgen.
+// Square icon button at the end of the row (row_h); true if clicked, and the drawn rectangle.
 fn (mut e Editor) sp_icon_btn(mut c ui.Context, label string, icon ui.Icon, tip string) (bool, ui.Rect) {
 	id := c.id(label)
 	it := c.interact(id, true)
@@ -607,13 +611,13 @@ fn (mut e Editor) sp_row(mut c ui.Context, mut srv protocol.Server, i int) {
 	state := e.sp.state[i]
 	waiting := state != sp_gone && e.sp.refus[i] != protocol.refusal_none
 	cnt := if state == sp_gone {
-		'dosya yok'
+		'file missing'
 	} else if waiting {
-		'bekliyor'
+		'pending'
 	} else {
 		unsafe { tos(&e.sp.counts[i][0], e.sp.count_n[i]) }
 	}
-	// Ad için kalan genişlik: önceki karedeki satır eksi dolgu, nokta, sayı, iki düğme ve aralıklar.
+	// Remaining width for the name: the previous frame's row minus padding, dot, count, two buttons, and gaps.
 	row_w := (c.prev_rect(rid) or { ui.Rect{ w: f32(1e9) } }).w
 	name_room := row_w - ui.space_3 - ui.space_1 - sp_dot - c.atlas().measure(cnt, .caption) - 2 * ui.row_h - 5 * ui.space_1
 	c.open('srow', ui.Box{
@@ -652,29 +656,29 @@ fn (mut e Editor) sp_row(mut c ui.Context, mut srv protocol.Server, i int) {
 	c.text(cnt, .caption, if state == sp_gone || waiting { ui.warning } else { ui.text_muted })
 	c.close()
 	c.tooltip(if state == sp_gone {
-		'dosya bulunamadı; betik yüklü kalır'
+		'file not found; script stays loaded'
 	} else if waiting {
 		sp_refusal_str(e.sp.refus[i])
 	} else {
-		'işleyici sayısı'
+		'handler count'
 	})
-	reload, rr := e.sp_icon_btn(mut c, 'reload', .refresh, 'Yeniden yükle')
-	remove, dr := e.sp_icon_btn(mut c, 'remove', .trash, 'Kaldır (geri alınamaz)')
+	reload, rr := e.sp_icon_btn(mut c, 'reload', .refresh, 'Reload')
+	remove, dr := e.sp_icon_btn(mut c, 'remove', .trash, 'Unload (cannot be undone)')
 	c.close()
 	e.sp.row_r[i] = c.prev_rect(rid) or { ui.Rect{} }
 	e.sp.reload_r[i] = rr
 	e.sp.remove_r[i] = dr
 	c.pop_id()
 	if reload {
-		e.sp_named(mut srv, 'script.reload', name, 'yeniden yükleme', 'betik yeniden yüklendi: ')
+		e.sp_named(mut srv, 'script.reload', name, 'reload', 'script reloaded: ')
 	} else if remove {
-		e.sp_named(mut srv, 'script.unload', name, 'kaldırma', 'betik kaldırıldı: ')
+		e.sp_named(mut srv, 'script.unload', name, 'unload', 'script unloaded: ')
 	} else if it.clicked {
 		e.sp.sel_len = put_str(mut e.sp.sel, 0, name)
 	}
 }
 
-// Sol sütunun altındaki Betikler bölümü (hiyerarşinin altında).
+// The Scripts section at the bottom of the left column (below the hierarchy).
 fn (mut e Editor) script_panel(mut c ui.Context, mut srv protocol.Server) {
 	if e.sp.open {
 		e.sp_splitter(mut c)
@@ -696,9 +700,9 @@ fn (mut e Editor) script_panel(mut c ui.Context, mut srv protocol.Server) {
 	c.push_id(1)
 	tid := c.id('trail')
 	c.pop_id()
-	res := c.section_ex('script_sec', 'Betikler', ui.SectionOpts{
+	res := c.section_ex('script_sec', 'Scripts', ui.SectionOpts{
 		trailing_icon: ui.Icon.plus
-		trailing_tip:  'Betik yükle'
+		trailing_tip:  'Load script'
 	})
 	e.sp.load_r = c.prev_rect(tid) or { ui.Rect{} }
 	c.close()
@@ -710,9 +714,9 @@ fn (mut e Editor) script_panel(mut c ui.Context, mut srv protocol.Server) {
 		c.close()
 		return
 	}
-	// Hata satırları için kalan genişlik (önceki kare): hata kutusu eksi yan dolgular.
+	// Remaining width for error rows (previous frame): the error box minus side padding.
 	room := (c.prev_rect(c.id('script_rows')) or { ui.Rect{ w: f32(1e9) } }).w - 2 * ui.space_3
-	// Betik satırları kendi kutusunda: sığmazsa kaydırılır, hata alanına en az başlık + bir satır + alt bilgi ve iç boşluk (sp_lines'ın pad_v'si) kalır.
+	// Script rows live in their own box: if they do not fit, they scroll. The error area keeps at least a header, one row, a footer, and the inner padding (sp_lines' pad_v).
 	lh := c.atlas().line_height(.caption)
 	has_errs := e.sp.ce_n > 0 || e.script_runtime_count() > 0 || e.sp_sel_refusal() != protocol.refusal_none
 	rows_cap := e.sp.h - ui.row_h - (if has_errs { 3 * lh + 2 * ui.space_1 + ui.space_2 + 1 } else { f32(0) })
@@ -730,7 +734,7 @@ fn (mut e Editor) script_panel(mut c ui.Context, mut srv protocol.Server) {
 			height:  ui.fit()
 			padding: ui.pad_xy(ui.space_3, ui.space_1)
 		})
-		c.text('Betik yok', .caption, ui.text_muted)
+		c.text('No scripts', .caption, ui.text_muted)
 		c.close()
 	}
 	for i in 0 .. e.sp.n {
@@ -755,13 +759,13 @@ fn (e &Editor) sp_sel_refusal() u8 {
 	return if i >= 0 { e.sp.refus[i] } else { protocol.refusal_none }
 }
 
-// Reddedilmiş yeniden yükleme: derleme hataları var ama betik hâlâ işleyicilerle (önceki sürüm) çalışıyor.
+// Rejected reload: there are compile errors, but the script is still running on its handlers (the previous version).
 fn (e &Editor) sp_rejected() bool {
 	i := e.sp_sel_index()
 	return i >= 0 && e.sp.ce_n > 0 && e.sp.handlers[i] > 0
 }
 
-// Hata satırı: konum (ikincil renk), kod (vurgu rengi), ileti (ikincil, kısaltılır). seg: konum sonu a, kod sonu b.
+// Error line: position (secondary color), code (accent color), message (secondary, shortened). seg: end of position a, end of code b.
 fn (mut e Editor) sp_err_row(mut c ui.Context, text string, a int, b int, accent ui.Color, room f32) {
 	c.open('erow', ui.Box{
 		dir:         .row
@@ -770,13 +774,13 @@ fn (mut e Editor) sp_err_row(mut c ui.Context, text string, a int, b int, accent
 		gap:         ui.space_1
 		align_cross: .center
 	})
-	// Çok uzun dosya adı ya da kod tamponu doldurduysa bölümler geçersizdir: satır tek parça gösterilir.
+	// If a very long file name or code filled the buffer, the sections are invalid: the line is shown as one piece.
 	if a < 0 || b <= a || b >= text.len {
 		c.text_trunc(text, .caption, ui.text_secondary, room)
 		c.close()
 		return
 	}
-	// Dilim değil görünüm: text[..a] her karede yeni dize ayırırdı.
+	// A view, not a slice: text[..a] would allocate a new string on every frame.
 	loc := unsafe { tos(text.str, a) }
 	code := unsafe { tos(text.str + a + 1, b - a - 1) }
 	msg := unsafe { tos(text.str + b + 1, text.len - b - 1) }
@@ -787,8 +791,8 @@ fn (mut e Editor) sp_err_row(mut c ui.Context, text string, a int, b int, accent
 	c.close()
 }
 
-// Seçili betiğin hata alanı: "Derleme hataları" (ipucu: tam ileti — kod açıklaması), reddedilmiş yeniden yükleme notu,
-// "Çalışma hataları" (en yeni üstte). Sığmayan satırlar kaydırılır; altta "+N satır daha" yazar.
+// The error area of the selected script: "Compile errors" (hint: the full message, plus the code explanation), a note for a rejected reload,
+// "Runtime errors" (newest on top). Lines that do not fit are scrolled; "+N more lines" is written at the bottom.
 fn (mut e Editor) sp_lines(mut c ui.Context, room f32, rows_used f32) {
 	rt_n := e.script_runtime_count()
 	wait := e.sp_sel_refusal()
@@ -812,8 +816,8 @@ fn (mut e Editor) sp_lines(mut c ui.Context, room f32, rows_used f32) {
 	if rt_n > 0 {
 		total += 1 + rt_n
 	}
-	// Kaç satır sığar: panel yüksekliği eksi başlık ve betik satırları (kareden bağımsız hesap, titreşmez). Sığmazsa kutu
-	// tam satır sayısına sabitlenir (yarım satır kesilmez) ve altına "+N satır daha" eklenir.
+	// How many rows fit: panel height minus the header and script rows (computed independently of the frame, so it does not jitter). If they do not fit, the box
+	// is fixed to a whole number of rows (no half row is cut), and "+N more lines" is added below it.
 	lh := c.atlas().line_height(.caption)
 	pad_v := ui.space_1 + ui.space_2
 	avail := e.sp.h - ui.row_h - rows_used
@@ -847,7 +851,7 @@ fn (mut e Editor) sp_lines(mut c ui.Context, room f32, rows_used f32) {
 		c.text_trunc(sp_refusal_str(wait), .caption, ui.warning, room)
 	}
 	if e.sp.ce_n > 0 {
-		c.text('Derleme hataları', .caption, ui.text_muted)
+		c.text('Compile errors', .caption, ui.text_muted)
 		for i in 0 .. e.sp.ce_n {
 			c.push_id(i)
 			text := e.script_error_text(i)
@@ -859,14 +863,14 @@ fn (mut e Editor) sp_lines(mut c ui.Context, room f32, rows_used f32) {
 			c.pop_id()
 		}
 		if e.sp.ce_more > 0 {
-			c.text('+ daha fazla hata', .caption, ui.text_muted)
+			c.text('+ more errors', .caption, ui.text_muted)
 		}
 		if rejected {
-			c.text_trunc('Reddedildi; önceki sürüm çalışıyor', .caption, ui.text_muted, room)
+			c.text_trunc('Rejected; the previous version is running', .caption, ui.text_muted, room)
 		}
 	}
 	if rt_n > 0 {
-		c.text('Çalışma hataları', .caption, ui.text_muted)
+		c.text('Runtime errors', .caption, ui.text_muted)
 		for k in 0 .. rt_n {
 			c.push_id(100 + k)
 			slot := e.sp_rt_nth(k)
@@ -885,7 +889,7 @@ fn (mut e Editor) sp_lines(mut c ui.Context, room f32, rows_used f32) {
 				b: ui.space_1
 			}
 		})
-		// Alt bilgi kaydırma konumunu izler: yalnız şu an görünen aralığın altında kalan satırlar sayılır.
+		// The footer follows the scroll position: only rows below the currently visible range are counted.
 		mut below := hidden - int(c.scroll_offset('script_errs') / lh + 0.5)
 		if below < 0 {
 			below = 0
@@ -893,7 +897,7 @@ fn (mut e Editor) sp_lines(mut c ui.Context, room f32, rows_used f32) {
 		e.sp.more_n = 0
 		if below > 0 {
 			mut n := put_uint(mut e.sp.more, 0, u64(below))
-			n = put_str(mut e.sp.more, n, ' satır daha (kaydır)')
+			n = put_str(mut e.sp.more, n, ' more lines (scroll)')
 			e.sp.more_n = n
 		}
 		c.text(unsafe { tos(&e.sp.more[0], e.sp.more_n) }, .caption, ui.text_muted)

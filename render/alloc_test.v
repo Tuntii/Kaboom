@@ -5,15 +5,15 @@ import math
 import memory
 import platform
 
-// -d track_heap ile: 1000 varlıkta prepare + draw tick yolunda V heap tahsisi yapmaz.
-// Test dosyaları ayrı derlenir; kurulum quads_test.v'deki yardımcıların kopyasıdır.
+// With -d track_heap: the prepare + draw tick path makes no V heap allocations for 1000 entities.
+// Test files are compiled separately; the setup is a copy of the helpers in quads_test.v.
 fn test_tick_path_has_zero_heap_allocs() {
 	if !memory.heap_tracking_enabled() {
-		eprintln('atlandi: -d track_heap ile calistir')
+		eprintln('skipped: run with -d track_heap')
 		return
 	}
 	mut w := platform.Window.new(platform.WindowConfig{ visible: false, width: 200, height: 150 }) or {
-		eprintln('atlandi: GL yok: ${err}')
+		eprintln('skipped: no GL: ${err}')
 		return
 	}
 	defer { w.close() }
@@ -29,7 +29,7 @@ fn test_tick_path_has_zero_heap_allocs() {
 	cw, ch := w.size()
 
 	reg := ecs.core_registry() or { panic(err) }
-	region := memory.reserve(1 << 22) or { panic('reserve basarisiz') }
+	region := memory.reserve(1 << 22) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, 1 << 22)
 	mut world := ecs.World.new(mut a, &reg, 1000) or { panic('World.new none') }
 	f := resolve_quad_fields(&reg) or { panic(err) }

@@ -1,14 +1,14 @@
 #ifndef VCORE_PLATFORM_WIN_STATE_H
 #define VCORE_PLATFORM_WIN_STATE_H
 
-// Pencere kapanış bayrağı, girdi durumu, DPI ve QPC frekansı. V modül globalleri -enable-globals
-// ister; bu yüzden durum C static'lerinde. Süreç başına tek pencere varsayar; Window.new sıfırlar.
+// Window close flag, input state, DPI and QPC frequency. V module globals need -enable-globals,
+// so the state lives in C statics instead. Assumes one window per process; Window.new resets it.
 #include <windows.h>
 
 static int vcore_win_closed_flag = 0;
-static int vcore_win_quit_flag = 0; // WM_QUIT ayrı: kapanış onayı bunu engelleyemez
+static int vcore_win_quit_flag = 0; // WM_QUIT is separate: the close confirmation cannot block it
 
-// Olay yazımı wnd_proc'ta (V), okuma input() ile; alanlar V tarafında int olarak erişilir.
+// Event writes happen in wnd_proc (V), reads go through input(); fields are accessed as int on the V side.
 typedef struct {
 	int mouse_x;
 	int mouse_y;
@@ -59,7 +59,7 @@ static void vcore_win_mark_quit(void) { vcore_win_quit_flag = 1; }
 static int vcore_win_quit(void) { return vcore_win_quit_flag; }
 static void vcore_win_clear_closed(void) { vcore_win_closed_flag = 0; }
 
-// Frekans değişmez; ilk çağrıda okunur. 0 dönerse 1 kabul edilir ki now_ns sıfıra bölmesin.
+// The frequency does not change; it is read on the first call. If 0 is returned, 1 is assumed so now_ns does not divide by zero.
 static unsigned long long vcore_qpc_freq(void) {
 	static unsigned long long f = 0;
 	if (f == 0) {
@@ -71,7 +71,7 @@ static unsigned long long vcore_qpc_freq(void) {
 	return f;
 }
 
-// LOGPIXELSX; süreç DPI-farkında değilse 96 döner.
+// LOGPIXELSX; returns 96 if the process is not DPI-aware.
 static int vcore_system_dpi(void) {
 	HDC dc = GetDC(NULL);
 	int d = GetDeviceCaps(dc, LOGPIXELSX);
@@ -79,7 +79,7 @@ static int vcore_system_dpi(void) {
 	return d > 0 ? d : 96;
 }
 
-// user32 dışa aktarımlarının bazıları eski Windows'ta yoktur; yoksa NULL döner.
+// Some user32 exports do not exist on older Windows; NULL is returned for those.
 static FARPROC vcore_user32(const char *name) {
 	HMODULE u = GetModuleHandleW(L"user32.dll");
 	return u ? GetProcAddress(u, name) : NULL;
@@ -89,7 +89,7 @@ typedef BOOL(WINAPI *vcore_set_dpi_ctx_fn)(void *);
 typedef UINT(WINAPI *vcore_get_dpi_win_fn)(HWND);
 typedef BOOL(WINAPI *vcore_adjust_dpi_fn)(LPRECT, DWORD, BOOL, DWORD, UINT);
 
-// PER_MONITOR_AWARE_V2 (-4); başarısızlık yok sayılır.
+// PER_MONITOR_AWARE_V2 (-4); failure is ignored.
 static void vcore_set_dpi_aware(void) {
 	FARPROC f = vcore_user32("SetProcessDpiAwarenessContext");
 	if (f) {
@@ -103,7 +103,7 @@ static int vcore_dpi_for_window(HWND h) {
 	return d > 0 ? d : vcore_system_dpi();
 }
 
-// r: RECT ile aynı düzen (left, top, right, bottom).
+// r: the same layout as RECT (left, top, right, bottom).
 static void vcore_adjust_rect(int *r, DWORD style, int dpi) {
 	FARPROC f = vcore_user32("AdjustWindowRectExForDpi");
 	if (f) {
@@ -113,7 +113,7 @@ static void vcore_adjust_rect(int *r, DWORD style, int dpi) {
 	}
 }
 
-// Önerilen dikdörtgen SetWindowPos ile uygulanır; ölçek static'te güncellenir.
+// The suggested rectangle is applied with SetWindowPos; the scale is updated in the static.
 static void vcore_on_dpi_changed(HWND h, WPARAM wp, LPARAM lp) {
 	RECT *r = (RECT *)lp;
 	vcore_dpi = LOWORD(wp);

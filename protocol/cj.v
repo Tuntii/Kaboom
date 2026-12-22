@@ -1,7 +1,7 @@
 module protocol
 
-// cJSON 1.7.17 (MIT) üzerinde ince bir değer katmanı. Düğüm ve tamponlar istek arenasından gelir;
-// arena her istekte sıfırlanır, yani döndürülen string'ler bir sonraki istek çağrısına kadar geçerlidir.
+// A thin value layer over cJSON 1.7.17 (MIT). Nodes and buffers come from the request arena;
+// the arena is reset on every request, so returned strings stay valid until the next request call.
 #flag -I @VMODROOT/third_party/cJSON
 #include "@VMODROOT/third_party/cJSON/cJSON.c"
 #include "@VMODROOT/protocol/cj_bool.h"
@@ -44,8 +44,8 @@ fn C.vcore_cj_switch(base &u8, cap u64, off u64) u64
 fn C.vcore_cj_set_num(item &C.cJSON, x f64)
 fn C.strlen(s &char) u64
 
-// Arena'da yaşayan C metninin görünümü. cstring_to_vstring kopyalar (her anahtar ve değerde tahsis);
-// burada kopya yok, metin istek arenasının ömründe geçerlidir.
+// A view of C text that lives in the arena. cstring_to_vstring copies (allocates for every key and value);
+// here there is no copy, the text stays valid for the lifetime of the request arena.
 fn view(p &char) string {
 	if p == unsafe { nil } {
 		return ''
@@ -53,7 +53,7 @@ fn view(p &char) string {
 	return unsafe { tos(&u8(p), int(C.strlen(p))) }
 }
 
-// Düğüm sarmalayıcısı. n nil ise "yok"; okuyucular nil'de güvenle döner.
+// Node wrapper. A nil n means "absent"; readers return safely on nil.
 pub struct Val {
 pub:
 	n &C.cJSON = unsafe { nil }
@@ -87,7 +87,7 @@ pub fn (v Val) is_null() bool {
 	return !v.is_nil() && C.cJSON_IsNull(v.n) != 0
 }
 
-// Sayı değilse 0 döner; çağıran önce is_number ile denetler.
+// Returns 0 if it is not a number; the caller checks with is_number first.
 pub fn (v Val) f64() f64 {
 	if !v.is_number() {
 		return 0
@@ -95,7 +95,7 @@ pub fn (v Val) f64() f64 {
 	return C.cJSON_GetNumberValue(v.n)
 }
 
-// Metin değilse boş string döner.
+// Returns an empty string if it is not text.
 pub fn (v Val) str() string {
 	if !v.is_string() {
 		return ''
@@ -107,21 +107,21 @@ pub fn (v Val) as_bool() bool {
 	return v.is_bool() && C.cJSON_IsTrue(v.n) != 0
 }
 
-// Nesne ya da dizinin ilk alt düğümü; yoksa nil.
+// First child node of an object or array; nil if there is none.
 pub fn (v Val) first() Val {
 	return Val{
 		n: C.vcore_cj_child(v.n)
 	}
 }
 
-// Kardeş düğüm; yoksa nil.
+// Sibling node; nil if there is none.
 pub fn (v Val) next() Val {
 	return Val{
 		n: C.vcore_cj_next(v.n)
 	}
 }
 
-// Nesne alt düğümünün anahtarı; dizi öğesinde boş string.
+// Key of an object child node; empty string for an array element.
 pub fn (v Val) key() string {
 	p := C.vcore_cj_key(v.n)
 	if p == unsafe { nil } {
@@ -130,7 +130,7 @@ pub fn (v Val) key() string {
 	return view(p)
 }
 
-// Anahtarın değeri. Yinelenen anahtarda son değer geçerlidir (eski ayrıştırıcı davranışı).
+// Value of the key. For a duplicated key the last value applies (old parser behavior).
 pub fn (v Val) get(key string) ?Val {
 	if !v.is_object() {
 		return none
@@ -149,13 +149,13 @@ pub fn (v Val) get(key string) ?Val {
 	return found
 }
 
-// c, bu nesnede kendi anahtarının geçerli (son) düğümü mü? Yinelenenleri bir kez işlemek için.
+// Is c the valid (last) node of its own key in this object? Used so that duplicates are processed once.
 pub fn (v Val) is_last(c Val) bool {
 	last := v.get(c.key()) or { return false }
 	return last.n == c.n
 }
 
-// Dizi öğesi; sınır dışı ya da dizi değilse none.
+// Array element; none if out of bounds or not an array.
 pub fn (v Val) at(i int) ?Val {
 	if !v.is_array() || i < 0 || i >= v.len() {
 		return none
@@ -165,7 +165,7 @@ pub fn (v Val) at(i int) ?Val {
 	}
 }
 
-// Nesne ya da dizinin çocuk sayısı (len yalnız diziler için 0 değil, nesneler için 0 döner).
+// Child count of an object or array (len is non-zero only for arrays; objects return 0).
 pub fn (v Val) child_count() int {
 	return C.cJSON_GetArraySize(v.n)
 }
@@ -195,7 +195,7 @@ pub fn num(x f64) Val {
 	}
 }
 
-// Metin arenaya kopyalanır; kaynak istek ağacından bağımsız kalır.
+// The text is copied into the arena; it stays independent of the request tree.
 pub fn str_val(s string) Val {
 	return Val{
 		n: C.cJSON_CreateString(&char(s.str))
@@ -214,15 +214,15 @@ pub fn null_val() Val {
 	}
 }
 
-// Derin kopya: istek ağacındaki bir düğümü yanıta taşırken kardeş bağlantılarını koparır.
+// Deep copy: when carrying a node of the request tree into the response, its sibling links are cut.
 pub fn dup(v Val) Val {
 	return Val{
 		n: C.cJSON_Duplicate(v.n, 1)
 	}
 }
 
-// Nesneye anahtar ekler; anahtar cJSON tarafından kopyalanır. Arena dolduysa sessizce düşer;
-// çağıran exhausted() ile denetler.
+// Adds a key to an object; cJSON copies the key. If the arena is full the call is silently dropped;
+// the caller checks with exhausted().
 pub fn (v Val) set(key string, x Val) {
 	if v.is_nil() || x.is_nil() {
 		return
@@ -237,7 +237,7 @@ pub fn (v Val) push(x Val) {
 	C.cJSON_AddItemToArray(v.n, x.n)
 }
 
-// JSON metnini çözer. Uzunluk açıkça verilir (NUL gerekmez); sonda yalnız boşluk olabilir.
+// Parses JSON text. The length is given explicitly (no NUL needed); only whitespace may follow.
 pub fn parse(text string) ?Val {
 	mut end := &char(unsafe { nil })
 	root := C.cJSON_ParseWithLengthOpts(&char(text.str), u64(text.len), voidptr(&end), 0)
@@ -256,7 +256,7 @@ pub fn parse(text string) ?Val {
 	}
 }
 
-// Kompakt JSON metni. Arena dolduysa boş string döner; çağıran exhausted() ile denetler.
+// Compact JSON text. If the arena is full, returns an empty string; the caller checks with exhausted().
 pub fn print(v Val) string {
 	if v.is_nil() {
 		return ''
@@ -268,33 +268,34 @@ pub fn print(v Val) string {
 	return view(p)
 }
 
-// Son isteğin arenada kullandığı bayt (hizalama dahil).
+// Bytes the last request used in the arena (including alignment).
 pub fn arena_used() u64 {
 	return C.vcore_cj_used()
 }
 
-// İstek arenası bu istekte yetmediyse true.
+// true if the request arena was too small for this request.
 pub fn exhausted() bool {
 	return C.vcore_cj_exhausted() != 0
 }
 
-// Kancaları verilen bölgeye bağlar. Bölge nil geçilirse her tahsis başarısız olur.
+// Binds the hooks to the given region. If nil is passed as the region, every allocation fails.
 pub fn arena_set(base &u8, cap u64) {
 	C.vcore_cj_set(base, cap)
 	C.vcore_cj_install()
 }
 
-// Ayrıştırma bölgesine geçer ya da geri döner: yeni bölge off'tan devam eder, eski bölgenin sayacı döner.
+// Switches to the parse region or switches back: the new region continues from off, and the old region's counter is
+// returned.
 pub fn arena_switch(base &u8, cap u64, off u64) u64 {
 	return C.vcore_cj_switch(base, cap, off)
 }
 
-// Sayı düğümünün değerini değiştirir; bellek ayırmaz.
+// Changes the value of a number node; allocates no memory.
 pub fn (v Val) set_num(x f64) {
 	C.vcore_cj_set_num(v.n, x)
 }
 
-// Her handle çağrısının başında: önceki yanıt ve düğümler geri alınır.
+// At the start of every handle call: the previous response and its nodes are reclaimed.
 pub fn arena_reset() {
 	C.vcore_cj_reset()
 }

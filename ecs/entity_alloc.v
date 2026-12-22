@@ -2,8 +2,8 @@ module ecs
 
 import memory
 
-// Varlik slot tahsisatcisi. Nesil dizisi, bos liste (free_next uzerinden LIFO) ve canli bitmap
-// parent arenadan 64 hizali alinir. Bos liste bossa free_head == null_index.
+// Entity slot allocator. Generation array, free list (LIFO via free_next) and alive bitmap
+// are taken 64-aligned from the parent arena. If the free list is empty, free_head == null_index.
 pub struct EntityAllocator {
 mut:
 	generations &u16
@@ -11,18 +11,19 @@ mut:
 	alive_bits  &u64
 	free_head   u32
 	capacity   u32
-	// Hic verilmemis ilk indeks; high_water() ile okunur.
+	// The first index never handed out; read with high_water().
 	fresh      u32
 	alive      u32
 	retired    u32
 }
 
-// Dizileri parent'tan alir ve ilk degerlerini kendisi yazar. Tasmada ya da capacity >= null_index ise none; parent geri sarilir.
+// Takes its arrays from parent and writes their initial values itself. On overflow, or if capacity >= null_index,
+// returns none; parent is rolled back.
 pub fn EntityAllocator.new(mut parent memory.LinearArena, capacity u32) ?EntityAllocator {
 	if capacity >= null_index {
 		return none
 	}
-	// Boyutlar u64'te hesaplanir: V int 32 bit, capacity 2^31 ustu olabilir.
+	// Sizes are computed in u64: V int is 32 bit, capacity can exceed 2^31.
 	words := (u64(capacity) + 63) / 64
 	m := parent.mark()
 	gens := parent.alloc_aligned(u64(capacity) * 2, 64) or {
@@ -60,7 +61,7 @@ pub fn EntityAllocator.new(mut parent memory.LinearArena, capacity u32) ?EntityA
 	}
 }
 
-// Once bos listeden verir, yoksa yeni slot acar. Ikisi de yoksa none.
+// First takes from the free list, otherwise opens a new slot. If neither, none.
 pub fn (mut a EntityAllocator) create() ?EntityID {
 	mut idx := null_index
 	if a.free_head != null_index {
@@ -80,7 +81,8 @@ pub fn (mut a EntityAllocator) create() ?EntityID {
 	return make_entity(idx, unsafe { a.generations[idx] })
 }
 
-// Canli olmayan (sahte, eski ya da tekrar) handle icin false. Nesil max_generation ise slot emekli olur.
+// For a handle that is not alive (fake, stale or repeated) returns false. If the generation is max_generation the slot
+// is retired.
 pub fn (mut a EntityAllocator) destroy(e EntityID) bool {
 	if !a.is_alive(e) {
 		return false
@@ -104,7 +106,7 @@ pub fn (mut a EntityAllocator) destroy(e EntityID) bool {
 }
 
 pub fn (a &EntityAllocator) is_alive(e EntityID) bool {
-	// Bit 48..63 her zaman 0 olmali; kanonik olmayan handle sahte sayilir.
+	// Bits 48..63 must always be 0; a non-canonical handle counts as fake.
 	if u64(e) >> 48 != 0 {
 		return false
 	}
@@ -125,12 +127,12 @@ pub fn (a &EntityAllocator) retired_count() u32 {
 	return a.retired
 }
 
-// Simdiye kadar verilmis indekslerin siniri (ilk hic verilmemis indeks).
+// The limit of indices handed out so far (the first never-handed-out index).
 pub fn (a &EntityAllocator) high_water() u32 {
 	return a.fresh
 }
 
-// idx icin canli handle'i verir. idx high_water disinda ya da slot olu ise none.
+// Returns the live handle for idx. Returns none if idx is beyond high_water or the slot is dead.
 pub fn (a &EntityAllocator) handle_at(idx u32) ?EntityID {
 	if idx >= a.fresh {
 		return none

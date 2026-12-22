@@ -4,7 +4,7 @@ import math
 
 const i32_min = i32(-2147483648)
 
-// Yerel xorshift32; global rand durumu kullanılmaz.
+// Local xorshift32; the global rand state is not used.
 fn xs_next(s0 u32) u32 {
 	mut st := s0
 	st ^= st << 13
@@ -13,7 +13,7 @@ fn xs_next(s0 u32) u32 {
 	return st
 }
 
-// [-scale, scale] aralığında deterministik f32 üretir, özel değerleri sabit indekslere yerleştirir.
+// Produces deterministic f32 values in [-scale, scale] and places special values at fixed indices.
 fn gen_values(seed u32, n int, scale f32) []f32 {
 	mut st := seed
 	mut out := []f32{len: n}
@@ -108,7 +108,7 @@ fn test_cell_coords_bit_equal() {
 	assert true
 }
 
-// 16 eleman: bir AVX2 vektör bloğu (8) + iki vektör bloğu daha; her indeks aynı beklenen değere bakar.
+// 16 elements: two AVX2 vector blocks (8 each); every index is checked against the same expected values in both modes.
 fn test_cell_coords_values() {
 	base := [f32(1.0), f32(-0.1), f32(-0.0), f32(0.49)]
 	want_base := [i32(2), -1, 0, 0]

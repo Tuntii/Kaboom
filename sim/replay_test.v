@@ -10,8 +10,8 @@ fn replay_test_path(name string) string {
 	return os.join_path(os.temp_dir(), 'vcore_sim_${name}.vcrc')
 }
 
-// Canlı senaryo: 10 varlık, Transform/Body, 500 adım, 3 set_field + 1 despawn, 500 adım.
-// Kaydı dosyaya yazar ve kayıt durdurulduğundaki canlı hash'i döner.
+// Live scenario: 10 entities, Transform/Body, 500 steps, 3 set_field + 1 despawn, 500 steps.
+// Writes the record to a file and returns the live hash at the moment recording stopped.
 fn record_live_scenario(path string, reg &ecs.Registry) u64 {
 	cfg := Config{
 		capacity:        64
@@ -19,7 +19,7 @@ fn record_live_scenario(path string, reg &ecs.Registry) u64 {
 		record_capacity: 4096
 	}
 	need := cfg.bytes_needed(reg)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, need)
 	mut s := Sim.new(mut a, reg, cfg) or { panic('Sim.new none') }
@@ -60,7 +60,7 @@ fn record_live_scenario(path string, reg &ecs.Registry) u64 {
 	for _ in 0 .. 500 {
 		s.step()
 	}
-	// Sıfır olmayan tick'te spawn: kayıtlı id'nin ayrışma kontrolü de orada sınanır.
+	// A spawn at a non-zero tick: the divergence check of the recorded id is also tested there.
 	s.push(cmd.Command{
 		kind:   .spawn
 		source: .agent
@@ -102,13 +102,13 @@ fn record_live_scenario(path string, reg &ecs.Registry) u64 {
 	return s.state_hash()
 }
 
-// Kaydı yeniden oynatır ve hata mesajını döner; başarılıysa boş string.
+// Replays the record and returns the error message; an empty string if successful.
 fn replay_error(rec cmd.Recording, reg &ecs.Registry) string {
 	_ = replay(rec, reg) or { return err.msg() }
 	return ''
 }
 
-// Verilen indeksteki girdinin entity alanını değiştirilmiş bir kopya kurar.
+// Builds a copy in which the entity field of the input at the given index is changed.
 fn with_entity(rec cmd.Recording, idx int, e ecs.EntityID) cmd.Recording {
 	mut entries := rec.entries.clone()
 	mut c := entries[idx].cmd
@@ -147,7 +147,7 @@ fn test_replay_detects_divergence() {
 	record_live_scenario(path, &reg)
 	rec := cmd.load_recording(path) or { panic(err) }
 
-	// Varolmayan bir varlığa set_field: hata, ilk set_field'in tick'ini adlandırmalı.
+	// set_field on an entity that does not exist: the error must name the tick of the first set_field.
 	mut first_set := -1
 	for i, e in rec.entries {
 		if e.cmd.kind == .set_field {
@@ -159,12 +159,12 @@ fn test_replay_detects_divergence() {
 	bad_set := with_entity(rec, first_set, ecs.make_entity(9999, 0))
 	assert replay_error(bad_set, &reg).starts_with('replay diverged: tick ${rec.entries[first_set].tick} entry ${first_set} ')
 
-	// Spawn'ın üreteceği id farklıysa hata: ilk spawn tick 0'da.
+	// Error if the id the spawn will produce differs: the first spawn at tick 0.
 	bad_spawn := with_entity(rec, 0, ecs.make_entity(9999, 0))
 	assert replay_error(bad_spawn, &reg).starts_with('replay diverged: tick 0 entry 0 ')
 }
 
-// Sıfır olmayan tick'te ayrışma: tick 500'deki ilk set_field ve spawn hata mesajında tick'i adlandırmalı.
+// Divergence at a non-zero tick: the error message must name tick 500, for the first set_field and the spawn.
 fn test_replay_divergence_reports_nonzero_tick() {
 	reg := ecs.core_registry() or { panic(err) }
 	path := replay_test_path('divergence_500')
@@ -193,7 +193,7 @@ fn test_replay_divergence_reports_nonzero_tick() {
 	assert replay_error(bad_spawn, &reg).starts_with('replay diverged: tick 500 ')
 }
 
-// Kapasitesi ayrılamayacak kadar büyük kayıt: bölge ayrılamaz, hata döner, panic olmaz.
+// A record too large to have its capacity allocated: the region cannot be allocated, an error is returned, no panic.
 fn test_replay_reservation_failure_returns_error() {
 	reg := ecs.core_registry() or { panic(err) }
 	rec := cmd.Recording{
@@ -235,7 +235,7 @@ fn test_replay_rejects_non_monotonic_ticks() {
 			},
 		]
 	}
-	assert replay_error(rec, &reg) == 'replay ayrıştı: tick 3: kayıt sırası monoton değil (önceki tick 5)'
+	assert replay_error(rec, &reg) == 'replay diverged: tick 3: record order is not monotonic (previous tick 5)'
 }
 
 fn test_replay_rejects_end_tick_before_last_entry() {
@@ -253,31 +253,31 @@ fn test_replay_rejects_end_tick_before_last_entry() {
 			},
 		]
 	}
-	assert replay_error(rec, &reg) == 'replay ayrıştı: tick 4: bitiş son girdiden (tick 5) önce'
+	assert replay_error(rec, &reg) == 'replay diverged: tick 4: end is before the last input (tick 5)'
 }
 
 fn new_replay_sim(reg &ecs.Registry, cfg Config) (Sim, &u8) {
 	need := cfg.bytes_needed(reg)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	mut a := memory.LinearArena.new(region, need)
 	s := Sim.new(mut a, reg, cfg) or { panic('Sim.new none') }
 	return s, region
 }
 
-// Dünya görüntüsü: boşluklu, emekli slotlu ve nesli > 0 bir dünya geri yüklenince hash ve sonraki id aynıdır.
+// World snapshot: a world with gaps, a retired slot and generation > 0 restores with the same hash and next id.
 fn test_snapshot_restore_matches_hash_and_next_id() {
-	reg := ecs.core_registry() or { panic('registry basarisiz') }
+	reg := ecs.core_registry() or { panic('registry failed') }
 	cfg := Config{
 		capacity:        16
 		queue_capacity:  64
 		record_capacity: 64
 	}
 	need := cfg.bytes_needed(&reg)
-	region_a := memory.reserve(need) or { panic('reserve basarisiz') }
+	region_a := memory.reserve(need) or { panic('reserve failed') }
 	defer { memory.release(region_a) }
 	mut a := memory.LinearArena.new(region_a, need)
 	mut src := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
-	region_b := memory.reserve(need) or { panic('reserve basarisiz') }
+	region_b := memory.reserve(need) or { panic('reserve failed') }
 	defer { memory.release(region_b) }
 	mut b := memory.LinearArena.new(region_b, need)
 	mut dst := Sim.new(mut b, &reg, cfg) or { panic('Sim.new none') }
@@ -314,9 +314,9 @@ fn test_snapshot_restore_matches_hash_and_next_id() {
 	assert dst.state_hash() == src.state_hash()
 }
 
-// Sürüm 1 kaydı (boş dünya, tick 0, görüntü yok) hâlâ oynatılır ve canlı durumla aynı hash'i verir.
+// A version 1 record (empty world, tick 0, no snapshot) is still replayed and gives the same hash as the live state.
 fn test_v1_recording_still_replays() {
-	reg := ecs.core_registry() or { panic('registry basarisiz') }
+	reg := ecs.core_registry() or { panic('registry failed') }
 	e := ecs.make_entity(0, 0)
 	value := u64(math.f32_bits(f32(2.5)))
 	rec := cmd.Recording{
@@ -353,9 +353,9 @@ fn test_v1_recording_still_replays() {
 	assert res.hash == live.state_hash()
 }
 
-// Serbest listede nesli 0xFFFF olan slot: görüntü geri yüklenir, hash ve sonraki id aynıdır.
+// A slot in the free list with generation 0xFFFF: the snapshot is restored; the hash and next id are the same.
 fn test_snapshot_restore_with_free_slot_at_max_generation() {
-	reg := ecs.core_registry() or { panic('registry basarisiz') }
+	reg := ecs.core_registry() or { panic('registry failed') }
 	cfg := Config{
 		capacity:        8
 		queue_capacity:  64
@@ -380,9 +380,9 @@ fn test_snapshot_restore_with_free_slot_at_max_generation() {
 	assert dst.state_hash() == src.state_hash()
 }
 
-// Sim kapatılırken açık kayıt bırakılır.
+// An open record is discarded when the Sim is shut down.
 fn test_free_drops_open_recording() {
-	reg := ecs.core_registry() or { panic('registry basarisiz') }
+	reg := ecs.core_registry() or { panic('registry failed') }
 	mut s, r := new_replay_sim(&reg, Config{ capacity: 8, queue_capacity: 8, record_capacity: 8 })
 	defer { memory.release(r) }
 	s.start_recording()
@@ -411,7 +411,8 @@ fn push_add(mut s Sim, e ecs.EntityID, comp u16) {
 	})
 }
 
-// Fizikli sahne: 20 disk + zemin, 200 adım, sonra ajan set_field (hız, ivme, kütle), 200 adım; replay hash'i canlıyla aynı.
+// Physics scene: 20 discs + ground, 200 steps, then agent set_field (velocity, acceleration, mass), 200 steps; the
+// replay hash is the same as the live one.
 fn test_replay_with_physics() {
 	reg := ecs.core_registry() or { panic(err) }
 	path := replay_test_path('physics')
@@ -424,7 +425,7 @@ fn test_replay_with_physics() {
 		record_capacity: 4096
 	}
 	need := cfg.bytes_needed(&reg)
-	region := memory.reserve(need) or { panic('reserve basarisiz') }
+	region := memory.reserve(need) or { panic('reserve failed') }
 	defer { memory.release(region) }
 	mut a := memory.LinearArena.new(region, need)
 	mut s := Sim.new(mut a, &reg, cfg) or { panic('Sim.new none') }
@@ -436,7 +437,7 @@ fn test_replay_with_physics() {
 		})
 	}
 	_ = s.flush()
-	// 0..19 diskler (3 sütun, üst üste), 20 zemin.
+	// Discs 0..19 (3 columns, stacked on top of each other), 20 ground.
 	for i in 0 .. 20 {
 		e := ecs.make_entity(u32(i), 0)
 		for c in [ecs.transform_id, ecs.body_id, ecs.collider_id, ecs.dynamics_id] {
