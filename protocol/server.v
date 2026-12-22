@@ -303,6 +303,7 @@ fn (mut s Server) invoke(m Val) !Val {
 fn (mut s Server) dispatch(method string, p Val) !Val {
 	match method {
 		'entity.spawn' { return s.entity_spawn(p) }
+		'entity.clone' { return s.entity_clone(p) }
 		'entity.despawn' { return s.entity_despawn(p) }
 		'component.add' { return s.component_add(p) }
 		'component.remove' { return s.component_remove(p) }

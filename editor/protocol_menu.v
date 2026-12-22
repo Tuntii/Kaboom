@@ -24,6 +24,7 @@ const ref_col_min = f32(60)
 
 pub const g3_table = [
 	G3Entry{'entity.spawn', 'Hiyerarşi → Ekle'},
+	G3Entry{'entity.clone', 'Hiyerarşi → Çoğalt (Ctrl+D)'},
 	G3Entry{'entity.despawn', 'Hiyerarşi → Sil (Delete)'},
 	G3Entry{'component.add', 'Inspector → Bileşen ekle'},
 	G3Entry{'component.remove', 'Inspector → bileşen başlığı, çöp kutusu'},

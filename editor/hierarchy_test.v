@@ -207,3 +207,39 @@ fn test_badges_after_define() {
 	hier_frame(mut c, mut e, mut srv, ui.Input{ mouse_x: -1, mouse_y: -1 })
 	assert e.hier.badge(1) == 'T H'
 }
+
+fn hier_ctrl_d() ui.Input {
+	mut inp := ui.Input{ mouse_x: -1, mouse_y: -1, ctrl: true }
+	inp.keys[0] = .d
+	inp.key_count = 1
+	return inp
+}
+
+fn test_hierarchy_duplicate_button_and_ctrl_d() {
+	mut srv := hier_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	id := hier_spawn(mut srv, 3, 4, 2)
+	hier_warm(mut c, mut e, mut srv)
+	// Seçim yokken Ctrl+D hiçbir şey yapmaz.
+	hier_frame(mut c, mut e, mut srv, hier_ctrl_d())
+	assert srv.world().alive_count() == 1
+	e.sv.sel = ecs.EntityID(id)
+	hier_warm(mut c, mut e, mut srv)
+	// Çoğalt düğmesi Ekle'nin solunda: başlık satırı sağ ucundan iki düğme genişliği ve bir aralık içeride.
+	hier_click(mut c, mut e, mut srv, e.left_w - ui.space_3 - ui.control_h - ui.space_1 - ui.control_h / 2,
+		ui.toolbar_h + ui.toolbar_h / 2)
+	assert srv.world().alive_count() == 2
+	n1 := hier_sel(&e)
+	assert n1 != id
+	assert hier_field(&srv, ecs.transform_id, n1, 'x') == f32(3)
+	assert hier_field(&srv, ecs.sprite_id, n1, 'size') == f32(2)
+	// Ctrl+D: seçili kopyanın bir kopyası daha.
+	hier_frame(mut c, mut e, mut srv, hier_ctrl_d())
+	assert srv.world().alive_count() == 3
+	assert hier_sel(&e) != n1
+}

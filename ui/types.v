@@ -44,6 +44,7 @@ pub enum Key {
 	end
 	space
 	a
+	d
 	s
 	y
 	z

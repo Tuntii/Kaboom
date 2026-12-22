@@ -433,3 +433,30 @@ fn test_reference_overlay_narrow_window() {
 	}
 	assert e.reference_params_shown()
 }
+
+fn test_ctrl_d_blocked_under_reference_overlay() {
+	mut srv := pm_server()
+	defer {
+		srv.close()
+	}
+	mut atl := ui.Atlas.build(1.0) or { panic(err) }
+	mut c := ui.Context.new(&atl, 4096, 8192) or { panic(err) }
+	mut e := Editor.new('')
+	pm_pick(mut c, mut e, mut srv, pm_item('schema.commands'))
+	assert e.reference_open()
+	pm_spawn_selected(mut e, mut srv)
+	pm_idle(mut c, mut e, mut srv, 3, 6000)
+	n := srv.world().alive_count()
+	mut inp := ui.Input{ mouse_x: -1, mouse_y: -1, ctrl: true }
+	inp.keys[0] = .d
+	inp.key_count = 1
+	pm_frame(mut c, mut e, mut srv, inp)
+	assert srv.world().alive_count() == n, 'Ctrl+D kaplama altında çoğaltmamalı'
+	mut esc := ui.Input{ mouse_x: -1, mouse_y: -1 }
+	esc.keys[0] = .escape
+	esc.key_count = 1
+	pm_frame(mut c, mut e, mut srv, esc)
+	assert !e.reference_open()
+	pm_frame(mut c, mut e, mut srv, inp)
+	assert srv.world().alive_count() == n + 1
+}

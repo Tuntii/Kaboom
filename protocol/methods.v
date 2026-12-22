@@ -47,6 +47,11 @@ const command_docs = [
 		result: '{"entity": id}; id değerleri yalnız mevcut dünya için geçerlidir; scene.load/sim.reset sonrası eski id değerleri geçersizdir ve başka bir varlığa denk gelebilir; Editör karşılığı: Hiyerarşi → Ekle'
 	},
 	CommandDoc{
+		method: 'entity.clone'
+		params: '{"entity": id}'
+		result: '{"entity": id}; şablonun bütün bileşen ve alan değerleri yeni bir varlığa kopyalanır (tek geçmiş bloğu, entity.spawn gibi geri alınır); şablon ölüyse -32602; Editör karşılığı: Hiyerarşi → Çoğalt (Ctrl+D)'
+	},
+	CommandDoc{
 		method: 'entity.despawn'
 		params: '{"entity": id}'
 		result: '{}; Editör karşılığı: Hiyerarşi → Sil (Delete)'
@@ -210,6 +215,39 @@ fn (mut s Server) entity_spawn(p Val) !Val {
 	}
 	e := s.spawn_planned(plans)!
 	return kv('entity', num(f64(u64(e))))
+}
+
+// entity.clone: şablonun bütün bileşen ve alan değerleri Plan olur, spawn_planned undo/redo'yu entity.spawn ile paylaşır.
+fn (mut s Server) entity_clone(p Val) !Val {
+	e := entity_param(p)!
+	if !s.engine.world.is_alive(e) {
+		return invalid_params('entity ${u64(e)} is not alive')
+	}
+	mut plans := []Plan{cap: int(s.reg().count())}
+	defer {
+		free_plans(plans)
+	}
+	for id in u16(0) .. s.reg().count() {
+		if !s.engine.world.has(e, id) {
+			continue
+		}
+		schema := s.reg().component(id) or { continue }
+		mut writes := []FieldWrite{cap: schema.fields.len}
+		for fi in 0 .. schema.fields.len {
+			bits := s.engine.world.get_field(e, id, u16(fi)) or { continue }
+			writes << FieldWrite{
+				field: u16(fi)
+				bits:  bits
+			}
+		}
+		plans << Plan{
+			comp:   id
+			writes: writes
+		}
+	}
+	s.check_queue_slots(plans)!
+	n := s.spawn_planned(plans)!
+	return kv('entity', num(f64(u64(n))))
 }
 
 // Bir varlığın bileşen nesnesinden planları üretir (entity.spawn ve scene.load ortak yolu); dünyaya dokunmaz.

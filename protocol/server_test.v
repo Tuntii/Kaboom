@@ -2482,3 +2482,43 @@ fn test_key_script_refused_when_input_layout_differs() {
 	assert (s.registry().find('Input') or { 0xFFFF }) == 6
 	assert (s.ensure_input() or { 0xFFFF }) == 0xFFFF
 }
+
+// entity.get yanıtının "components" kısmı; iki varlığın bileşen değerlerini metin olarak karşılaştırır.
+fn comps_text(mut s Server, id i64) string {
+	out := s.handle('{"jsonrpc":"2.0","id":9,"method":"entity.get","params":{"entity":${id}}}') or { panic('yanıt yok') }
+	i := out.index('"components":') or { panic('components yok: ${out}') }
+	return out[i..]
+}
+
+fn test_entity_clone_copies_and_undoes() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.spawn","params":{"components":{"Transform":{"x":1.5,"y":-2},"Body":{"vx":2}}}}')
+	c := result_of(call(mut s, '{"jsonrpc":"2.0","id":2,"method":"entity.clone","params":{"entity":0}}'))
+	assert pick(c, 'entity').f64() == 1
+	assert s.world().alive_count() == 2
+	want := comps_text(mut s, 0)
+	assert comps_text(mut s, 1) == want
+	assert pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":3,"method":"history.undo"}')), 'applied').as_bool()
+	assert s.world().alive_count() == 1
+	assert pick(result_of(call(mut s, '{"jsonrpc":"2.0","id":4,"method":"history.redo"}')), 'applied').as_bool()
+	assert s.world().alive_count() == 2
+	// Redo kopyayı yeni nesille kurabilir: canlı kimlik sorgudan okunur.
+	q := result_of(call(mut s, '{"jsonrpc":"2.0","id":5,"method":"query.entities","params":{"with":["Transform"]}}'))
+	live := items(pick(q, 'entities'))
+	assert live.len == 2
+	copy_id := i64(live[1].f64())
+	assert comps_text(mut s, copy_id) == want
+}
+
+fn test_entity_clone_dead_is_invalid_params() {
+	mut s := new_server()
+	defer {
+		s.close()
+	}
+	r := call(mut s, '{"jsonrpc":"2.0","id":1,"method":"entity.clone","params":{"entity":0}}')
+	assert error_code(r) == -32602
+	assert s.world().alive_count() == 0
+}

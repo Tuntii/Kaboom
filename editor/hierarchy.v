@@ -183,6 +183,23 @@ fn (mut e Editor) hier_list(mut c ui.Context, mut srv protocol.Server) {
 	if !e.pm.ref_open && c.shortcut(.delete) {
 		e.delete_selected(mut srv)
 	}
+	if !e.pm.ref_open && c.input().ctrl && c.shortcut(.d) {
+		e.duplicate_selected(mut srv)
+	}
+}
+
+// Seçili varlığı entity.clone ile çoğaltır; kopya seçilir.
+fn (mut e Editor) duplicate_selected(mut srv protocol.Server) {
+	has, id := e.sv.selected()
+	if !has {
+		return
+	}
+	mut r := ReqBuf{}
+	r.begin('entity.clone')
+	r.param_entity('entity', id)
+	resp := editor_request(mut e, mut srv, r.end(), 'istek') or { return }
+	nid := protocol.response_entity(resp) or { return }
+	e.sv.sel = nid
 }
 
 // + düğmesi: kameranın merkezinde yeni varlık (Transform + Sprite); yeni varlık seçilir (satırı liste hizalar).

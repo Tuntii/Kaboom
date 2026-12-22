@@ -20,9 +20,10 @@ pub enum Icon {
 	close
 	check
 	refresh
+	copy
 }
 
-const icon_n = 17
+const icon_n = 18
 
 // 24×24 ızgara; her yol açık çoklu çizgi.
 struct IconPath {
@@ -45,7 +46,7 @@ fn with_arc(p IconPath, cx f32, cy f32, r f32, a0 f32, a1 f32) IconPath {
 
 pub fn all_icons() []Icon {
 	return [.play, .pause, .step, .undo, .redo, .plus, .trash, .save, .folder, .chevron_right,
-		.chevron_down, .move, .eye, .warning, .close, .check, .refresh]
+		.chevron_down, .move, .eye, .warning, .close, .check, .refresh, .copy]
 }
 
 // Yay: a0..a1 derece arası 12 parçalı çoklu çizgi.
@@ -117,6 +118,9 @@ fn icon_paths(ic Icon) []IconPath {
 		}
 		.check {
 			[poly(4, 12, 9, 17, 20, 6)]
+		}
+		.copy {
+			[poly(9, 9, 20, 9, 20, 20, 9, 20, 9, 9), poly(15, 9, 15, 4, 4, 4, 4, 15, 9, 15)]
 		}
 		.refresh {
 			// Saat yönünde ~270° yay; ucunda açık ok başı.

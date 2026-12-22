@@ -348,6 +348,11 @@ fn (mut e Editor) body(mut c ui.Context, mut srv protocol.Server) {
 	})
 	c.text('Hiyerarşi', .body_strong, ui.text_primary)
 	c.spacer()
+	has_sel, _ := e.sv.selected()
+	if c.icon_button_ex('Çoğalt', .copy, false, has_sel) {
+		e.duplicate_selected(mut srv)
+	}
+	c.tooltip('Seçili varlığı çoğalt (Ctrl+D)')
 	if c.icon_button('Ekle', .plus, false) {
 		e.spawn_at_camera(mut srv)
 	}

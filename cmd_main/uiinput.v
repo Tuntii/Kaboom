@@ -19,6 +19,7 @@ fn vk_to_key(vk u16) ui.Key {
 		0x23 { .end }
 		0x20 { .space }
 		0x41 { .a }
+		0x44 { .d }
 		0x53 { .s }
 		0x59 { .y }
 		0x5A { .z }
